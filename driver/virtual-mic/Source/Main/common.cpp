@@ -16,15 +16,8 @@ Abstract:
 #include <initguid.h>
 #include "definitions.h"
 #include "hw.h"
-#include "savedata.h"
 #include "endpoints.h"
 
-//-----------------------------------------------------------------------------
-// CSaveData statics
-//-----------------------------------------------------------------------------
-
-PSAVEWORKER_PARAM       CSaveData::m_pWorkItems = NULL;
-PDEVICE_OBJECT          CSaveData::m_pDeviceObject = NULL;
 //=============================================================================
 // Classes
 //=============================================================================
@@ -377,7 +370,6 @@ Return Value:
 
     //
     // This sample supports only one instance of this object.
-    // (b/c of CSaveData's static members and Bluetooth HFP logic). 
     //
     if (InterlockedCompareExchange(&CAdapterCommon::m_AdapterInstances, 1, 0) != 0)
     {
@@ -437,7 +429,6 @@ Return Value:
         m_pHW = NULL;
     }
     
-    CSaveData::DestroyWorkItems();
     SAFE_RELEASE(m_pPortClsEtwHelper);
     SAFE_RELEASE(m_pServiceGroupWave);
  
@@ -609,12 +600,6 @@ Return Value:
     
     m_pHW->MixerReset();
 
-    //
-    // Initialize SaveData class.
-    //
-    CSaveData::SetDeviceObject(DeviceObject);   //device object is needed by CSaveData
-    ntStatus = CSaveData::InitializeWorkItems(DeviceObject);
-    IF_FAILED_JUMP(ntStatus, Done);
 Done:
 
     return ntStatus;
@@ -2156,7 +2141,7 @@ CAdapterCommon::InstallEndpointFilters
     {
         bTopologyCreated = TRUE;
 
-        // Install Simple Audio Sample topology miniport for the render endpoint.
+        // Install Simple Audio Sample topology miniport for the capture endpoint.
         //
         ntStatus = InstallSubdevice(Irp,
                                     MiniportPair->TopoName, // make sure this name matches with SIMPLEAUDIOSAMPLE.<TopoName>.szPname in the inf's [Strings] section
@@ -2185,7 +2170,7 @@ CAdapterCommon::InstallEndpointFilters
     {
         bWaveCreated = TRUE;
 
-        // Install Simple Audio Sample wave miniport for the render endpoint.
+        // Install Simple Audio Sample wave miniport for the capture endpoint.
         //
         ntStatus = InstallSubdevice(Irp,
                                     MiniportPair->WaveName, // make sure this name matches with SIMPLEAUDIOSAMPLE.<WaveName>.szPname in the inf's [Strings] section
@@ -2709,10 +2694,10 @@ Routine Description:
   parameters.
 
   For example, if you have an interface in your inf defined with reference string
-  "SpeakerWave". At runtime you could generate "SpeakerWave-1234ABCDE", and specify
-  "SpeakerWave" as the template name. When "SpeakerWave-1234ABCDE" is installed
-  we will copy all of the parameters that were specified in the inf for "SpeakerWave"
-  over to "SpeakerWave-1234ABCDE". You simply need to specify "SpeakerWave" as the
+  "WaveHwMic". At runtime you could generate "WaveHwMic-1234ABCDE", and specify
+  "WaveHwMic" as the template name. When "WaveHwMic-1234ABCDE" is installed
+  we will copy all of the parameters that were specified in the inf for "WaveHwMic"
+  over to "WaveHwMic-1234ABCDE". You simply need to specify "WaveHwMic" as the
   "TemplateName" in the ENDPOINT_MINIPAIRS.
 
   By default, the first level of registry keys are not copied. Only the 2nd level and

@@ -115,48 +115,11 @@ Return Value:
 
     DPF_ENTER(("[CMiniportWaveRT::~CMiniportWaveRT]"));
 
-    if (m_pDeviceFormat)
-    {
-        ExFreePoolWithTag( m_pDeviceFormat, MINWAVERT_POOLTAG );
-        m_pDeviceFormat = NULL;
-    }
-
-    if (m_pMixFormat)
-    {
-        ExFreePoolWithTag( m_pMixFormat, MINWAVERT_POOLTAG );
-        m_pMixFormat = NULL;
-    }
-
-    if (m_pbMuted)
-    {
-        ExFreePoolWithTag(m_pbMuted, MINWAVERT_POOLTAG);
-        m_pbMuted = NULL;
-    }
-
-    if (m_plVolumeLevel)
-    {
-        ExFreePoolWithTag(m_plVolumeLevel, MINWAVERT_POOLTAG);
-        m_plVolumeLevel = NULL;
-    }
-
-    if (m_pDrmPort)
-    {
-        m_pDrmPort->Release();
-        m_pDrmPort = NULL;
-    }
-
     if (m_pPortEvents)
     {
         m_pPortEvents->Release();
         m_pPortEvents = NULL;
     }
-    
-    if (m_SystemStreams)
-    {
-        ExFreePoolWithTag( m_SystemStreams, MINWAVERT_POOLTAG );
-        m_SystemStreams = NULL;
-    }
-
 } // ~CMiniportWaveRT
 
 //=============================================================================
@@ -211,6 +174,7 @@ Arguments:
 --*/
 {
     UNREFERENCED_PARAMETER(PinId);
+    UNREFERENCED_PARAMETER(MyDataRange);
 
     ULONG                   requiredSize;
 
@@ -250,37 +214,7 @@ Arguments:
 
         return STATUS_SUCCESS;
     }
-    else
-    {
-        requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
-
-        //
-        // Validate return buffer size, if the request is only for the
-        // size of the resultant structure, return it now before
-        // returning other types of errors.
-        //
-        if (!OutputBufferLength)
-        {
-            *ResultantFormatLength = requiredSize;
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        else if (OutputBufferLength < requiredSize)
-        {
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        // Verify channel count is supported. This routine assumes a separate data
-        // range for each supported channel count.
-        if (((PKSDATARANGE_AUDIO)MyDataRange)->MaximumChannels != ((PKSDATARANGE_AUDIO)ClientDataRange)->MaximumChannels)
-        {
-            return STATUS_NO_MATCH;
-        }
-
-        //
-        // Ok, let the class handler do the rest.
-        //
-        return STATUS_NOT_IMPLEMENTED;
-    }
+    return STATUS_NO_MATCH;
 
 } // DataRangeIntersection
 
@@ -362,48 +296,11 @@ Return Value:
     DPF_ENTER(("[CMiniportWaveRT::Init]"));
 
     NTSTATUS ntStatus = STATUS_SUCCESS;
-    size_t   size;
 
     //
     // Init class data members
     //
     m_ulSystemAllocated                 = 0;
-    m_SystemStreams                     = NULL;
-    m_bGfxEnabled                       = FALSE;
-    m_pMixFormat                        = NULL;
-    m_pDeviceFormat                     = NULL;
-    m_ulMixDrmContentId                 = 0;
-    m_pbMuted = NULL;
-    m_plVolumeLevel = NULL;
-    RtlZeroMemory(&m_MixDrmRights, sizeof(m_MixDrmRights));
-
-    //
-    // Init the audio-engine used by the render devices.
-    //
-    if (IsRenderDevice())
-    {
-        if (m_ulMaxSystemStreams == 0 )
-        {
-            return STATUS_INVALID_DEVICE_STATE;
-        }
-            
-        // System streams.
-        size = sizeof(PCMiniportWaveRTStream) * m_ulMaxSystemStreams;
-        m_SystemStreams = (PCMiniportWaveRTStream *)ExAllocatePool2(POOL_FLAG_NON_PAGED, size, MINWAVERT_POOLTAG);
-        if (m_SystemStreams == NULL)
-        {
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        
-        // 
-        // For DRM support.
-        //
-        if (!NT_SUCCESS(Port_->QueryInterface(IID_IDrmPort2, (PVOID *)&m_pDrmPort)))
-        {
-            m_pDrmPort = NULL;
-        }
-    }
-    
     // 
     // For KS event support.
     //
@@ -661,15 +558,6 @@ CMiniportWaveRT::GetModes
         return STATUS_INVALID_PARAMETER;
     }
 
-    //
-    // This method is valid only on the following pins:
-    //  render is offload capable:
-    //      sink (#0) and offload (#1) pins.
-    //  render is NOT offload capable:
-    //      sink (#0) pin.
-    //  capture device: 
-    //      source (#1) pin.
-    //
     numModes = GetPinSupportedDeviceModes(Pin, &modeInfo);
     if (numModes == 0)
     {
@@ -715,22 +603,9 @@ CMiniportWaveRT::ValidateStreamCreate
 
     NTSTATUS ntStatus = STATUS_NOT_SUPPORTED;
 
-    if (_Capture)
+    if (_Capture && IsSystemCapturePin(_Pin))
     {
-
-        if (IsSystemCapturePin(_Pin))
-        {
-            VERIFY_PIN_INSTANCE_RESOURCES_AVAILABLE(ntStatus, m_ulSystemAllocated, m_ulMaxSystemStreams);
-        }
-
-    }
-    else
-    {
-
-        if (IsSystemRenderPin(_Pin))
-        {
-            VERIFY_PIN_INSTANCE_RESOURCES_AVAILABLE(ntStatus, m_ulSystemAllocated, m_ulMaxSystemStreams);
-        }
+        VERIFY_PIN_INSTANCE_RESOURCES_AVAILABLE(ntStatus, m_ulSystemAllocated, m_ulMaxSystemStreams);
     }
 
     return ntStatus;
@@ -836,6 +711,7 @@ ULONG CMiniportWaveRT::GetPinSupportedDeviceModes(_In_ ULONG PinId, _Outptr_opt_
 #pragma code_seg()
 BOOL CMiniportWaveRT::IsSystemCapturePin(ULONG nPinId)
 {
+    if (nPinId >= m_DeviceFormatsAndModesCount) return FALSE;
     AcquireFormatsAndModesLock();
 
     PINTYPE pinType = m_DeviceFormatsAndModes[nPinId].PinType;
@@ -845,19 +721,9 @@ BOOL CMiniportWaveRT::IsSystemCapturePin(ULONG nPinId)
 }
 
 #pragma code_seg()
-BOOL CMiniportWaveRT::IsSystemRenderPin(ULONG nPinId)
-{
-    AcquireFormatsAndModesLock();
-
-    PINTYPE pinType = m_DeviceFormatsAndModes[nPinId].PinType;
-
-    ReleaseFormatsAndModesLock();
-    return (pinType == SystemRenderPin);
-}
-
-#pragma code_seg()
 BOOL CMiniportWaveRT::IsBridgePin(ULONG nPinId)
 {
+    if (nPinId >= m_DeviceFormatsAndModesCount) return FALSE;
     AcquireFormatsAndModesLock();
 
     PINTYPE pinType = m_DeviceFormatsAndModes[nPinId].PinType;
@@ -877,8 +743,7 @@ CMiniportWaveRT::StreamCreated
 {
     PAGED_CODE();
 
-    PCMiniportWaveRTStream * streams        = NULL;
-    ULONG                    count          = 0;
+    UNREFERENCED_PARAMETER(_Stream);
     
     DPF_ENTER(("[CMiniportWaveRT::StreamCreated]"));
 
@@ -887,33 +752,7 @@ CMiniportWaveRT::StreamCreated
         ALLOCATE_PIN_INSTANCE_RESOURCES(m_ulSystemAllocated);
         return STATUS_SUCCESS;
     }
-    else if (IsSystemRenderPin(_Pin))
-    {
-
-        ALLOCATE_PIN_INSTANCE_RESOURCES(m_ulSystemAllocated);
-        streams = m_SystemStreams;
-        count = m_ulMaxSystemStreams;
-
-    }
-    
-    //
-    // Cache this stream's ptr.
-    //
-    if (streams != NULL)
-    {
-        ULONG i = 0;
-        for (; i<count; ++i)
-        {
-            if (streams[i] == NULL)
-            {
-                streams[i] = _Stream;
-                break;
-            }
-        }
-        ASSERT(i != count);
-    }
-
-    return STATUS_SUCCESS;
+    return STATUS_INVALID_PARAMETER;
 }
 
 //=============================================================================
@@ -927,9 +766,7 @@ CMiniportWaveRT::StreamClosed
 {
     PAGED_CODE();
 
-    bool                      updateDrmRights = false;
-    PCMiniportWaveRTStream  * streams         = NULL;
-    ULONG                     count           = 0;
+    UNREFERENCED_PARAMETER(_Stream);
 
     DPF_ENTER(("[CMiniportWaveRT::StreamClosed]"));
 
@@ -938,42 +775,7 @@ CMiniportWaveRT::StreamClosed
         FREE_PIN_INSTANCE_RESOURCES(m_ulSystemAllocated);
         return STATUS_SUCCESS;
     }
-    else if (IsSystemRenderPin(_Pin))
-    {
-
-        FREE_PIN_INSTANCE_RESOURCES(m_ulSystemAllocated);
-        streams = m_SystemStreams;
-        count = m_ulMaxSystemStreams;
-        updateDrmRights = true;
-
-    }
-
-    //
-    // Cleanup.
-    //
-    if (streams != NULL)
-    {
-        ULONG i = 0;
-        for (; i<count; ++i)
-        {
-            if (streams[i] == _Stream)
-            {
-                streams[i] = NULL;
-                break;
-            }
-        }
-        ASSERT(i != count);
-    }
-    
-    //
-    // Update mixed drm rights.
-    //
-    if (updateDrmRights)
-    {
-        UpdateDrmRights();
-    }
-
-    return STATUS_SUCCESS;
+    return STATUS_INVALID_PARAMETER;
 }
 
 //=============================================================================
@@ -1173,8 +975,7 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
     //
     // This method is valid only on streaming pins.
     //
-    if (IsSystemRenderPin(kspPin->PinId) ||
-        IsSystemCapturePin(kspPin->PinId))
+    if (IsSystemCapturePin(kspPin->PinId))
     {
         ntStatus = STATUS_SUCCESS;
     }
@@ -1220,7 +1021,7 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
     {
         pKsFormat = (PKSDATAFORMAT)PropertyRequest->Value;
-        ntStatus = IsFormatSupported(kspPin->PinId, IsSystemCapturePin(kspPin->PinId) || FALSE, pKsFormat);
+        ntStatus = IsFormatSupported(kspPin->PinId, TRUE, pKsFormat);
         if (!NT_SUCCESS(ntStatus))
         {
             return ntStatus;
@@ -1464,125 +1265,6 @@ CMiniportWaveRT::PropertyHandlerProposedFormat2
 //=============================================================================
 #pragma code_seg("PAGE")
 NTSTATUS
-CMiniportWaveRT::UpdateDrmRights
-(
-    void
-)
-/*++
-
-Routine Description:
-
-  Updates the mixed DrmRights. This is done by creating an array of existing
-  content ids and asking DrmPort to create a new contend id with a mixed
-  DrmRights structure.
-  The new DrmRights structure should be enforced, if everything goes well.
-
-Arguments:
-
-Return Value:
-
-  NT status code.
-
---*/
-{
-    PAGED_CODE();
-
-    DPF_ENTER(("[CMiniportWaveRT::UpdateDrmRights]"));
-    
-    NTSTATUS        ntStatus                = STATUS_UNSUCCESSFUL;
-    ULONG           ulMixDrmContentId       = 0;
-    BOOL            fCreatedContentId       = FALSE;
-    DRMRIGHTS       MixDrmRights            = {FALSE, 0, FALSE};
-    ULONG           ulContentIndex          = 0;
-    ULONG*          ulContentIds            = NULL;
-
-    //
-    // This function only runs if IID_DrmPort is implemented in Wave port.
-    //
-    if (!m_pDrmPort)
-    {
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    ulContentIds = new (POOL_FLAG_NON_PAGED, MINWAVERT_POOLTAG) ULONG[m_ulMaxSystemStreams + m_ulMaxOffloadStreams];
-    if (!ulContentIds)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    //
-    // Create an array of all StreamIds.
-    //
-    for (ULONG i = 0; i < m_ulMaxSystemStreams; i++)
-    {
-        if (m_SystemStreams[i])
-        {
-            ulContentIds[ulContentIndex] = m_SystemStreams[i]->m_ulContentId;
-            ulContentIndex++;
-        }
-    }
-
-    //
-    // Create the new contentId.
-    //
-    if (ulContentIndex)
-    {
-        ntStatus = 
-            m_pDrmPort->CreateContentMixed
-            (
-                ulContentIds,
-                ulContentIndex,
-                &ulMixDrmContentId
-            );
-        
-        if (NT_SUCCESS(ntStatus))
-        {
-            fCreatedContentId = TRUE;
-            ntStatus = 
-                m_pDrmPort->GetContentRights
-                (
-                    ulMixDrmContentId, 
-                    &MixDrmRights
-                );
-        }
-    }
-
-    //
-    // If successful, destroy the old ContentId and update global rights.
-    //
-    if (NT_SUCCESS(ntStatus))
-    {
-        m_pDrmPort->DestroyContent(m_ulMixDrmContentId);
-        m_ulMixDrmContentId = ulMixDrmContentId;
-        RtlCopyMemory(&m_MixDrmRights, &MixDrmRights, sizeof(m_MixDrmRights));
-
-        //
-        // At this point the driver should enforce the new DrmRights.
-        // The sample driver handles DrmRights per stream basis, and 
-        // stops writing the stream to disk, if CopyProtect = TRUE.
-        //
-    } 
-
-    //
-    // Cleanup if failed
-    // 
-    if (!NT_SUCCESS(ntStatus) && fCreatedContentId)
-    {
-        m_pDrmPort->DestroyContent(ulMixDrmContentId);
-    }
-
-    //
-    // Free allocated memory.
-    //
-    ASSERT(ulContentIds);
-    delete [] ulContentIds;
-    ulContentIds = NULL;
-
-    return ntStatus;
-} // UpdateDrmRights
-
-#pragma code_seg("PAGE")
-NTSTATUS
 PropertyHandler_WaveFilter
 ( 
     _In_ PPCPROPERTY_REQUEST      PropertyRequest 
@@ -1680,4 +1362,3 @@ exit:
 }
 
 #pragma code_seg()
-

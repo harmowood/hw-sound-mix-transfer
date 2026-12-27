@@ -35,26 +35,12 @@ private:
     ULONG                               m_ulSystemAllocated;
 
     ULONG                               m_ulMaxSystemStreams;
-    ULONG                               m_ulMaxOffloadStreams;
-    ULONG                               m_ulMaxLoopbackStreams;
-
-    // weak ref of running streams.
-    PCMiniportWaveRTStream            * m_SystemStreams;
-
-    BOOL                                m_bGfxEnabled;
-    PBOOL                               m_pbMuted;
-    PLONG                               m_plVolumeLevel;
-    PKSDATAFORMAT_WAVEFORMATEXTENSIBLE  m_pMixFormat;
-    PKSDATAFORMAT_WAVEFORMATEXTENSIBLE  m_pDeviceFormat;
     PCFILTER_DESCRIPTOR                 m_FilterDesc;
     PIN_DEVICE_FORMATS_AND_MODES *      m_DeviceFormatsAndModes;
     KSPIN_LOCK                          m_DeviceFormatsAndModesLock; // To serialize access.
     KIRQL                               m_DeviceFormatsAndModesIrql;
     ULONG                               m_DeviceFormatsAndModesCount; 
     USHORT                              m_DeviceMaxChannels;
-    PDRMPORT                            m_pDrmPort;
-    DRMRIGHTS                           m_MixDrmRights;
-    ULONG                               m_ulMixDrmContentId;
 
     union {
         PVOID                           m_DeviceContext;
@@ -105,12 +91,6 @@ public:
         _Out_ GUID* _pSignalProcessingMode
     );
 
-protected:
-    NTSTATUS UpdateDrmRights
-    (
-        void
-    );
-
 public:
     DECLARE_STD_UNKNOWN();
 
@@ -141,27 +121,9 @@ public:
             //
             // Get the max # of pin instances.
             //
-            if (IsRenderDevice())
+            if (m_FilterDesc.PinCount > KSPIN_WAVEIN_HOST)
             {
-                if (m_FilterDesc.PinCount > KSPIN_WAVE_RENDER2_SOURCE)
-                {
-                    m_ulMaxSystemStreams = m_FilterDesc.Pins[KSPIN_WAVE_RENDER2_SINK_SYSTEM].MaxFilterInstanceCount;
-                    m_ulMaxLoopbackStreams = m_FilterDesc.Pins[KSPIN_WAVE_RENDER2_SINK_LOOPBACK].MaxFilterInstanceCount;
-                }
-                else if(m_FilterDesc.PinCount > KSPIN_WAVE_RENDER3_SOURCE)
-                {
-                    m_ulMaxSystemStreams = m_FilterDesc.Pins[KSPIN_WAVE_RENDER3_SINK_SYSTEM].MaxFilterInstanceCount;
-                }
-            }
-            else
-            {
-                //
-                // capture bridge pin comes first in the enumeration
-                //
-                if (m_FilterDesc.PinCount > KSPIN_WAVEIN_HOST)
-                {
-                    m_ulMaxSystemStreams = m_FilterDesc.Pins[KSPIN_WAVEIN_HOST].MaxFilterInstanceCount;
-                }
+                m_ulMaxSystemStreams = m_FilterDesc.Pins[KSPIN_WAVEIN_HOST].MaxFilterInstanceCount;
             }
         }
 
@@ -226,23 +188,9 @@ private:
 
 protected:
 #pragma code_seg()
-    BOOL IsRenderDevice()
-    {
-        return m_DeviceType == eSpeakerDevice ? TRUE : FALSE;
-    }
-
-    BOOL IsSystemRenderPin(ULONG nPinId);
-
     BOOL IsSystemCapturePin(ULONG nPinId);
 
     BOOL IsBridgePin(ULONG nPinId);
-
-    // These three pins are the pins used by the audio engine for host, loopback, and offload.
-    ULONG GetSystemPinId()
-    {
-        ASSERT(IsRenderDevice());
-        return KSPIN_WAVE_RENDER2_SINK_SYSTEM;
-    }
 };
 
 typedef CMiniportWaveRT *PCMiniportWaveRT;
