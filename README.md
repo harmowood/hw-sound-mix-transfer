@@ -38,4 +38,4 @@
 
 ## ライセンス
 
-独自コードは[MIT License](LICENSE)で公開します。外部コードを採用する場合は、そのライセンスと適用範囲を明記します。
+`driver/virtual-mic/` 全体（Microsoft の simpleaudiosample、独自の C++ 部品、テスト）には [Microsoft Public License (MS-PL)](driver/virtual-mic/LICENSE) を適用します。[取り込み元と変更履歴](driver/virtual-mic/ORIGIN.md)を参照してください。このフォルダー以外の独自コードは [MIT License](LICENSE) です。

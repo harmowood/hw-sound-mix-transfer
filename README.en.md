@@ -38,4 +38,4 @@ The first milestone is to record a test signal from a single custom virtual micr
 
 ## License
 
-Original code will be released under the [MIT License](LICENSE). If third-party code is introduced, its license and scope will be documented separately.
+The [Microsoft Public License (MS-PL)](driver/virtual-mic/LICENSE) covers all of `driver/virtual-mic/`, including Microsoft’s simpleaudiosample, our C++ components, and their tests. See the [source and change history](driver/virtual-mic/ORIGIN.md). Original code outside this directory is under the [MIT License](LICENSE).
