@@ -1,0 +1,79 @@
+name: Virtual microphone
+
+on:
+  push:
+    paths:
+      - 'driver/virtual-mic/**'
+      - '.github/workflows/driver.yml'
+  pull_request:
+    paths:
+      - 'driver/virtual-mic/**'
+      - '.github/workflows/driver.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: C++ tests (x64)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile and run without WDK
+        working-directory: driver/virtual-mic
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not found' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl /nologo /std:c++17 /permissive- /W4 /WX /GR- /O2 core\Microphone.cpp core\Capture.cpp tests\CoreTests.cpp /Fe:CoreTests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\CoreTests.exe
+
+  driver:
+    name: Driver (${{ matrix.configuration }}, x64)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    defaults:
+      run:
+        working-directory: wds
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 固定した上流のビルドスクリプトと packages.config (WDK/SDK 10.0.28000.3231) を使う。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          path: wds
+          submodules: recursive
+          persist-credentials: false
+      - name: Restore WDK and SDK
+        run: nuget restore .\packages.config -PackagesDirectory .\packages\
+      - name: Build the checked-out project with the sample build environment
+        run: |
+          # 上流の simpleaudiosample とは別の名前で、このリポジトリのソースだけをビルドする。
+          Copy-Item -LiteralPath ..\driver\virtual-mic -Destination .\audio\virtualmic -Recurse
+          .\Build-Samples.ps1 -RunMode NuGet -Samples audio.virtualmic -Configurations ${{ matrix.configuration }} -Platforms x64 -Verbose
+      - name: Check driver and INF outputs
+        run: |
+          $outputs = Get-ChildItem .\audio\virtualmic -Recurse -File -Include *.sys,*.inf |
+            Where-Object FullName -Match '\\x64\\'
+          foreach ($ext in '.sys', '.inf') {
+            if (-not ($outputs | Where-Object Extension -EQ $ext)) { throw "Missing $ext" }
+          }
+          $outputs | Select-Object Name, Length
+      - name: Show build diagnostics
+        if: failure()
+        run: |
+          if (Test-Path _logs) {
+            Get-ChildItem _logs -Recurse -Include *.err,*.wrn | ForEach-Object { Get-Content $_ }
+          }
