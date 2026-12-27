@@ -47,6 +47,7 @@ var samples = new List<float>(SampleRate * seconds);
 var block = new float[BlockFrames];
 var startedUtc = DateTime.UtcNow;
 string? error = null;
+bool started = false;
 try
 {
     for (int i = 0; i < BlockCount && error is null; i++)
@@ -64,7 +65,10 @@ try
         error = Check("waveInStart", Native.waveInStart(handle));
     }
     if (error is null)
+    {
+        started = true;
         Report(new { startedUtc = startedUtc.ToString("O", CultureInfo.InvariantCulture) }, 0);
+    }
 
     long lastBlock = Environment.TickCount64;
     for (int next = 0; error is null && samples.Count < SampleRate * seconds;)
@@ -109,6 +113,9 @@ finally
         Marshal.FreeHGlobal(buffers[i]);
     }
 }
+
+if (!started)
+    return Report(new { result = "error", error }, 3);
 
 WriteWave(path, samples);
 

@@ -66,7 +66,9 @@ jobs:
           .\Build-Samples.ps1 -RunMode NuGet -Samples "audio.$sample" -Configurations Debug -Platforms x64 -Verbose
           if (Test-Path _logs) { Get-ChildItem _logs -Recurse -Include *.err | ForEach-Object { Get-Content $_ } }
           # Build-Samples.ps1は、ビルドの失敗を終了コードで返さない。
-          if (-not (Test-Path ".\audio\$sample\x64\Debug\package\*.sys")) { throw 'ドライバーをビルドできなかった' }
+          foreach ($type in 'sys', 'cat') {
+            if (-not (Test-Path ".\audio\$sample\x64\Debug\package\*.$type")) { throw "ドライバーをビルドできなかった（.$($type)がない）" }
+          }
       - name: Install, record and remove
         run: |
           $devcon = Get-ChildItem wds\packages, "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue |
