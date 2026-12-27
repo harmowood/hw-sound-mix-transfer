@@ -4,7 +4,7 @@
 
 A virtual audio mixer for Windows that lets you choose which apps hear which sounds. It is designed for calls, game streams, and panel recordings across multiple apps.
 
-> **Planning stage.** This repository currently contains documentation only. There is no executable, driver, or buildable project yet.
+> **Early development.** This repository currently contains design documents and a developer tool that generates and checks test tones. There is no mixer, virtual driver, or packaged executable yet.
 
 ## Example setup
 
@@ -33,6 +33,7 @@ Each track represents an app or microphone. The mixer cannot separate speakers a
 The first milestone is to record a test signal from a single custom virtual microphone. The project will use C# and .NET for audio processing and settings, WPF for the interface, and C++ with the Windows Driver Kit (WDK) for the virtual driver. Core functionality requires no AI service API keys or Discord account.
 
 - [Development plan and acceptance criteria (Japanese)](docs/development-plan.md)
+- [Tasks and assignments (Issues, Japanese)](https://github.com/harmowood/hw-sound-mix-transfer/issues)
 - [Instructions for AI agents (Japanese)](AGENTS.md)
 
 ## License
