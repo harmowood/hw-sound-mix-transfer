@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HwSoundMix.App.Core.Tests" />
+    <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
+    <ProjectReference Include="../HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
+    <ProjectReference Include="../HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+  </ItemGroup>
+</Project>
