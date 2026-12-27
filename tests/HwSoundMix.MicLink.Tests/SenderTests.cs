@@ -11,13 +11,7 @@ public sealed class SenderTests
     [TestMethod]
     public void PartialWritesDeliverExactToneAndPassWaveAnalysis()
     {
-        mic.Before = cmd =>
-        {
-            if (cmd == FakeMic.Write && mic.Writes == 0)
-                mic.Limit = 0;
-            else
-                mic.Limit = 701;
-        };
+        mic.Limit = 701;
         Assert.AreEqual(new SendResult(0, null, 144000), mic.Sender.Send(delay: 0));
         CollectionAssert.AreEqual(TestToneGenerator.Generate(), mic.Received);
         float[] samples = mic.Received.Select(s => s / 32768f).ToArray();
@@ -46,6 +40,39 @@ public sealed class SenderTests
         mic.Before = _ => mic.Capturing = mic.NowMs >= 250;
         Assert.AreEqual(new SendResult(0, null, 144000), mic.Sender.Send());
         Assert.AreEqual(3250L, mic.FirstWriteMs);
+    }
+
+    [TestMethod]
+    public void CaptureObservedByLastPollWinsOverTimeout()
+    {
+        mic.StepMs = 16;
+        mic.Capturing = false;
+        mic.Before = _ => mic.Capturing = mic.NowMs >= 1000;
+        Assert.AreEqual(new SendResult(0, null, 144000), mic.Sender.Send(delay: 0, wait: 1));
+        Assert.AreEqual(1008L, mic.FirstWriteMs);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void LastDrainPollChecksCompletionBeforeTimeout(bool completed)
+    {
+        mic.Before = cmd =>
+        {
+            if (cmd == FakeMic.Write && mic.Received.Count == 143520)
+            {
+                mic.StepMs = 16;
+                mic.Rate = 0;
+            }
+            if (completed && mic.NowMs >= 3900)
+            {
+                mic.Queued = 0;
+                mic.Consumed = 144000;
+            }
+        };
+        var result = mic.Sender.Send(delay: 0);
+        Assert.AreEqual(3908L, mic.NowMs);
+        Assert.AreEqual(completed ? new SendResult(0, null, 144000) : new SendResult(1, "DRAIN_TIMEOUT", 144000), result);
     }
 
     [TestMethod]
@@ -80,6 +107,94 @@ public sealed class SenderTests
         Assert.AreEqual(1000L, mic.NowMs);
         Assert.AreEqual(1, mic.Writes);
         Assert.IsTrue(mic.Closed);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void CountersAreCheckedWhileWaitingForCaptureAndDuringDelay(bool capturing)
+    {
+        mic.Capturing = capturing;
+        mic.Before = _ =>
+        {
+            if (mic.NowMs == 10)
+                mic.Overrun = 2;
+            if (mic.NowMs == 20)
+                mic.Overrun = 1;
+        };
+        Assert.AreEqual(new SendResult(1, "PROTOCOL"), mic.Sender.Send());
+        Assert.AreEqual(20L, mic.NowMs);
+        Assert.AreEqual(0, mic.Writes);
+    }
+
+    [TestMethod]
+    [DataRow(32)]
+    [DataRow(40)]
+    [DataRow(48)]
+    public void CountersCannotDecreaseDuringSending(int offset)
+    {
+        mic.ChangeResponse = (cmd, data) =>
+        {
+            if (cmd == FakeMic.Write && mic.Writes == 1)
+                data[offset] = 1;
+            return 56;
+        };
+        mic.Rate = 0;
+        Assert.AreEqual(new SendResult(1, "PROTOCOL", 4800), mic.Sender.Send(0));
+        Assert.AreEqual(10L, mic.NowMs);
+    }
+
+    [TestMethod]
+    public void DrainChecksSilenceAgainstPreviousReplyEvenAboveBaseline()
+    {
+        mic.Before = _ =>
+        {
+            if (mic.NowMs == 2910)
+                mic.Silence = 20;
+            if (mic.NowMs == 2920)
+                mic.Silence = 19;
+        };
+        Assert.AreEqual(new SendResult(1, "PROTOCOL", 144000), mic.Sender.Send(0));
+        Assert.AreEqual(2920L, mic.NowMs);
+    }
+
+    [TestMethod]
+    [DataRow(0, 0)]
+    [DataRow(10, 4800)]
+    [DataRow(2910, 144000)]
+    public void ConsumptionCannotExceedAcceptedTotal(int at, int sent)
+    {
+        mic.ChangeResponse = (cmd, data) =>
+        {
+            if (cmd != FakeMic.Connect && mic.NowMs == at)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(data[32..], (ulong)mic.Received.Count + 1);
+            return 56;
+        };
+        Assert.AreEqual(new SendResult(1, "PROTOCOL", sent), mic.Sender.Send(delay: 0));
+        Assert.AreEqual((long)at, mic.NowMs);
+    }
+
+    [TestMethod]
+    [DataRow(true, true, true, true, "PROTOCOL")]
+    [DataRow(false, true, true, true, "INTERRUPTED")]
+    [DataRow(false, false, true, true, "UNDERRUN")]
+    [DataRow(false, false, false, true, "OVERRUN")]
+    [DataRow(false, false, false, false, "STALLED")]
+    public void FailuresOnSameReplyRespectPriority(bool invalid, bool stopped, bool silence, bool overrun, string error)
+    {
+        mic.Rate = 0;
+        mic.Before = _ =>
+        {
+            if (mic.NowMs == 1000)
+            {
+                if (invalid) mic.Consumed = 4801;
+                if (stopped) mic.Capturing = false;
+                if (silence) mic.Silence++;
+                if (overrun) mic.Overrun++;
+            }
+        };
+        Assert.AreEqual(error, mic.Sender.Send(delay: 0).Error);
+        Assert.AreEqual(1000L, mic.NowMs);
     }
 
     [TestMethod]
@@ -139,6 +254,8 @@ public sealed class SenderTests
                 mic.Rate = 0;
                 if (empty)
                     mic.Queued = 0;
+                else
+                    mic.Consumed = 144000;
             }
         };
         Assert.AreEqual(new SendResult(1, "DRAIN_TIMEOUT", 144000), mic.Sender.Send(delay: 0));
@@ -162,7 +279,8 @@ public sealed class SenderTests
             if (mic.NowMs == at && (!duringWrite || cmd == FakeMic.Write))
             {
                 mic.Capturing = restart;
-                mic.Generation++;
+                if (restart)
+                    mic.Generation++;
                 mic.Queued = 0;
             }
         };

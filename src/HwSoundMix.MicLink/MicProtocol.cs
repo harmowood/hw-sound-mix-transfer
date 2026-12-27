@@ -9,6 +9,7 @@ internal readonly record struct MicStatus(bool Capturing, uint Generation, int Q
 internal sealed class MicProtocol(IMicDevice device)
 {
     public const int MaxFrames = 4_800;
+    private const int Capacity = 9_600;
     private const int HeaderSize = 12;
     private const int StatusSize = 56;
     private readonly byte[] request = new byte[HeaderSize + MaxFrames * sizeof(short)];
@@ -22,7 +23,10 @@ internal sealed class MicProtocol(IMicDevice device)
         WriteUInt32LittleEndian(data[12..], 1);
         WriteUInt32LittleEndian(data[16..], 16);
         WriteUInt32LittleEndian(data[20..], 0);
-        return Exchange(0x8A5DA004, data);
+        MicStatus status = Exchange(0x8A5DA004, data);
+        if (status.Consumed != 0 || status.Silence != 0 || status.Overrun != 0)
+            throw new InvalidDataException("PROTOCOL");
+        return status;
     }
 
     public MicStatus Status() => Exchange(0x8A5D6008, []);
@@ -38,7 +42,10 @@ internal sealed class MicProtocol(IMicDevice device)
         WriteUInt32LittleEndian(data[8..], generation);
         for (int i = 0; i < samples.Length; i++)
             WriteInt16LittleEndian(data[(HeaderSize + i * sizeof(short))..], samples[i]);
-        return Exchange(0x8A5DA00C, data, samples.Length);
+        MicStatus status = Exchange(0x8A5DA00C, data, samples.Length);
+        if (status.Capturing && status.Generation == generation && status.Queued < Capacity && status.Accepted == 0)
+            throw new InvalidDataException("PROTOCOL");
+        return status;
     }
 
     private MicStatus Exchange(uint command, ReadOnlySpan<byte> input, int offered = 0)
@@ -53,7 +60,7 @@ internal sealed class MicProtocol(IMicDevice device)
         uint accepted = ReadUInt32LittleEndian(data[24..]);
         if (ReadUInt32LittleEndian(data) != StatusSize || ReadUInt32LittleEndian(data[4..]) != 1 ||
             capturing > 1 || (capturing == 1 && generation == 0) ||
-            queued > 9_600 || ReadUInt32LittleEndian(data[20..]) != 9_600 ||
+            queued > Capacity || ReadUInt32LittleEndian(data[20..]) != Capacity ||
             accepted > offered || ReadUInt32LittleEndian(data[28..]) != 0)
             throw new InvalidDataException("PROTOCOL");
 

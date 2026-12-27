@@ -13,12 +13,12 @@ public sealed class ProtocolTests
     [TestMethod]
     public void LayoutAndCommandsMatchVersionOne()
     {
+        var link = new MicProtocol(mic);
+        Assert.AreEqual(new MicStatus(true, 0xFEDCBA98, 0, 0, 0, 0, 0), link.Connect());
         mic.Consumed = 0x0102030405060708;
         mic.Silence = 0x1112131415161718;
         mic.Overrun = 0x2122232425262728;
-        var link = new MicProtocol(mic);
         var expected = new MicStatus(true, 0xFEDCBA98, 0, 0, mic.Consumed, mic.Silence, mic.Overrun);
-        Assert.AreEqual(expected, link.Connect());
         Assert.AreEqual(expected, link.Status());
         Assert.AreEqual(expected with { Queued = 3, Accepted = 3 }, link.Write(0xFEDCBA98, [-32768, 1, 32767]));
         CollectionAssert.AreEqual(new short[] { -32768, 1, 32767 }, mic.Received);
@@ -31,10 +31,13 @@ public sealed class ProtocolTests
     [DataRow(-1, 55)]
     [DataRow(-1, 57)]
     [DataRow(0, 55)]
+    [DataRow(0, 57)]
+    [DataRow(4, 0)]
     [DataRow(4, 2)]
     [DataRow(8, 2)]
     [DataRow(12, 0)]
     [DataRow(16, 9601)]
+    [DataRow(20, 9599)]
     [DataRow(20, 9601)]
     [DataRow(24, 4801)]
     [DataRow(28, 1)]
@@ -58,6 +61,67 @@ public sealed class ProtocolTests
                 fake.Sender.Send(delay: target == FakeMic.Status ? 1 : 0));
             Assert.IsTrue(fake.Closed);
         }
+    }
+
+    [TestMethod]
+    [DataRow(32)]
+    [DataRow(40)]
+    [DataRow(48)]
+    public void ConnectRequiresZeroCounters(int offset)
+    {
+        mic.ChangeResponse = (_, data) =>
+        {
+            WriteUInt64LittleEndian(data[offset..], 1UL << 32);
+            return 56;
+        };
+        Assert.AreEqual(new SendResult(3, "PROTOCOL"), mic.Sender.Send());
+        Assert.AreEqual(0, mic.Polls);
+        Assert.IsTrue(mic.Closed);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void OnlyWriteCanAcceptEvenOneFrame(bool connect)
+    {
+        mic.ChangeResponse = (cmd, data) =>
+        {
+            if (cmd == (connect ? FakeMic.Connect : FakeMic.Status))
+                WriteUInt32LittleEndian(data[24..], 1);
+            return 56;
+        };
+        Assert.AreEqual(new SendResult(connect ? 3 : 1, "PROTOCOL"), mic.Sender.Send());
+        Assert.AreEqual(0, mic.Writes);
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(9599)]
+    public void ZeroAcceptanceWithSpaceFailsOnFirstWrite(int queued)
+    {
+        mic.Limit = 0;
+        mic.ChangeResponse = (cmd, data) =>
+        {
+            if (cmd == FakeMic.Write)
+                WriteUInt32LittleEndian(data[16..], (uint)queued);
+            return 56;
+        };
+        Assert.AreEqual(new SendResult(1, "PROTOCOL"), mic.Sender.Send(0));
+        Assert.AreEqual(1, mic.Writes);
+        Assert.AreEqual(0, mic.Polls);
+    }
+
+    [TestMethod]
+    public void ZeroAcceptanceIsValidForFullQueue()
+    {
+        mic.Limit = 0;
+        mic.ChangeResponse = (cmd, data) =>
+        {
+            if (cmd == FakeMic.Write)
+                WriteUInt32LittleEndian(data[16..], 9600);
+            return 56;
+        };
+        Assert.AreEqual(0, new MicProtocol(mic).Write(mic.Generation, [1]).Accepted);
     }
 
     [TestMethod]

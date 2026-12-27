@@ -8,6 +8,7 @@ internal sealed class FakeMic : IMicDevice, ISendClock
 {
     public const uint Connect = 0x8A5DA004, Status = 0x8A5D6008, Write = 0x8A5DA00C;
     public long NowMs { get; private set; }
+    public int StepMs = 10;
     public long? FirstWriteMs { get; private set; }
     public bool Closed { get; private set; }
     public bool Capturing = true;
@@ -27,7 +28,7 @@ internal sealed class FakeMic : IMicDevice, ISendClock
     public void Wait(int milliseconds, CancellationToken token)
     {
         Assert.AreEqual(10, milliseconds);
-        NowMs += milliseconds;
+        NowMs += StepMs;
         Assert.IsLessThan(1_000_000L, NowMs);
         if (Capturing && Received.Count > 0)
         {
