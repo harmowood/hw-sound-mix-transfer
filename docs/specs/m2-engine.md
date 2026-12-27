@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [音の取得](m2-capture.md) · [送り先ごとのミックス](m2-mixer.md) · [仮想マイクの受け渡し仕様](m1-mic-interface.md) · 版 2（2026-12-27）
 
-**状態**　設計案。Antigravityのレビュー（重大4件、中5件、軽微2件）を反映した。再レビューと実装は未着手。[#36](https://github.com/harmowood/hw-sound-mix-transfer/issues/36)
+**状態**　実装し、確認条件1〜14の単体テストと、Windows 11（ビルド26300）での確認用プログラム（15〜18、合成音のみ）に合格した。実際の出力機器、仮想マイク、画面とは未接続。Antigravityのレビュー（重大4件、中5件、軽微2件）の指摘を設計に反映した。[#36](https://github.com/harmowood/hw-sound-mix-transfer/issues/36)
 
 取得した音を10 msごとにミキサーへ渡し、送り先ごとの音を出力へ渡す部品を決める。画面とドライバーがなくても動き、機器のないテストですべての動作を試せるようにする。
 
