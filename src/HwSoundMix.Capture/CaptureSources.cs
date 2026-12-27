@@ -19,6 +19,22 @@ public static unsafe class CaptureSources
         return RunOnMtaThread(GetAppsOnMta);
     }
 
+    public static ProcessRelation GetProcessRelation(ProcessKey first, ProcessKey second)
+    {
+        EnsureWindows(OperatingSystem.IsWindows());
+        if (first.ProcessId <= 0)
+            throw new ArgumentException("Process ID must be positive.", nameof(first));
+        if (second.ProcessId <= 0)
+            throw new ArgumentException("Process ID must be positive.", nameof(second));
+        if (first == second)
+            return ProcessRelation.Unrelated;
+
+        if (!WindowsProcessSnapshot.TryBuildProcessMap([first.ProcessId, second.ProcessId], out Dictionary<int, ProcessNode> processMap))
+            return ProcessRelation.Unknown;
+
+        return ProcessTree.GetRelation(first, second, processMap);
+    }
+
     internal static void EnsureWindows(bool isWindows)
     {
         if (!isWindows)

@@ -12,6 +12,8 @@ public sealed class MixEngine : IDisposable
     private readonly float[] inputBuffer = new float[MixFormat.MaxSources * MixFormat.BlockFrames];
     private readonly float[] outputBuffer = new float[MixFormat.MaxOutputs * MixFormat.BlockFrames];
     private readonly int[] appliedOutputGen = new int[MixFormat.MaxOutputs];
+    private readonly long[] sourcePeakState = new long[MixFormat.MaxSources];
+    private readonly long[] outputPeakState = new long[MixFormat.MaxOutputs];
     private readonly SourceSlot[] sourceSlots = new SourceSlot[MixFormat.MaxSources];
     private readonly OutputSlot[] outputSlots = new OutputSlot[MixFormat.MaxOutputs];
     private readonly Func<IEngineTimer> timerFactory;
@@ -212,6 +214,74 @@ public sealed class MixEngine : IDisposable
         }
     }
 
+    public void SetRoutes(OutputId output, ReadOnlySpan<(SourceId Source, Route Route)> routes)
+    {
+        lock (opLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfPoisoned();
+            ValidateOutput(output);
+
+            var defaultRoute = new Route(false, 1f, false);
+            Span<bool> seen = stackalloc bool[MixFormat.MaxSources];
+            Span<Route> desired = stackalloc Route[MixFormat.MaxSources];
+            desired.Fill(defaultRoute);
+
+            for (int i = 0; i < routes.Length; i++)
+            {
+                (SourceId source, Route route) = routes[i];
+                ValidateSource(source);
+                if (seen[source.Slot])
+                    throw new ArgumentException("Duplicate source ID in routes.", nameof(routes));
+                if (!float.IsFinite(route.Gain) || route.Gain < 0f || route.Gain > MixFormat.MaxGain)
+                    throw new ArgumentOutOfRangeException(nameof(routes), "Route gain must be finite and within [0, MaxGain].");
+
+                seen[source.Slot] = true;
+                desired[source.Slot] = route;
+            }
+
+            MixSettings next = currentSettings;
+            for (int s = 0; s < MixFormat.MaxSources; s++)
+            {
+                if (next[s, output.Slot] != desired[s])
+                    next = next.With(s, output.Slot, desired[s]);
+            }
+
+            currentSettings = next;
+            PublishPlan(BuildPlan());
+        }
+    }
+
+    public float TakeSourcePeak(SourceId source)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
+
+        EnginePlan plan = Volatile.Read(ref currentPlan);
+        if ((uint)source.Slot >= (uint)MixFormat.MaxSources ||
+            source.Generation <= 0 ||
+            plan.Sources[source.Slot].Generation != source.Generation)
+        {
+            throw new ArgumentException("Invalid or removed source ID.", nameof(source));
+        }
+
+        return TakePeak(sourcePeakState, source.Slot, source.Generation);
+    }
+
+    public float TakeOutputPeak(OutputId output)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
+
+        EnginePlan plan = Volatile.Read(ref currentPlan);
+        if ((uint)output.Slot >= (uint)MixFormat.MaxOutputs ||
+            output.Generation <= 0 ||
+            plan.Outputs[output.Slot].Generation != output.Generation)
+        {
+            throw new ArgumentException("Invalid or removed output ID.", nameof(output));
+        }
+
+        return TakePeak(outputPeakState, output.Slot, output.Generation);
+    }
+
     public OutputStats GetStats(OutputId output)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
@@ -289,7 +359,10 @@ public sealed class MixEngine : IDisposable
             Array.Clear(inputBuffer);
 
             for (int s = 0; s < MixFormat.MaxSources; s++)
+            {
                 sourceSlots[s].Queue?.Flush();
+                Interlocked.Exchange(ref sourcePeakState[s], PackPeak(sourceSlots[s].Generation, 0));
+            }
 
             for (int o = 0; o < MixFormat.MaxOutputs; o++)
             {
@@ -300,6 +373,7 @@ public sealed class MixEngine : IDisposable
                 }
 
                 Volatile.Write(ref appliedOutputGen[o], outputSlots[o].Generation);
+                Interlocked.Exchange(ref outputPeakState[o], PackPeak(outputSlots[o].Generation, 0));
             }
 
             EnginePlan initialPlan = BuildPlan();
@@ -458,12 +532,17 @@ public sealed class MixEngine : IDisposable
 
                 for (int s = 0; s < MixFormat.MaxSources; s++)
                 {
-                    AudioQueue? srcQueue = plan.Sources[s].Queue;
+                    SourceSlot srcSlot = plan.Sources[s];
                     Span<float> slice = inputBuffer.AsSpan(s * MixFormat.BlockFrames, MixFormat.BlockFrames);
-                    if (srcQueue is not null)
-                        srcQueue.Read(slice);
+                    if (srcSlot.Queue is not null)
+                    {
+                        srcSlot.Queue.Read(slice);
+                        RecordPeak(sourcePeakState, s, srcSlot.Generation, ComputeSanitizedPeak(slice));
+                    }
                     else
+                    {
                         slice.Clear();
+                    }
                 }
 
                 mixer.Process(inputBuffer, outputBuffer);
@@ -473,9 +552,9 @@ public sealed class MixEngine : IDisposable
                     OutputSlot outSlot = plan.Outputs[o];
                     if (outSlot.Queue is not null)
                     {
-                        outSlot.Queue.Write(
-                            outSlot.Session,
-                            outputBuffer.AsSpan(o * MixFormat.BlockFrames, MixFormat.BlockFrames));
+                        Span<float> outSlice = outputBuffer.AsSpan(o * MixFormat.BlockFrames, MixFormat.BlockFrames);
+                        outSlot.Queue.Write(outSlot.Session, outSlice);
+                        RecordPeak(outputPeakState, o, outSlot.Generation, ComputeSanitizedPeak(outSlice));
                     }
                 }
 
@@ -510,6 +589,7 @@ public sealed class MixEngine : IDisposable
             {
                 mixer.ResetSource(s);
                 next.Sources[s].Queue?.Flush();
+                Interlocked.Exchange(ref sourcePeakState[s], PackPeak(next.Sources[s].Generation, 0));
             }
         }
 
@@ -519,6 +599,7 @@ public sealed class MixEngine : IDisposable
             {
                 mixer.ResetOutput(o);
                 Volatile.Write(ref appliedOutputGen[o], next.Outputs[o].Generation);
+                Interlocked.Exchange(ref outputPeakState[o], PackPeak(next.Outputs[o].Generation, 0));
             }
         }
 
@@ -655,6 +736,71 @@ public sealed class MixEngine : IDisposable
         }
 
         return settings;
+    }
+
+    private static long PackPeak(int generation, int peakBits) =>
+        ((long)generation << 32) | (uint)peakBits;
+
+    private static float ComputeSanitizedPeak(ReadOnlySpan<float> samples)
+    {
+        float peak = 0f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float sample = samples[i];
+            if (!float.IsFinite(sample))
+                continue;
+
+            float abs = MathF.Abs(sample);
+            if (abs > peak)
+                peak = abs;
+        }
+
+        return peak;
+    }
+
+    private static void RecordPeak(long[] peakState, int slot, int generation, float blockPeak)
+    {
+        if (blockPeak <= 0f)
+            return;
+
+        int newBits = BitConverter.SingleToInt32Bits(blockPeak);
+        long observed = Interlocked.Read(ref peakState[slot]);
+        while (true)
+        {
+            int obsGen = (int)(observed >> 32);
+            int obsBits = (int)observed;
+            if (obsGen == generation && newBits <= obsBits)
+                return;
+
+            long desired = PackPeak(generation, newBits);
+            long prev = Interlocked.CompareExchange(ref peakState[slot], desired, observed);
+            if (prev == observed)
+                return;
+
+            observed = prev;
+        }
+    }
+
+    private static float TakePeak(long[] peakState, int slot, int generation)
+    {
+        long observed = Interlocked.Read(ref peakState[slot]);
+        while (true)
+        {
+            int obsGen = (int)(observed >> 32);
+            if (obsGen != generation)
+                return 0f;
+
+            int obsBits = (int)observed;
+            if (obsBits == 0)
+                return 0f;
+
+            long desired = PackPeak(generation, 0);
+            long prev = Interlocked.CompareExchange(ref peakState[slot], desired, observed);
+            if (prev == observed)
+                return BitConverter.Int32BitsToSingle(obsBits);
+
+            observed = prev;
+        }
     }
 
     private static IEngineTimer CreateDefaultTimer() =>
