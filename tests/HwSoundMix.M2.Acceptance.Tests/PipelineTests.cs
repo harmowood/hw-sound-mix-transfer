@@ -1,4 +1,5 @@
 using HwSoundMix.Engine;
+using static HwSoundMix.M2.Acceptance.Tests.SignalChecks;
 using HwSoundMix.Mixing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -7,14 +8,7 @@ namespace HwSoundMix.M2.Acceptance.Tests;
 [TestClass]
 public sealed class PipelineTests
 {
-    private static readonly float[] A = Tone(500);
-    private static readonly float[] B = Tone(700);
-    private static readonly float[] C = Tone(1100);
-    private static readonly float[] Silence = new float[MixFormat.BlockFrames];
     private static readonly Route On = new(true, 1, false);
-
-    private static float[] Tone(int hz) => Enumerable.Range(0, MixFormat.BlockFrames)
-        .Select(i => (float)(0.125 * Math.Sin(2 * Math.PI * hz * i / MixFormat.SampleRate))).ToArray();
 
     private readonly Input first = new();
     private readonly Input second = new();
@@ -42,14 +36,6 @@ public sealed class PipelineTests
         engine.Dispose();
         first.Dispose();
         second.Dispose();
-    }
-
-    private static void Expect(AudioQueue output, float[] expected)
-    {
-        var block = new float[MixFormat.BlockFrames];
-        Array.Fill(block, float.NaN);
-        output.Read(block);
-        CollectionAssert.AreEqual(expected, block);
     }
 
     private void Tick(float[]? input)
