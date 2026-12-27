@@ -162,13 +162,6 @@ typedef struct _PortClassDeviceContext              // 32       64      Byte off
 #define MinorTarget_to_Obj(ptr) \
     static_cast<CMiniportWaveRTStream*>(reinterpret_cast<PMINIPORTWAVERTSTREAM>(ptr))
 
-//
-// Global settings.
-//
-extern DWORD g_DoNotCreateDataFiles;
-extern DWORD g_DisableBthScoBypass;
-extern UNICODE_STRING g_RegistryPath;
-
 //=============================================================================
 // Function prototypes
 //=============================================================================

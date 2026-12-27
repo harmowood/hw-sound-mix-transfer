@@ -58,24 +58,6 @@ Return Value:
         m_pTimer = NULL;
     }
 
-    if (m_pbMuted)
-    {
-        ExFreePoolWithTag( m_pbMuted, MINWAVERTSTREAM_POOLTAG );
-        m_pbMuted = NULL;
-    }
-
-    if (m_plVolumeLevel)
-    {
-        ExFreePoolWithTag( m_plVolumeLevel, MINWAVERTSTREAM_POOLTAG );
-        m_plVolumeLevel = NULL;
-    }
-
-    if (m_plPeakMeter)
-    {
-        ExFreePoolWithTag( m_plPeakMeter, MINWAVERTSTREAM_POOLTAG );
-        m_plPeakMeter = NULL;
-    }
-
     if (m_pWfExt)
     {
         ExFreePoolWithTag( m_pWfExt, MINWAVERTSTREAM_POOLTAG );
@@ -101,59 +83,6 @@ Return Value:
 } // ~CMiniportWaveRTStream
 
 //=============================================================================
-#pragma code_seg("PAGE")
-
-NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
-{
-    PAGED_CODE();
-
-    NTSTATUS                    ntStatus;
-    PDRIVER_OBJECT              DriverObject;
-    HANDLE                      DriverKey;
-    RTL_QUERY_REGISTRY_TABLE    paramTable[] = {
-        // QueryRoutine     Flags                                               Name                            EntryContext                            DefaultType                                                     DefaultData                                 DefaultLength
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneFrequency",        &m_ulHostCaptureToneFrequency,          (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulHostCaptureToneFrequency,              sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneAmplitude",        &m_dwHostCaptureToneAmplitude,          (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwHostCaptureToneAmplitude,              sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneDCOffset",         &m_dwHostCaptureToneDCOffset,           (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwHostCaptureToneDCOffset,               sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneInitialPhase",     &m_dwHostCaptureToneInitialPhase,       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwHostCaptureToneInitialPhase,           sizeof(DWORD) },
-        { NULL,   0,                                                        NULL,                               NULL,                                   0,                                                              NULL,                                       0 }
-    };
-
-    DriverObject = WdfDriverWdmGetDriverObject(WdfGetDriver());
-    DriverKey = NULL;
-    ntStatus = IoOpenDriverRegistryKey(DriverObject, 
-                                 DriverRegKeyParameters,
-                                 KEY_READ,
-                                 0,
-                                 &DriverKey);
-
-    if (!NT_SUCCESS(ntStatus))
-    {
-        return ntStatus;
-    }
-
-    ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
-                                  (PCWSTR) DriverKey,
-                                  &paramTable[0],
-                                  NULL,
-                                  NULL);
-
-    if (!NT_SUCCESS(ntStatus)) 
-    {
-        DPF(D_VERBOSE, ("RtlQueryRegistryValues failed, using default values, 0x%x", ntStatus));
-        //
-        // Don't return error because we will operate with default values.
-        //
-    }
-
-    if (DriverKey)
-    {
-        ZwClose(DriverKey);
-    }
-
-    return ntStatus;
-}
-
 NTSTATUS
 CMiniportWaveRTStream::Init
 ( 
@@ -212,27 +141,11 @@ Return Value:
     m_hnsDPCTimeCarryForward = 0;
     m_ulDmaMovementRate = 0;
     m_byteDisplacementCarryForward = 0;
-    m_bLfxEnabled = FALSE;
-    m_pbMuted = NULL;
-    m_plVolumeLevel = NULL;
-    m_plPeakMeter = NULL;
     m_pWfExt = NULL;
     m_ullLinearPosition = 0;
     m_ullPresentationPosition = 0;
-    m_ulContentId = 0;
-    m_ulCurrentWritePosition = 0;
     m_ulLastOsReadPacket = ULONG_MAX;
-    m_ulLastOsWritePacket = ULONG_MAX;
-    m_IsCurrentWritePositionUpdated = 0;
     m_SignalProcessingMode = SignalProcessingMode;
-    m_bEoSReceived = FALSE;
-    m_bLastBufferRendered = FALSE;
-
-    m_ulHostCaptureToneFrequency = IsEqualGUID(SignalProcessingMode, AUDIO_SIGNALPROCESSINGMODE_RAW) ? 1000 : 2000;
-    m_dwHostCaptureToneAmplitude = 50;
-    m_dwHostCaptureToneDCOffset = 0;
-    m_dwHostCaptureToneInitialPhase = 0;
-
     m_pPortStream = PortStream_;
     InitializeListHead(&m_NotificationList);
     m_ulNotificationIntervalMs = 0;
@@ -262,10 +175,6 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
     m_pMiniport->AddRef();
-    if (!NT_SUCCESS(ntStatus))
-    {
-        return ntStatus;
-    }
     m_ulPin = Pin_;
     m_bCapture = Capture_;
     m_ulDmaMovementRate = pWfEx->nAvgBytesPerSec;
@@ -282,97 +191,6 @@ Return Value:
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     RtlCopyMemory(m_pWfExt, pWfEx, sizeof(WAVEFORMATEX) + pWfEx->cbSize);
-
-    m_pbMuted = (PBOOL)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(BOOL), MINWAVERTSTREAM_POOLTAG);
-    if (m_pbMuted == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    m_plVolumeLevel = (PLONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(LONG), MINWAVERTSTREAM_POOLTAG);
-    if (m_plVolumeLevel == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    m_plPeakMeter = (PLONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(LONG), MINWAVERTSTREAM_POOLTAG);
-    if (m_plPeakMeter == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    if (m_bCapture)
-    {
-        ReadRegistrySettings();
-        DWORD toneFrequency = 0;
-        DWORD toneAmplitude = 0;
-        DWORD toneDCOffset = 0;
-        DWORD toneInitialPhase = 0;
-
-        double toneAmplitudeDouble = 0;
-        double toneDCOffsetDouble = 0;
-        double toneInitialPhaseDouble = 0;
-
-        toneFrequency = m_ulHostCaptureToneFrequency;
-        toneAmplitude = m_dwHostCaptureToneAmplitude;
-        toneDCOffset = m_dwHostCaptureToneDCOffset;
-        toneInitialPhase = m_dwHostCaptureToneInitialPhase;
-
-        if (labs(toneAmplitude) > 100)
-        {
-            toneAmplitude = toneAmplitude > 0 ? 100 : -100;
-        }
-
-        if (labs(toneDCOffset) > 100)
-        {
-            toneDCOffset = toneDCOffset > 0 ? 100 : -100;
-        }
-
-        DWORD abssum = labs(toneAmplitude) + labs(toneDCOffset);
-
-        if (abssum > 100)
-        {
-            toneAmplitudeDouble = ((double)toneAmplitude) / abssum;
-            toneDCOffsetDouble = ((double)toneDCOffset) / abssum;
-        }
-        else
-        {
-            toneAmplitudeDouble = ((double)toneAmplitude) / 100.0;
-            toneDCOffsetDouble = ((double)toneDCOffset) / 100.0;
-        }
-
-        if (labs(toneInitialPhase) > 31416)
-        {
-            toneInitialPhase = toneInitialPhase > 0 ? 31416 : -31416;
-        }
-
-        toneInitialPhaseDouble = (double)toneInitialPhase / 10000;
-
-        ntStatus = m_ToneGenerator.Init(toneFrequency, toneAmplitudeDouble, toneDCOffsetDouble, toneInitialPhaseDouble, m_pWfExt);
-
-        if (!NT_SUCCESS(ntStatus))
-        {
-            return ntStatus;
-        }
-    }
-    else if (!g_DoNotCreateDataFiles)
-    {
-        //
-        // Create an output file for the render data.
-        //
-        DPF(D_TERSE, ("SaveData %p", &m_SaveData));
-        ntStatus = m_SaveData.SetDataFormat(DataFormat_);
-        if (NT_SUCCESS(ntStatus))
-        {
-            ntStatus = m_SaveData.Initialize();
-        }
-    
-        if (!NT_SUCCESS(ntStatus))
-        {
-            return ntStatus;
-        }
-    }
-
     //
     // Register this stream.
     //
@@ -432,15 +250,6 @@ Return Value:
         // This interface is supported only on capture streams
         *Object = PVOID(PMINIPORTWAVERTINPUTSTREAM(this));
     }
-    else if (IsEqualGUIDAligned(Interface, IID_IMiniportWaveRTOutputStream))
-    {
-        // This interface is supported only on host render streams
-        *Object = PVOID(PMINIPORTWAVERTOUTPUTSTREAM(this));
-    }
-    else if (IsEqualGUIDAligned(Interface, IID_IDrmAudioStream))
-    {
-        *Object = (PVOID)(IDrmAudioStream*)this;
-    }
     else
     {
         *Object = NULL;
@@ -483,19 +292,6 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
 
     RequestedSize_ -= RequestedSize_ % (m_pWfExt->Format.nBlockAlign);
     
-    if (!m_bCapture && (!g_DoNotCreateDataFiles))
-    {
-        NTSTATUS ntStatus;
-        
-        // Simple Audio Sample uses following buffer to hold data before writing to a file.
-        // Allocating larger buffer will reduce File I/O operations.
-        ntStatus = m_SaveData.SetMaxWriteSize(RequestedSize_ * 4);
-        if (!NT_SUCCESS(ntStatus))
-        {
-            return ntStatus;
-        }
-    }
-
     PHYSICAL_ADDRESS highAddress;
     highAddress.HighPart = 0;
     highAddress.LowPart = MAXULONG;
@@ -523,6 +319,12 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     //  A WaveRT miniport driver should not require software access to the audio buffer itself."
     //   
     m_pDmaBuffer = (BYTE*)m_pPortStream->MapAllocatedPages(pBufferMdl, MmCached);
+    if (!m_pDmaBuffer)
+    {
+        m_pPortStream->FreePagesFromMdl(pBufferMdl);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(m_pDmaBuffer, RequestedSize_);
     m_ulNotificationsPerBuffer = NotificationCount_;
     m_ulDmaBufferSize = RequestedSize_;
     ulBufferDurationMs = (RequestedSize_ * 1000) / m_ulDmaMovementRate;
@@ -759,6 +561,12 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
     //  A WaveRT miniport driver should not require software access to the audio buffer itself."
     //   
     m_pDmaBuffer = (BYTE*)m_pPortStream->MapAllocatedPages(pBufferMdl, MmCached);
+    if (!m_pDmaBuffer)
+    {
+        m_pPortStream->FreePagesFromMdl(pBufferMdl);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(m_pDmaBuffer, RequestedSize_);
 
     m_ulDmaBufferSize = RequestedSize_;
     m_ulNotificationsPerBuffer = 0;
@@ -904,141 +712,6 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
 }
 
 #pragma code_seg()
-_IRQL_requires_max_(PASSIVE_LEVEL)
-NTSTATUS CMiniportWaveRTStream::SetWritePacket
-(
-    _In_ ULONG      PacketNumber,
-    _In_ DWORD      Flags,
-    _In_ ULONG      EosPacketLength
-)
-{
-    UNREFERENCED_PARAMETER(EosPacketLength);
-    NTSTATUS ntStatus;
-
-    // The call must be from event driven mode
-    if (m_ulNotificationsPerBuffer == 0)
-    {
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    ULONG oldLastOsWritePacket = m_ulLastOsWritePacket;
-
-    // This function should not be called once EoS has been set.
-    if (m_bEoSReceived)
-    {
-        return STATUS_INVALID_DEVICE_STATE;
-    }
-
-    KIRQL oldIrql;
-    KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
-    // 1-based count of completed packets, 0-based packet number of current packet
-    LONGLONG currentPacket = m_llPacketCounter;
-    KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
-
-    // If not running, the current packet hasn't actually started transfering so OS should be writing
-    // to the current packet. If running, then the current packing is already transfering to hardware
-    // so the OS should write the packet after the current packet.
-    ULONG expectedPacket = LODWORD(currentPacket);
-    if (m_KsState == KSSTATE_RUN)
-    {
-        expectedPacket++;
-    }
-
-    // Check if OS PacketNumber is behind or too far ahead of current packet
-    LONG deltaFromExpectedPacket = PacketNumber - expectedPacket;   // Modulo arithemetic
-    if (deltaFromExpectedPacket < 0)
-    {
-        return STATUS_DATA_LATE_ERROR;
-    }
-    else if (deltaFromExpectedPacket > 0)
-    {
-        return STATUS_DATA_OVERRUN;
-    }
-
-    ULONG packetSize = (m_ulDmaBufferSize / m_ulNotificationsPerBuffer);
-    ULONG packetIndex = PacketNumber % m_ulNotificationsPerBuffer;
-    ULONG ulCurrentWritePosition = packetIndex * packetSize;
-
-    // Check if EOS flag was passed
-    if (Flags & KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-    else
-    {
-        m_ulLastOsWritePacket = PacketNumber;
-
-        // This function sets the current write position to the specified byte in the DMA buffer.
-        // Will check if the write position is smaller than the DMA buffer size.
-        // Will not return an error when the passed in parameter is 0.
-        // Will also check if this function was called with the same write position(in event mode only)
-        // Underruning will also be checked via timer mechanism
-        KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
-        ntStatus = SetCurrentWritePositionInternal(ulCurrentWritePosition);
-        KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
-    }
-
-    if (!NT_SUCCESS(ntStatus))
-    {
-        m_ulLastOsWritePacket = oldLastOsWritePacket;
-    }
-
-    return ntStatus;
-}
-
-//=============================================================================
-#pragma code_seg()
-_IRQL_requires_max_(PASSIVE_LEVEL)
-NTSTATUS CMiniportWaveRTStream::GetOutputStreamPresentationPosition
-(
-    _Out_ KSAUDIO_PRESENTATION_POSITION *pPresentationPosition
-)
-{
-    ASSERT (pPresentationPosition);
-    
-    // The call must be from event driven mode
-    if(m_ulNotificationsPerBuffer == 0)
-    {
-        return STATUS_NOT_SUPPORTED;
-    }
-    
-    return GetPresentationPosition(pPresentationPosition);
-}
-
-//=============================================================================
-#pragma code_seg()
-_IRQL_requires_max_(PASSIVE_LEVEL)
-NTSTATUS CMiniportWaveRTStream::GetPacketCount
-(
-    _Out_ ULONG *pPacketCount
-)
-{
-    ASSERT(pPacketCount);
-
-    // The call must be from event driven mode
-    if(m_ulNotificationsPerBuffer == 0)
-    {
-        return STATUS_NOT_SUPPORTED;
-    }
-    
-    KIRQL oldIrql;
-    KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
-
-    if (m_KsState == KSSTATE_RUN)
-    {
-        // Get the current time and update simulated position.
-        LARGE_INTEGER ilQPC = KeQueryPerformanceCounter(NULL);
-        UpdatePosition(ilQPC);
-    }
-
-    *pPacketCount = LODWORD(m_llPacketCounter);
-    KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
-
-    return STATUS_SUCCESS;
-}
-
-//linear and presentation positions
-#pragma code_seg()
 NTSTATUS CMiniportWaveRTStream::GetPositions(
     _Out_opt_  ULONGLONG* _pullLinearBufferPosition,
     _Out_opt_  ULONGLONG* _pullPresentationPosition,
@@ -1083,86 +756,6 @@ NTSTATUS CMiniportWaveRTStream::GetPositions(
     return ntStatus;
 }
 
-NTSTATUS CMiniportWaveRTStream::GetPresentationPosition(_Out_  KSAUDIO_PRESENTATION_POSITION* _pPresentationPosition)
-{
-    ASSERT(_pPresentationPosition);
-    LARGE_INTEGER timeStamp;
-
-    DPF_ENTER(("[CMiniportWaveRTStream::GetPresentationPosition]"));
-
-    ULONGLONG ullLinearPosition = { 0 };
-    ULONGLONG ullPresentationPosition = { 0 };
-    NTSTATUS status = STATUS_SUCCESS;
-
-    status = GetPositions(&ullLinearPosition, &ullPresentationPosition, &timeStamp);
-    if (!NT_SUCCESS(status))
-    {
-        return status;
-    }
-
-    _pPresentationPosition->u64PositionInBlocks = ullPresentationPosition * m_pWfExt->Format.nSamplesPerSec / m_pWfExt->Format.nAvgBytesPerSec;
-    _pPresentationPosition->u64QPCPosition = (UINT64)timeStamp.QuadPart;
-
-    return STATUS_SUCCESS;
-}
-
-#pragma code_seg()
-NTSTATUS CMiniportWaveRTStream::SetCurrentWritePositionInternal(_In_  ULONG _ulCurrentWritePosition)
-{
-    DPF_ENTER(("[CMiniportWaveRTStream::SetCurrentWritePositionInternal]"));
-
-    ASSERT(m_bEoSReceived == FALSE);
-
-    if (m_bEoSReceived)
-    {
-        return STATUS_INVALID_DEVICE_REQUEST;
-    }
-
-    if (_ulCurrentWritePosition > m_ulDmaBufferSize)
-    {
-        return STATUS_INVALID_DEVICE_REQUEST;
-    }
-
-    PADAPTERCOMMON pAdapterComm = m_pMiniport->GetAdapterCommObj();
-
-    //Event type: eMINIPORT_SET_WAVERT_BUFFER_WRITE_POSITION
-    //Parameter 1: Current linear buffer position    
-    //Parameter 2: Previous WaveRtBufferWritePosition that the driver received    
-    //Parameter 3: Target WaveRtBufferWritePosition received from portcls
-    //Parameter 4: 0
-    pAdapterComm->WriteEtwEvent(eMINIPORT_SET_WAVERT_BUFFER_WRITE_POSITION,
-        m_ullLinearPosition, // replace with the correct "Current linear buffer position"    
-        m_ulCurrentWritePosition,
-        _ulCurrentWritePosition, // this is new write position
-        0); // always zero
-
-//
-// Check for eMINIPORT_GLITCH_REPORT - Same WaveRT buffer write during event driven mode.
-//
-    if (m_ulNotificationIntervalMs > 0)
-    {
-        if (m_ulCurrentWritePosition == _ulCurrentWritePosition)
-        {
-            //Event type: eMINIPORT_GLITCH_REPORT
-            //Parameter 1: Current linear buffer position 
-            //Parameter 2: Previous WaveRtBufferWritePosition that the driver received 
-            //Parameter 3: Major glitch code: 3: Received same WaveRT buffer twice in a row during event driven mode
-            //Parameter 4: Minor code for the glitch cause
-            pAdapterComm->WriteEtwEvent(eMINIPORT_GLITCH_REPORT,
-                m_ullLinearPosition, // replace with the correct "Current linear buffer position"
-                m_ulCurrentWritePosition,
-                3, // received same WaveRT buffer twice in a row during event driven mode
-                _ulCurrentWritePosition);
-        }
-    }
-
-    m_ulCurrentWritePosition = _ulCurrentWritePosition;
-    InterlockedExchange(&m_IsCurrentWritePositionUpdated, 1);
-
-    return STATUS_SUCCESS;
-}
-
-//=============================================================================
 #pragma code_seg()
 NTSTATUS CMiniportWaveRTStream::SetState
 (
@@ -1189,20 +782,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
             m_ullLinearPosition = 0;
             m_ullPresentationPosition = 0;
             
-            // Reset OS read/write positions
             m_ulLastOsReadPacket = ULONG_MAX;
-            m_ulCurrentWritePosition = 0;
-            m_ulLastOsWritePacket = ULONG_MAX;
-            m_bEoSReceived = FALSE;
-            m_bLastBufferRendered = FALSE;
 
             KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
-
-            // Wait until all work items are completed.
-            if (!m_bCapture && !g_DoNotCreateDataFiles)
-            {
-                m_SaveData.WaitAllWorkItems();
-            }
             break;
 
         case KSSTATE_ACQUIRE:
@@ -1287,11 +869,6 @@ NTSTATUS CMiniportWaveRTStream::SetFormat
 
     PAGED_CODE();
 
-    //if (!m_fCapture && !g_DoNotCreateDataFiles)
-    //{
-    //    ntStatus = m_SaveData.SetDataFormat(Format);
-    //}
-
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -1327,50 +904,10 @@ VOID CMiniportWaveRTStream::UpdatePosition
     ULONG ByteDisplacement = ((m_ulDmaMovementRate * TimeElapsedInMS) + m_byteDisplacementCarryForward) / 1000 ;
     m_byteDisplacementCarryForward = ((m_ulDmaMovementRate * TimeElapsedInMS) + m_byteDisplacementCarryForward) % 1000;
 
-    // Increment presentation position even after last buffer is rendered.
     m_ullPresentationPosition += ByteDisplacement;
 
-    if (m_bCapture)
-    {
-        // Write sine wave to buffer.
-        WriteBytes(ByteDisplacement);
-    }
-    else
-    {
+    WriteBytes(ByteDisplacement);
 
-        if (m_bEoSReceived)
-        {
-            // since EoS flag is set, we'll need to make sure not to read data beyond EOS position.
-            // If driver's current position is less than EoS position, then make sure not to read data beyond EoS.
-            if (m_ullWritePosition <= m_ulCurrentWritePosition)
-            {
-                ByteDisplacement = min(ByteDisplacement, m_ulCurrentWritePosition - (ULONG)m_ullWritePosition);
-            }
-            // If our current position is ahead of EoS position and we'll wrap around after new position then adjust
-            // new position if it crosses EoS.
-            else if ((m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize < m_ullWritePosition)
-            {
-                if ((m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize > m_ulCurrentWritePosition)
-                {
-                    ByteDisplacement = ByteDisplacement - (((ULONG)m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize - m_ulCurrentWritePosition);
-                }
-            }
-        }
-
-        // If the last packet was rendered(read in the sample driver's case), send out an etw event.
-        if (m_bEoSReceived && !m_bLastBufferRendered
-            && (m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize == m_ulCurrentWritePosition)
-        {
-            m_bLastBufferRendered = TRUE;
-        }
-
-        if (!g_DoNotCreateDataFiles)
-        {
-            // Read from buffer and write to a file.
-            ReadBytes(ByteDisplacement);
-        }
-    }
-    
     // Increment the DMA position by the number of bytes displaced since the last
     // call to UpdatePosition() and ensure we properly wrap at buffer length.
     //
@@ -1397,7 +934,7 @@ VOID CMiniportWaveRTStream::WriteBytes
 
 Routine Description:
 
-This function writes the audio buffer using a sine wave generator
+Fill capture data with silence until the M1 queue is connected.
 
 Arguments:
 
@@ -1405,143 +942,13 @@ ByteDisplacement - # of bytes to process.
 
 --*/
 {
-    ULONG bufferOffset = m_ullLinearPosition % m_ulDmaBufferSize;
-
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
-    while (ByteDisplacement > 0)
-    {
-        ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
-        
-        m_ToneGenerator.GenerateSine(m_pDmaBuffer + bufferOffset, runWrite);
-           	
-        bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
-        ByteDisplacement -= runWrite;
-    }
+    const ULONG offset = (ULONG)(m_ullLinearPosition % m_ulDmaBufferSize);
+    const ULONG bytes = min(ByteDisplacement, m_ulDmaBufferSize);
+    const ULONG first = min(bytes, m_ulDmaBufferSize - offset);
+    RtlZeroMemory(m_pDmaBuffer + offset, first);
+    RtlZeroMemory(m_pDmaBuffer, bytes - first);
 }
 
-//=============================================================================
-#pragma code_seg()
-VOID CMiniportWaveRTStream::ReadBytes
-(
-    _In_ ULONG ByteDisplacement
-)
-/*++
-
-Routine Description:
-
-This function reads the audio buffer and saves the data in a file.
-
-Arguments:
-
-ByteDisplacement - # of bytes to process.
-
---*/
-{
-    ULONG bufferOffset = m_ullLinearPosition % m_ulDmaBufferSize;
-
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
-    while (ByteDisplacement > 0)
-    {
-        ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
-        m_SaveData.WriteData(m_pDmaBuffer + bufferOffset, runWrite);
-        bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
-        ByteDisplacement -= runWrite;
-    }
-}
-
-//=============================================================================
-#pragma code_seg("PAGE")
-STDMETHODIMP_(NTSTATUS) 
-CMiniportWaveRTStream::SetContentId
-(
-    _In_  ULONG                   contentId,
-    _In_  PCDRMRIGHTS             drmRights
-)
-/*++
-
-Routine Description:
-
-  Sets DRM content Id for this stream. Also updates the Mixed content Id.
-
-Arguments:
-
-  contentId - new content id
-
-  drmRights - rights for this stream.
-
-Return Value:
-
-  NT status code.
-
---*/
-{
-    PAGED_CODE();
-
-    DPF_ENTER(("[CMiniportWaveRT::SetContentId]"));
-
-    NTSTATUS    ntStatus;
-    ULONG       ulOldContentId = contentId;
-
-    m_ulContentId = contentId;
-
-    //
-    // Miniport should create a mixed DrmRights.
-    //
-    ntStatus = m_pMiniport->UpdateDrmRights();
-
-    //
-    // Restore the passed-in content Id.
-    //
-    if (!NT_SUCCESS(ntStatus))
-    {
-        m_ulContentId = ulOldContentId;
-    }
-
-    //
-    // Simple Audio Sample writes each stream seperately to disk. If the rights for this
-    // stream indicates that the stream is CopyProtected, stop writing to disk.
-    //
-    m_SaveData.Disable(drmRights->CopyProtect);
-
-    //
-    // From MSDN:
-    //
-    // This sample doesn't forward protected content, but if your driver uses 
-    // lower layer drivers or a different stack to properly work, please see the 
-    // following info from MSDN:
-    //
-    // "Before allowing protected content to flow through a data path, the system
-    // verifies that the data path is secure. To do so, the system authenticates
-    // each module in the data path beginning at the upstream end of the data path
-    // and moving downstream. As each module is authenticated, that module gives
-    // the system information about the next module in the data path so that it
-    // can also be authenticated. To be successfully authenticated, a module's 
-    // binary file must be signed as DRM-compliant.
-    //
-    // Two adjacent modules in the data path can communicate with each other in 
-    // one of several ways. If the upstream module calls the downstream module 
-    // through IoCallDriver, the downstream module is part of a WDM driver. In 
-    // this case, the upstream module calls the DrmForwardContentToDeviceObject
-    // function to provide the system with the device object representing the 
-    // downstream module. (If the two modules communicate through the downstream
-    // module's COM interface or content handlers, the upstream module calls 
-    // DrmForwardContentToInterface or DrmAddContentHandlers instead.)
-    //
-    // DrmForwardContentToDeviceObject performs the same function as 
-    // PcForwardContentToDeviceObject and IDrmPort2::ForwardContentToDeviceObject." 
-    //
-    // Other supported DRM DDIs for down-level module validation are: 
-    // DrmForwardContentToInterfaces and DrmAddContentHandlers.
-    //
-    // For more information, see MSDN's DRM Functions and Interfaces.
-    //
-
-    return ntStatus;
-} // SetContentId
-
-//=============================================================================
 #pragma code_seg()
 void
 TimerNotifyRT
@@ -1587,46 +994,21 @@ TimerNotifyRT
         bufferCompleted = TRUE;
     }
 
-    if (!bufferCompleted && !_this->m_bEoSReceived)
+    if (!bufferCompleted)
     {
         goto End;
     }
 
     _this->UpdatePosition(qpc);
 
-    if (!_this->m_bEoSReceived)
-    {
-        _this->m_llPacketCounter++;
-    }
+    _this->m_llPacketCounter++;
 
     if (_this->m_KsState != KSSTATE_RUN)
     {
         goto End;
     }
     
-    PADAPTERCOMMON  pAdapterComm = _this->m_pMiniport->GetAdapterCommObj();
-
-    // Simple buffer underrun detection.
-    if (!_this->IsCurrentWaveRTWritePositionUpdated() && !_this->m_bEoSReceived)
-    {
-        //Event type: eMINIPORT_GLITCH_REPORT
-        //Parameter 1: Current linear buffer position 
-        //Parameter 2: Previous WaveRtBufferWritePosition that the driver received 
-        //Parameter 3: Major glitch code: 1:WaveRT buffer is underrun
-        //Parameter 4: Minor code for the glitch cause
-        pAdapterComm->WriteEtwEvent(eMINIPORT_GLITCH_REPORT, 
-                                    _this->m_ullLinearPosition,
-                                    _this->GetCurrentWaveRTWritePosition(),
-                                    1,      // WaveRT buffer is underrun
-                                    0); 
-    }
-
-    // Send buffer completion event if either of the following is true
-    // 1. Driver consumed a complete buffer for this stream
-    // 2. Driver consumed a partial buffer containing EoS for this stream
-
-    if (!IsListEmpty(&_this->m_NotificationList) && 
-        (bufferCompleted || _this->m_bLastBufferRendered))
+    if (!IsListEmpty(&_this->m_NotificationList))
     {
         PLIST_ENTRY leCurrent = _this->m_NotificationList.Flink;
         while (leCurrent != &_this->m_NotificationList)
@@ -1638,14 +1020,8 @@ TimerNotifyRT
         }
     }
 
-    if (_this->m_bLastBufferRendered)
-    {
-        ExCancelTimer(_this->m_pNotificationTimer, NULL);
-    }
-
 End:
     KeReleaseSpinLock(&_this->m_PositionSpinLock, oldIrql);
     return;
 }
 //=============================================================================
-
