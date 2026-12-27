@@ -447,4 +447,121 @@ public sealed class AppCorePresetAndValidationTests
         Assert.IsFalse(loaded.Sources[0].Target.IsAssigned);
         Assert.IsTrue(loaded.Destinations[0].Target.IsAssigned, "VirtualMic must still resolve when microphone enumeration fails.");
     }
+
+    [TestMethod]
+    public void AppCoreStage3_PublicConstructorSanitizedPresetErrorsAndPlaceholderNotice()
+    {
+        var captures = new FakeCaptureFactory();
+        var outputs = new FakeOutputFactory();
+        var srcCat = new FakeSourceCatalog();
+        var dstCat = new FakeDestinationCatalog();
+        var presets = new InMemoryPresetStore
+        {
+            ThrowOnWrite = new IOException(@"Access to C:\Users\secret\presets\a.json denied")
+        };
+
+        using var controller = new AppController(captures, outputs, srcCat, dstCat, presets, new FakeClock());
+        Assert.AreEqual(AppMode.Stopped, controller.GetSnapshot().Mode);
+
+        // Placeholder destination surfaces always-visible notice explaining neither remote nor ear receives real sound.
+        controller.AddDestination(new OutputDeviceInfo("ph-1", "仮の仮想マイク", DestinationKind.VirtualMic, IsPlaceholder: true));
+        AppSnapshot phSnap = controller.GetSnapshot();
+        Assert.IsTrue(phSnap.UsingPlaceholderOutputs);
+        Assert.IsNotNull(phSnap.PlaceholderNotice);
+        Assert.Contains("相手へも耳へも", phSnap.PlaceholderNotice);
+
+        // Preset save failure does NOT expose raw exception message or path/username in Notice!
+        Assert.IsTrue(controller.SavePresetAsync("a").Wait(5_000));
+        string? notice = controller.GetSnapshot().Notice;
+        Assert.IsNotNull(notice);
+        Assert.DoesNotContain("secret", notice);
+        Assert.DoesNotContain(@"C:\", notice);
+        Assert.DoesNotContain("denied", notice);
+    }
+
+    [TestMethod]
+    public void OverlayLoadAndRefreshPreserveStopButtonFocusIncludingCatchPath()
+    {
+        // Case A & B: Async initial load and Refresh must NOT steal focus from StopAllButton or StopSendingButton.
+        using (var h = new TestHarness())
+        {
+            h.SourceCatalog.Microphones.Add(new Microphone("mic-1", "マイク1"));
+            h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false));
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+
+            var entered = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            h.SourceCatalog.GetMicrophonesEntered = entered;
+            h.SourceCatalog.BlockInGetMicrophones = release;
+
+            h.Controller.OpenAddSourceOverlay();
+            Assert.IsTrue(entered.Wait(5_000));
+
+            // User tabs to StopAllButton while overlay list is still loading.
+            h.Controller.SetFocus(new FocusTarget(FocusArea.StopAllButton));
+            release.Set();
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+            Assert.AreEqual(FocusArea.StopAllButton, h.Controller.GetSnapshot().Focus.Area);
+
+            // User triggers Refresh, then tabs to StopSendingButton while refresh is in flight.
+            entered.Reset();
+            release.Reset();
+            h.Controller.RefreshOverlay();
+            Assert.IsTrue(entered.Wait(5_000));
+            h.Controller.SetFocus(new FocusTarget(FocusArea.StopSendingButton));
+            release.Set();
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+            Assert.AreEqual(FocusArea.StopSendingButton, h.Controller.GetSnapshot().Focus.Area);
+        }
+
+        // Case C: Outer catch path in FetchOverlayCandidates must also preserve StopAllButton focus.
+        var catchEntered = new ManualResetEventSlim(false);
+        var catchRelease = new ManualResetEventSlim(false);
+        var throwingCatalog = new ThrowOnBackgroundSupportsAppsCatalog(catchEntered, catchRelease);
+        using (var controller = new AppController(
+            new FakeCaptureFactory(),
+            new FakeOutputFactory(),
+            throwingCatalog,
+            new FakeDestinationCatalog(),
+            new InMemoryPresetStore(),
+            new FakeClock()))
+        {
+            controller.OpenAddSourceOverlay();
+            Assert.IsTrue(catchEntered.Wait(5_000));
+            controller.SetFocus(new FocusTarget(FocusArea.StopAllButton));
+            catchRelease.Set();
+            Assert.IsTrue(controller.WaitForIdleTasksAsync().Wait(5_000));
+
+            AppSnapshot snap = controller.GetSnapshot();
+            Assert.IsFalse(snap.Overlay.IsLoading);
+            Assert.AreNotEqual(CatalogLoadFailure.None, snap.Overlay.LoadFailures);
+            Assert.AreEqual(FocusArea.StopAllButton, snap.Focus.Area);
+        }
+    }
+
+    private sealed class ThrowOnBackgroundSupportsAppsCatalog(
+        ManualResetEventSlim entered,
+        ManualResetEventSlim release) : ISourceCatalog
+    {
+        private int fetchAttempted;
+
+        public bool SupportsApps
+        {
+            get
+            {
+                if (Interlocked.Exchange(ref fetchAttempted, 1) == 0)
+                {
+                    entered.Set();
+                    release.Wait();
+                    throw new InvalidOperationException("Simulated unexpected catalog error");
+                }
+                return true;
+            }
+        }
+
+        public IReadOnlyList<Microphone> GetMicrophones() => [];
+        public IReadOnlyList<PlayingApp> GetApps() => [];
+        public ProcessRelation GetProcessRelation(ProcessKey first, ProcessKey second) => ProcessRelation.Unrelated;
+    }
 }

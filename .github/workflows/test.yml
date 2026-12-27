@@ -24,5 +24,8 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet test
+        if: runner.os == 'Windows'
+      - run: dotnet test HwSoundMix.Linux.slnf
+        if: runner.os != 'Windows'
       - run: dotnet run --project src/HwSoundMix.TestTone.Cli -- generate --out tone.wav
       - run: dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze tone.wav
