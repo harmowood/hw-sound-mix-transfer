@@ -4,7 +4,7 @@
 
 **決定**　Microsoftの公式サンプル `audio/simpleaudiosample` のコードを取り込んで仮想マイクの土台にする。SysVADは参考にとどめ、コードを取り込まない。利用者本人が決定した。[#7](https://github.com/harmowood/hw-sound-mix-transfer/issues/7)
 
-**状態**　ソースとライセンスを原文で確認した段階。コードの取り込み、simpleaudiosampleのビルド、動作の確認は未実施。Museの調査をClaude Codeが原文と照合した。確認したのは `microsoft/Windows-driver-samples` のコミット `bc620750290b6bd463a8168ade5e54255ab9cac7`。
+**状態**　ソースとライセンスを原文で確認した段階。未変更のsimpleaudiosampleは[GitHub Actionsでビルドできた](m0-driver-environment.md#github-actionsでのビルド)。コードの取り込みと動作の確認は未実施。Museの調査をClaude Codeが原文と照合した。確認したのは `microsoft/Windows-driver-samples` のコミット `bc620750290b6bd463a8168ade5e54255ab9cac7`。
 
 ## 選んだ理由
 
@@ -59,7 +59,7 @@ simpleaudiosampleの `.cpp` と `.h` で著作権表示がないのは `Source/M
 
 ## 未確認事項
 
-- simpleaudiosampleのビルド。マイク1本に削った状態でのビルドと動作。
+- simpleaudiosampleの動作。マイク1本に削った状態でのビルドと動作。
 - 別の枠組み（ACX）を使う `audio/Acx` が土台に向くか。
 
 ## 出典
