@@ -495,13 +495,13 @@ static void pendingAcrossStopAndReconnect()
 
 static void fullRingPause()
 {
-    for (uint32_t unread = 12; unread <= 17; ++unread) {
+    for (uint32_t unread = 12; unread <= 21; ++unread) {
         Fixture f;
         f.ring[0] = 123;
         f.ring[13] = -123;
         CHECK(f.stream.bind(f.mic, f.ring + 1, {12, 4}));
         f.start();
-        f.send(24, 1);
+        f.send(32, 1);
         f.stream.update(f.mic, ticks(4));
         f.packet(0);
         f.stream.update(f.mic, ticks(4 + unread));
