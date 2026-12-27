@@ -14,6 +14,8 @@ Abstract:
 #ifndef _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
 #define _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
 
+#include "../../core/Microphone.h"
+
 //
 // Structure to store notifications events in a protected list
 //
@@ -42,12 +44,6 @@ class CMiniportWaveRTStream :
     public IMiniportWaveRTInputStream,
     public CUnknown
 {
-protected:
-    PPORTWAVERTSTREAM           m_pPortStream;
-    LIST_ENTRY                  m_NotificationList;
-    PEX_TIMER                   m_pNotificationTimer;
-    ULONG                       m_ulNotificationIntervalMs;
-    
 public:
     DECLARE_STD_UNKNOWN();
     DEFINE_STD_CONSTRUCTOR(CMiniportWaveRTStream);
@@ -67,67 +63,35 @@ public:
         _In_  GUID                SignalProcessingMode
     );
 
-    // Friends
-    friend class                CMiniportWaveRT;
-    friend EXT_CALLBACK         TimerNotifyRT;
-protected:
-    CMiniportWaveRT*            m_pMiniport;
-    ULONG                       m_ulPin;
-    BOOLEAN                     m_bCapture;
-    BOOLEAN                     m_bUnregisterStream;
-    ULONG                       m_ulDmaBufferSize;
-    BYTE*                       m_pDmaBuffer;
-    ULONG                       m_ulNotificationsPerBuffer;
-    KSSTATE                     m_KsState;
-    PKTIMER                     m_pTimer;
-    PRKDPC                      m_pDpc;
-    ULONGLONG                   m_ullPlayPosition;
-    ULONGLONG                   m_ullWritePosition;
-    ULONGLONG                   m_ullLinearPosition;
-    ULONGLONG                   m_ullPresentationPosition;
-    ULONG                       m_ulLastOsReadPacket;
-    LONGLONG                    m_llPacketCounter;
-    ULONGLONG                   m_ullDmaTimeStamp;
-    LARGE_INTEGER               m_ullPerformanceCounterFrequency;
-    ULONGLONG                   m_hnsElapsedTimeCarryForward;
-    ULONGLONG                   m_ullLastDPCTimeStamp;
-    ULONGLONG                   m_hnsDPCTimeCarryForward;
-    ULONG                       m_byteDisplacementCarryForward;
-    ULONG                       m_ulDmaMovementRate;
-    PWAVEFORMATEXTENSIBLE       m_pWfExt;
-    GUID                        m_SignalProcessingMode;
-    KSPIN_LOCK                  m_PositionSpinLock;
+    friend EXT_CALLBACK TimerNotifyRT;
 
-public:
-    GUID GetSignalProcessingMode()
-    {
-        return m_SignalProcessingMode;
-    }
-    
 private:
+    PPORTWAVERTSTREAM m_pPortStream = nullptr;
+    CMiniportWaveRT* m_pMiniport = nullptr;
+    ULONG m_ulPin = 0;
+    BOOLEAN m_bCapture = FALSE;
+    BOOLEAN m_bUnregisterStream = FALSE;
 
-    //
-    // Helper functions.
-    //
-    
-#pragma code_seg()
+    // State changes and buffer lifetime are serialized at PASSIVE_LEVEL.
+    // DPC and position queries only use the position and queue spin locks.
+    KMUTEX m_StateMutex;
+    KSPIN_LOCK m_PositionSpinLock;
+    LIST_ENTRY m_NotificationList;
+    PEX_TIMER m_Timer = nullptr;
+    KSSTATE m_KsState = KSSTATE_STOP;
+    PMDL m_Mdl = nullptr;
+    PVOID m_Buffer = nullptr;
+    uint64_t m_Epoch = 0;
+    uint64_t m_Frequency = 0;
+    hwmic::Layout m_Layout{};
+    hwmic::Capture m_Capture;
 
-    VOID WriteBytes
-    (
-        _In_ ULONG ByteDisplacement
-    );
-        
-    VOID UpdatePosition
-    (
-        _In_ LARGE_INTEGER ilQPC
-    );
-    
-    NTSTATUS GetPositions
-    (
-        _Out_opt_  ULONGLONG *      _pullLinearBufferPosition, 
-        _Out_opt_  ULONGLONG *      _pullPresentationPosition, 
-        _Out_opt_  LARGE_INTEGER *  _pliQPCTime
-    );
+    uint64_t Now() const;
+    NTSTATUS Allocate(hwmic::Layout layout, PMDL* mdl, ULONG* actual,
+                      ULONG* offset, MEMORY_CACHING_TYPE* cache);
+    void ReleaseBuffer();
+    NTSTATUS ChangeState(KSSTATE state);
+    NotificationListEntry* FindEvent(PKEVENT event);
 };
 typedef CMiniportWaveRTStream *PCMiniportWaveRTStream;
 #endif // _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_

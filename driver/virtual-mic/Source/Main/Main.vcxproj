@@ -170,6 +170,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\core\Microphone.cpp" />
+    <ClCompile Include="..\..\core\Capture.cpp" />
     <ClCompile Include="Control.cpp" />
     <ClCompile Include="FastIo.cpp" />
     <ClCompile Include="adapter.cpp" />
