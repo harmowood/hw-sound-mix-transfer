@@ -23,11 +23,11 @@ if (args is not ["record", var wanted, var secondsText, var path] ||
     !int.TryParse(secondsText, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds is < 1 or > 120)
 {
     Console.Error.WriteLine("hwrec list");
-    Console.Error.WriteLine("hwrec record <device name part> <seconds 1-120> <file.wav>");
+    Console.Error.WriteLine("hwrec record <device name> <seconds 1-120> <file.wav>");
     return 2;
 }
 
-int device = DeviceNames().FindIndex(name => name.Contains(wanted, StringComparison.OrdinalIgnoreCase));
+int device = DeviceNames().FindIndex(name => name == wanted);
 if (device < 0)
     return Report(new { result = "error", error = "NO_DEVICE" }, 3);
 
@@ -40,57 +40,76 @@ if (code != 0)
     return Report(new { result = "error", error = $"waveInOpen {code}" }, 3);
 
 int blockBytes = BlockFrames * 4;
-int headerSize = Marshal.SizeOf<WaveHeader>();
+uint headerSize = (uint)Marshal.SizeOf<WaveHeader>();
 nint[] headers = new nint[BlockCount];
-for (int i = 0; i < BlockCount; i++)
-{
-    headers[i] = Marshal.AllocHGlobal(headerSize);
-    Marshal.StructureToPtr(new WaveHeader { Data = Marshal.AllocHGlobal(blockBytes), BufferLength = (uint)blockBytes }, headers[i], false);
-    code = Native.waveInPrepareHeader(handle, headers[i], (uint)headerSize);
-    if (code == 0)
-        code = Native.waveInAddBuffer(handle, headers[i], (uint)headerSize);
-    if (code != 0)
-        return Report(new { result = "error", error = $"waveInAddBuffer {code}" }, 3);
-}
-
+nint[] buffers = new nint[BlockCount];
 var samples = new List<float>(SampleRate * seconds);
 var block = new float[BlockFrames];
-DateTime startedUtc = DateTime.UtcNow;
-code = Native.waveInStart(handle);
-if (code != 0)
-    return Report(new { result = "error", error = $"waveInStart {code}" }, 3);
-
+var startedUtc = DateTime.UtcNow;
 string? error = null;
-long lastBlock = Environment.TickCount64;
-for (int next = 0; samples.Count < SampleRate * seconds;)
+try
 {
-    var header = Marshal.PtrToStructure<WaveHeader>(headers[next]);
-    if ((header.Flags & 1) == 0)
+    for (int i = 0; i < BlockCount && error is null; i++)
     {
-        // デバイスが消えると、完了通知が来なくなることがある。
-        if (Environment.TickCount64 - lastBlock > 3000)
+        buffers[i] = Marshal.AllocHGlobal(blockBytes);
+        headers[i] = Marshal.AllocHGlobal((int)headerSize);
+        Marshal.StructureToPtr(new WaveHeader { Data = buffers[i], BufferLength = (uint)blockBytes }, headers[i], false);
+        error = Check("waveInPrepareHeader", Native.waveInPrepareHeader(handle, headers[i], headerSize)) ??
+            Check("waveInAddBuffer", Native.waveInAddBuffer(handle, headers[i], headerSize));
+    }
+
+    if (error is null)
+    {
+        startedUtc = DateTime.UtcNow;
+        error = Check("waveInStart", Native.waveInStart(handle));
+    }
+    if (error is null)
+        Report(new { startedUtc = startedUtc.ToString("O", CultureInfo.InvariantCulture) }, 0);
+
+    long lastBlock = Environment.TickCount64;
+    for (int next = 0; error is null && samples.Count < SampleRate * seconds;)
+    {
+        var header = Marshal.PtrToStructure<WaveHeader>(headers[next]);
+        if ((header.Flags & 1) == 0)
         {
-            error = "STALLED";
-            break;
+            // デバイスが消えると、完了通知が来なくなることがある。
+            if (Environment.TickCount64 - lastBlock > 3000)
+                error = "STALLED";
+            Thread.Sleep(5);
+            continue;
         }
-        Thread.Sleep(5);
-        continue;
+        int count = Math.Min((int)header.BytesRecorded / 4, Math.Min(BlockFrames, SampleRate * seconds - samples.Count));
+        Marshal.Copy(header.Data, block, 0, count);
+        samples.AddRange(block.AsSpan(0, count));
+        lastBlock = Environment.TickCount64;
+        error = Check("waveInAddBuffer", Native.waveInAddBuffer(handle, headers[next], headerSize));
+        next = (next + 1) % BlockCount;
     }
-    int count = (int)header.BytesRecorded / 4;
-    Marshal.Copy(header.Data, block, 0, count);
-    samples.AddRange(block.AsSpan(0, count));
-    lastBlock = Environment.TickCount64;
-    code = Native.waveInAddBuffer(handle, headers[next], (uint)headerSize);
-    if (code != 0)
+}
+finally
+{
+    // 録音を止めてバッファーを戻させてから、解放して閉じる。
+    string? reset = Check("waveInReset", Native.waveInReset(handle));
+    error ??= reset;
+    bool unprepared = true;
+    for (int i = 0; i < BlockCount; i++)
     {
-        error = $"waveInAddBuffer {code}";
-        break;
+        if (headers[i] == 0)
+            continue;
+        string? failure = Check("waveInUnprepareHeader", Native.waveInUnprepareHeader(handle, headers[i], headerSize));
+        unprepared &= failure is null;
+        error ??= failure;
     }
-    next = (next + 1) % BlockCount;
+    string? close = Check("waveInClose", Native.waveInClose(handle));
+    error ??= close;
+    // Windowsがまだ使っているおそれがあるメモリーは解放しない。
+    for (int i = 0; unprepared && i < BlockCount; i++)
+    {
+        Marshal.FreeHGlobal(headers[i]);
+        Marshal.FreeHGlobal(buffers[i]);
+    }
 }
 
-// 確保したメモリーとハンドルは、プロセスの終了時にWindowsが解放する。
-Native.waveInStop(handle);
 WriteWave(path, samples);
 
 int firstSound = -1, lastSound = -1;
@@ -126,6 +145,8 @@ return Report(new
     lastSoundMs = lastSound < 0 ? (int?)null : lastSound / (SampleRate / 1000),
     lastSecondHz = crossings
 }, error is null ? 0 : 1);
+
+static string? Check(string name, uint code) => code == 0 ? null : $"{name} {code}";
 
 static int Report(object value, int exitCode)
 {
@@ -210,5 +231,7 @@ internal static class Native
     [DllImport("winmm.dll")] public static extern uint waveInPrepareHeader(nint handle, nint header, uint size);
     [DllImport("winmm.dll")] public static extern uint waveInAddBuffer(nint handle, nint header, uint size);
     [DllImport("winmm.dll")] public static extern uint waveInStart(nint handle);
-    [DllImport("winmm.dll")] public static extern uint waveInStop(nint handle);
+    [DllImport("winmm.dll")] public static extern uint waveInReset(nint handle);
+    [DllImport("winmm.dll")] public static extern uint waveInUnprepareHeader(nint handle, nint header, uint size);
+    [DllImport("winmm.dll")] public static extern uint waveInClose(nint handle);
 }
