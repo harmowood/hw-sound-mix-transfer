@@ -1,17 +1,26 @@
-# WDKの環境確認用。MicrosoftのSysVADサンプルを、ソースを取り込まずにビルドする。
-# ドライバーの導入は行わない。
-name: SysVAD build check
+# WDKの環境確認用。Microsoftのオーディオドライバーのサンプルを、ソースを取り込まずにビルドする。
+# simpleaudiosampleは仮想マイクの土台、SysVADは参考用。ドライバーの導入は行わない。
+name: Driver sample build check
 
 on:
   workflow_dispatch:
+    inputs:
+      sample:
+        description: ビルドするサンプル
+        type: choice
+        options: [simpleaudiosample, sysvad]
+        default: simpleaudiosample
 
 permissions:
   contents: read
 
 jobs:
-  sysvad:
+  build:
+    name: ${{ inputs.sample }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 30
+    env:
+      SAMPLE: ${{ inputs.sample }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,10 +30,13 @@ jobs:
           persist-credentials: false
       - name: Restore WDK and SDK
         run: nuget restore .\packages.config -PackagesDirectory .\packages\
-      - name: Build SysVAD (Debug, x64)
-        run: .\Build-Samples.ps1 -Samples audio.sysvad -Configurations Debug -Platforms x64 -Verbose
+      - name: Build sample (Debug, x64)
+        run: .\Build-Samples.ps1 -Samples "audio.$env:SAMPLE" -Configurations Debug -Platforms x64 -Verbose
       - name: Show errors and warnings
         if: always()
         run: if (Test-Path _logs) { Get-ChildItem _logs -Include *.err,*.wrn,*.csv -Recurse | ForEach-Object { "== $($_.Name)"; Get-Content $_ } }
       - name: List outputs
-        run: Get-ChildItem audio\sysvad -Recurse -Include *.sys,*.cat,*.inf,*.cer | Where-Object FullName -Match '\\x64\\' | Select-Object Name, Length
+        run: |
+          $outputs = Get-ChildItem "audio\$env:SAMPLE" -Recurse -Include *.sys,*.cat,*.inf,*.cer | Where-Object FullName -Match '\\x64\\'
+          $outputs | Select-Object Name, Length
+          if (-not ($outputs | Where-Object Extension -EQ '.sys')) { throw '.sysが作られていない' }
