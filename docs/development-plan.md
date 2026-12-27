@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。同じ環境で、未変更のsimpleaudiosampleと作成中の仮想マイクの[導入、送信なしの録音（無音）、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)もできた。再起動を伴う試験はできない。ドライバーは実装中で、実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。次の作業は、ドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）の実装。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。同じ環境で、未変更のsimpleaudiosampleと作成中の仮想マイクの[導入、送信なしの録音（無音）、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)もできた。再起動を伴う試験はできない。ドライバーは実装中で、実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。M2では機器を使わずに[相互転送の漏れと欠落](specs/m2-leak-test.md)を測定した。次の作業は、ドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）の実装。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
@@ -83,7 +83,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 ### M2　2アプリの相互転送
 
 - [ ] A、B、本人のマイクの代わりに区別できる3音を使う。A向けはBと本人、B向けはAと本人、全体は3音すべて。選択外の第4音が混入しないことを確認する。設計は[送り先ごとのミックス](specs/m2-mixer.md)にまとめ、機器につながない部品と単体テストを実装した。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)、[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
-- [ ] 合成前のテストでは無効経路の寄与がゼロであることを検査。録音テストでは実測スペクトル、ピーク、漏れ、遅延、欠落を残す。許容値は測定方法と一緒に決める。[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
+- [ ] 無効経路の寄与がゼロであることを検査し、合成出力のWAVでスペクトル、ピーク、漏れ、遅延、欠落を測った。[測定方法、実測値と許容値の案](specs/m2-leak-test.md)をまとめた。本人による実機録音と漏れの確認、許容値の確定が残る。[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
 - [ ] ミュート、音量変更、複数音源の同時ピーク、入力形式の違いでクリッピングや古いバッファの再生がないか確認する。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
 - [ ] 物理マイクと、選んだアプリの再生音を取り込み、待ち行列へ渡す。選んでいない音を取り込まず、機器やアプリが失われたら止める。設計は[音の取得](specs/m2-capture.md)にまとめ、部品と単体テストを実装し、合成音で確認した。実際のマイクとアプリでの確認は未着手。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
 
