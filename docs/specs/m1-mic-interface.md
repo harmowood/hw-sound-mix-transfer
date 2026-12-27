@@ -201,7 +201,7 @@ portclsは、ドライバー全体の要求の入口（`MajorFunction`）を使�
    - `capturing` が0と1以外、または1なのに `captureGeneration` が0
    - `WRITE` 以外で `acceptedFrames` が0でない
    - 3つの累積の数が前の応答より減った、または `consumedFrames` が受け取られた合計を超えた
-   - `WRITE` の応答で録音の番号が一致し、待ち行列に空きがあるのに、`acceptedFrames` が0
+   - `WRITE` の応答で `capturing` が1、録音の番号が一致し、待ち行列に空きがあるのに、`acceptedFrames` が0
 
 1つの応答に複数の失敗が当てはまるときは、`PROTOCOL`、`INTERRUPTED`、`UNDERRUN`、`OVERRUN`、`STALLED` または `DRAIN_TIMEOUT` の順に、先のものを返す。
 
