@@ -52,8 +52,9 @@ function Start-Recording([string] $Name, [int] $Seconds) {
     $line = $process.StandardOutput.ReadLineAsync()
     if (-not $line.Wait(15000)) { throw '録音が始まらない' }
     $process | Add-Member FirstLine $line.Result
-    $started = if ($line.Result) { ($line.Result | ConvertFrom-Json).startedUtc }
-    if (-not $started) { throw "録音を始められない。$($line.Result)" }
+    $first = if ($line.Result) { $line.Result | ConvertFrom-Json }
+    $started = $first.startedUtc
+    if (-not $started -or $first.result) { throw "録音を始められない。$($line.Result)" }
     $process | Add-Member StartedUtc ([DateTime]$started).ToUniversalTime()
     $process
 }
@@ -97,7 +98,7 @@ function Uninstall-Driver([string] $Label) {
     $same = -not (Compare-Object @($before) @(Get-Endpoints)) -and -not (Compare-Object @($beforeNames) @(Get-RecordingNames))
     $passed = -not ($codes | Where-Object { $_ -ne 0 }) -and $left -eq 0 -and $package -eq 0 -and $state -ne 'Running' -and $same
     # 録音中に無効化や削除をすると、Windowsの再起動まで完了しない。この環境では再起動できない。
-    if ($rebootPending) { $passed = $null }
+    if ($rebootPending -and -not ($codes | Where-Object { $_ -notin 0, 3010 })) { $passed = $null }
     Add-Result $Label $passed "$(if ($rebootPending) { '再起動待ち。' })pnputil $($codes -join ','), 残ったデバイス $left, 残ったパッケージ $package, ドライバー $(if ($state) { $state } else { 'なし' }), 音声デバイスの一覧は導入前と$(if ($same) { '同じ' } else { '違う' })"
 }
 # サンプルは正弦波、仮想マイクは送信していないので無音になる。
@@ -125,11 +126,14 @@ function Test-Interrupted([string] $Action) {
     $frames = $record.Json.frames
     # 録音が最後まで続いたなら、デバイスは止まっていない。送信側のINTERRUPTEDも、録音の終了によるもの。
     $stopped = $frames -gt 0 -and $frames -lt $seconds * 48000
-    $passed = $pnp -eq 0 -and $stopped
-    if ($sender) { $passed = $passed -and $sent.Code -eq 1 -and $sent.Json.error -in 'DEVICE_LOST', 'INTERRUPTED' -and $sent.Json.sentFrames -gt 0 }
+    $completed = $record.Code -eq 0 -and $frames -eq $seconds * 48000
+    $sentOk = -not $sender -or ($sent.Code -eq 1 -and $sent.Json.sentFrames -gt 0 -and
+        ($sent.Json.error -eq 'INTERRUPTED' -or ($stopped -and $sent.Json.error -eq 'DEVICE_LOST')))
+    $passed = $pnp -eq 0 -and $stopped -and $sentOk
     if ($pnp -eq 3010) {
         $script:rebootPending = $true
-        if ($frames -gt 0) { $passed = $null }
+        # 再起動待ちでも、送信や録音に異常があれば不合格のままにする。
+        if (($completed -or $stopped) -and $sentOk) { $passed = $null }
     }
     Add-Result "条件22 録音中の $Action" $passed "pnputil $pnp$(if ($pnp -eq 3010) { '（再起動待ち）' })$(if ($sender) { ", 送信 $($sent.Json.error) $($sent.Json.sentFrames) フレーム" }), 録音 $($record.Json.result) $($record.Json.error) $frames フレーム。OSは停止していない"
 }
