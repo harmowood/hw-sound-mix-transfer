@@ -684,11 +684,22 @@ public sealed class AppCoreRoutingAndLifecycleTests
         }
 
         // Cases B..E: Cell mute, Row mute, Column mute, or Delete while capture Start is blocked -> 0 non-zero samples reach virtual mic!
+        // The second reconcile pass is held at its entry, so a stale route applied by the first pass cannot be hidden.
         foreach (string action in new[] { "cellMute", "rowMute", "colMute", "removeSource" })
         {
             using var ent = new ManualResetEventSlim();
             using var rel = new ManualResetEventSlim();
-            using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+            using var secondPassEntered = new ManualResetEventSlim();
+            using var secondPassRelease = new ManualResetEventSlim();
+            using var h = new TestHarness(onBeforeReconcileStep: () =>
+            {
+                // mic:b enters Start in the first pass, so the next step is the second pass.
+                if (ent.IsSet)
+                {
+                    secondPassEntered.Set();
+                    secondPassRelease.Wait();
+                }
+            }, preConfigure: x => x.Captures.Configure = c =>
             {
                 if (c.Tag == "mic:b")
                 {
@@ -725,11 +736,29 @@ public sealed class AppCoreRoutingAndLifecycleTests
             }
 
             rel.Set();
+            Assert.IsTrue(secondPassEntered.Wait(5_000));
+
+            var block = new float[Block];
+            bool staleSound = false;
+            if (h.Outputs.LatestFor("v") is { } earlyOut)
+            {
+                h.CurrentTimer.WaitForWorkerWaiting(1);
+                for (int b = 0; b < 6; b++)
+                {
+                    capA.WriteAudio(TestHarness.MakeConstant(0.8f, Block));
+                    h.CurrentTimer.StepOneBlock();
+                    earlyOut.Queue.Read(block);
+                    staleSound |= block.Any(x => x != 0f);
+                }
+            }
+
+            secondPassRelease.Set();
+            Assert.IsFalse(staleSound, $"The first pass sent audio with a stale route ({action}).");
+
             h.Controller.WaitForReconcileIdle();
             h.CurrentTimer.WaitForWorkerWaiting(1);
 
             FakeOutputHandle outV = h.Outputs.LatestFor("v")!;
-            var block = new float[Block];
             for (int b = 0; b < 6; b++)
             {
                 if (action != "removeSource")
@@ -807,7 +836,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
 
             h.Controller.StopSend();
             h.Controller.WaitForReconcileIdle();
-            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
 
             Assert.AreEqual(AppMode.Error, h.Controller.GetSnapshot().Mode);
             Assert.IsTrue(h.Controller.GetSnapshot().NeedsAudioCheckWarning);
@@ -909,11 +938,11 @@ public sealed class AppCoreRoutingAndLifecycleTests
             h.CurrentTimer.FailNextWait();
             Assert.IsTrue(SpinWait.SpinUntil(() => old.Status.State == EngineState.Failed, 5_000));
             h.Controller.Poll();
-            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
 
             h.Controller.HandleTableShortcut("S", shift: true, ctrl: true);
             h.Controller.StopAll();
-            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
 
             AppSnapshot snap = h.Controller.GetSnapshot();
             Assert.AreEqual(AppMode.Error, snap.Mode);
@@ -980,7 +1009,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
             h.Controller.Poll();
             Assert.IsTrue(ent.Wait(5_000));
             rel.Set();
-            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
 
             AppSnapshot snap = h.Controller.GetSnapshot();
             Assert.AreEqual(AppMode.Error, snap.Mode);
@@ -994,7 +1023,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
             using var v2StopEntered = new ManualResetEventSlim();
             using var h = new TestHarness(preConfigure: x =>
             {
-                x.EngineStopTimeout = TimeSpan.FromSeconds(5);
+                x.EngineStopTimeout = TimeSpan.FromSeconds(30);
                 x.Captures.Configure = c =>
                 {
                     if (c.Tag == "mic:a")
@@ -1022,11 +1051,11 @@ public sealed class AppCoreRoutingAndLifecycleTests
             h.Controller.RemoveDestination(h.Controller.GetSnapshot().Destinations[0].Id);
 
             // Both capture (mic:a) and remaining output (v2) MUST enter Stop() immediately WITHOUT waiting for hung MixEngine.Stop()!
-            Assert.IsTrue(capStopEntered.Wait(2_000), "Capture.Stop() must run in parallel with MixEngine.Stop().");
-            Assert.IsTrue(v2StopEntered.Wait(2_000), "Remaining output v2.Stop() must run in parallel with MixEngine.Stop().");
+            Assert.IsTrue(capStopEntered.Wait(5_000), "Capture.Stop() must run in parallel with MixEngine.Stop().");
+            Assert.IsTrue(v2StopEntered.Wait(5_000), "Remaining output v2.Stop() must run in parallel with MixEngine.Stop().");
 
             hungTimer.ReleaseHang();
-            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
         }
     }
 
@@ -1064,7 +1093,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         Assert.AreEqual(AppMode.Error, h.Controller.GetSnapshot().Mode, "ReturnToStoppedFromError must be ignored while stopping.");
 
         rel.Set();
-        h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
 
         AppSnapshot readySnap = h.Controller.GetSnapshot();
         Assert.AreEqual(AppMode.Error, readySnap.Mode);
