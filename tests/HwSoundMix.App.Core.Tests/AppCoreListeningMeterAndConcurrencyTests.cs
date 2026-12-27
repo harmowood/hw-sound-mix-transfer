@@ -13,16 +13,21 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
     [TestMethod]
     public void C17_ListeningCellAndDestinationSwitchAtomicallyMatchReferenceAndKeepOtherOutputsBitIdentical()
     {
-        float[] vmicWithoutListen = RunListeningComparison(enableListening: false, out _);
-        float[] vmicWithListen = RunListeningComparison(enableListening: true, out ListeningCheckResult res);
+        // Verify BOTH startup orderings (block 0 before output registration vs block 0 after output registration)
+        // produce bit-identical virtual mic outputs and match the reference engine!
+        float[] vmicBeforeNoListen = RunListeningComparison(enableListening: false, forceBlock0AfterRegister: false, out _);
+        float[] vmicAfterWithListen = RunListeningComparison(enableListening: true, forceBlock0AfterRegister: true, out ListeningCheckResult resAfter);
+        float[] vmicBeforeWithListen = RunListeningComparison(enableListening: true, forceBlock0AfterRegister: false, out ListeningCheckResult resBefore);
 
-        // Other outputs (virtual mic) must be bit-identical whether listening was used or not!
-        TestHarness.AssertBitEqual(vmicWithoutListen, vmicWithListen);
+        TestHarness.AssertBitEqual(vmicBeforeNoListen, vmicAfterWithListen);
+        TestHarness.AssertBitEqual(vmicBeforeNoListen, vmicBeforeWithListen);
 
-        // Verify cell listening hears muted cell at its volume, switches in 1 plan, respects Ear mute, and matches reference!
-        Assert.AreEqual(1, res.SwitchPlanApplyDelta, "Listening switch must apply in exactly 1 EnginePlan.");
-        TestHarness.AssertBitEqual(res.ExpectedEarAfterSwitch, res.ActualEarAfterSwitch);
-        TestHarness.AssertAllZero(res.EarWhileEarColumnMuted);
+        foreach (ListeningCheckResult res in new[] { resBefore, resAfter })
+        {
+            Assert.AreEqual(1, res.SwitchPlanApplyDelta, "Listening switch must apply in exactly 1 EnginePlan.");
+            TestHarness.AssertBitEqual(res.ExpectedEarAfterSwitch, res.ActualEarAfterSwitch);
+            TestHarness.AssertAllZero(res.EarWhileEarColumnMuted);
+        }
     }
 
     private sealed record ListeningCheckResult(
@@ -31,10 +36,39 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         float[] ActualEarAfterSwitch,
         float[] EarWhileEarColumnMuted);
 
-    private static float[] RunListeningComparison(bool enableListening, out ListeningCheckResult result)
+    private static float[] RunListeningComparison(
+        bool enableListening,
+        bool forceBlock0AfterRegister,
+        out ListeningCheckResult result)
     {
         int planApplies = 0;
-        using var h = new TestHarness();
+        using var outStartEntered = new ManualResetEventSlim();
+        using var outStartRelease = new ManualResetEventSlim();
+        using var tsEntered = new ManualResetEventSlim();
+        using var tsRelease = new ManualResetEventSlim();
+
+        using var h = new TestHarness(preConfigure: harness =>
+        {
+            if (forceBlock0AfterRegister)
+            {
+                harness.ConfigureTimer = t =>
+                {
+                    t.FirstGetTimestampEntered = tsEntered;
+                    t.BlockInFirstGetTimestamp = tsRelease;
+                };
+            }
+            else
+            {
+                harness.Outputs.Configure = o =>
+                {
+                    if (o.DeviceId == "vmic-1")
+                    {
+                        o.StartEntered = outStartEntered;
+                        o.BlockInStart = outStartRelease;
+                    }
+                };
+            }
+        });
         h.OnEnginePlanApply = () => Interlocked.Increment(ref planApplies);
 
         int sA = h.Controller.AddMicrophoneSource(new Microphone("mic-a", "A")).ExistingId!.Value;
@@ -50,8 +84,20 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.Controller.SetCellMute(sA, ear, false);
 
         h.Controller.StartSend();
-        h.Controller.WaitForReconcileIdle();
-        h.CurrentTimer.WaitForWorkerWaiting(1);
+        if (forceBlock0AfterRegister)
+        {
+            Assert.IsTrue(tsEntered.Wait(5_000));
+            h.Controller.WaitForReconcileIdle();
+            tsRelease.Set();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+        }
+        else
+        {
+            Assert.IsTrue(outStartEntered.Wait(5_000));
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+            outStartRelease.Set();
+            h.Controller.WaitForReconcileIdle();
+        }
 
         FakeCaptureHandle capA = h.Captures.LatestFor("mic:mic-a")!;
         FakeCaptureHandle capB = h.Captures.LatestFor("mic:mic-b")!;
@@ -72,6 +118,20 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         refEngine.SetRoutes(refOutEar, [(refSrcA, new Route(true, 0.3f, false))]);
         refEngine.Start();
         refTimer.WaitForWorkerWaiting(1);
+
+        // Settle both engines past initial plan application and fade-in on silence, then flush queues
+        // so both startup orderings (block 0 before vs after output registration) begin in the exact same state.
+        h.CurrentTimer.StepOneBlock();
+        h.CurrentTimer.StepOneBlock();
+        refTimer.StepOneBlock();
+        refTimer.StepOneBlock();
+        capA.Queue.Flush();
+        capB.Queue.Flush();
+        outVmic.Queue.Flush();
+        outEar.Queue.Flush();
+        refQA.Flush();
+        refQB.Flush();
+        refQEar.Flush();
 
         var vmicAll = new List<float>();
         var actualEarAfterSwitch = new List<float>();
@@ -610,7 +670,40 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
     [TestMethod]
     public void C24_ListeningSwitchDuringStrongAutoReduceMatchesReferenceEngine()
     {
-        using var h = new TestHarness();
+        RunC24WithBlock0Order(forceBlock0AfterRegister: false);
+        RunC24WithBlock0Order(forceBlock0AfterRegister: true);
+    }
+
+    private static void RunC24WithBlock0Order(bool forceBlock0AfterRegister)
+    {
+        using var outStartEntered = new ManualResetEventSlim();
+        using var outStartRelease = new ManualResetEventSlim();
+        using var tsEntered = new ManualResetEventSlim();
+        using var tsRelease = new ManualResetEventSlim();
+
+        using var h = new TestHarness(preConfigure: harness =>
+        {
+            if (forceBlock0AfterRegister)
+            {
+                harness.ConfigureTimer = t =>
+                {
+                    t.FirstGetTimestampEntered = tsEntered;
+                    t.BlockInFirstGetTimestamp = tsRelease;
+                };
+            }
+            else
+            {
+                harness.Outputs.Configure = o =>
+                {
+                    if (o.DeviceId == "ear-1")
+                    {
+                        o.StartEntered = outStartEntered;
+                        o.BlockInStart = outStartRelease;
+                    }
+                };
+            }
+        });
+
         int sLoud = h.Controller.AddMicrophoneSource(new Microphone("mic-loud", "Loud")).ExistingId!.Value;
         int sQuiet = h.Controller.AddMicrophoneSource(new Microphone("mic-quiet", "Quiet")).ExistingId!.Value;
         int v1 = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
@@ -620,8 +713,20 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.Controller.SetCellVolume(sQuiet, v1, 50); // quiet!
 
         h.Controller.StartCheck();
-        h.Controller.WaitForReconcileIdle();
-        h.CurrentTimer.WaitForWorkerWaiting(1);
+        if (forceBlock0AfterRegister)
+        {
+            Assert.IsTrue(tsEntered.Wait(5_000));
+            h.Controller.WaitForReconcileIdle();
+            tsRelease.Set();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+        }
+        else
+        {
+            Assert.IsTrue(outStartEntered.Wait(5_000));
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+            outStartRelease.Set();
+            h.Controller.WaitForReconcileIdle();
+        }
 
         Assert.IsTrue(h.Controller.ToggleListenCell(sLoud, v1).Succeeded);
         h.Controller.WaitForReconcileIdle();
@@ -644,6 +749,18 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         refEngine.SetRoutes(rEar, [(rLoud, new Route(true, 2.0f, false))]);
         refEngine.Start();
         refTimer.WaitForWorkerWaiting(1);
+
+        // Settle both engines past initial plan application and fade-in on silence, then flush queues.
+        h.CurrentTimer.StepOneBlock();
+        h.CurrentTimer.StepOneBlock();
+        refTimer.StepOneBlock();
+        refTimer.StepOneBlock();
+        capLoud.Queue.Flush();
+        capQuiet.Queue.Flush();
+        outEar.Queue.Flush();
+        refQLoud.Flush();
+        refQQuiet.Flush();
+        refQEar.Flush();
 
         float[] pLoud = TestHarness.MakeSine(500, 0, 0.9f);
         float[] pQuiet = TestHarness.MakeSine(1_100, 0, 0.2f);
@@ -856,5 +973,38 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         Assert.AreEqual(AppMode.Error, errSnap.Mode);
         Assert.IsFalse(errSnap.Overlay.IsOpen);
         Assert.AreEqual(FocusArea.ReturnToStoppedButton, errSnap.Focus.Area);
+    }
+
+    [TestMethod]
+    public void Review15_DestinationListeningWithAudibleMicrophoneShowsHeadphoneAdvisoryOnce()
+    {
+        using var h = new TestHarness();
+        int mic = h.Controller.AddMicrophoneSource(new Microphone("mic-1", "マイク")).ExistingId!.Value;
+        int v1 = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false));
+
+        h.Controller.StartCheck();
+        h.Controller.WaitForReconcileIdle();
+
+        // When mic is muted on v1, destination listening does NOT show headphone advisory yet.
+        Assert.IsTrue(h.Controller.ToggleListenDestination(v1).Succeeded);
+        Assert.IsFalse(h.Controller.GetSnapshot().HeadphoneWarningPending);
+        Assert.IsTrue(h.Controller.ToggleListenDestination(v1).Succeeded); // stop listening
+
+        // Unmute mic on v1 -> starting destination listening shows headphone advisory once!
+        h.Controller.SetCellMute(mic, v1, false);
+        Assert.IsTrue(h.Controller.ToggleListenDestination(v1).Succeeded);
+        Assert.IsTrue(h.Controller.GetSnapshot().HeadphoneWarningPending);
+
+        h.Controller.DismissHeadphoneWarning();
+        Assert.IsFalse(h.Controller.GetSnapshot().HeadphoneWarningPending);
+
+        // Subsequent destination/cell listening does NOT show advisory a second time.
+        Assert.IsTrue(h.Controller.ToggleListenDestination(v1).Succeeded);
+        Assert.IsTrue(h.Controller.ToggleListenDestination(v1).Succeeded);
+        Assert.IsFalse(h.Controller.GetSnapshot().HeadphoneWarningPending);
+
+        h.Controller.StopAll();
+        h.Controller.WaitForReconcileIdle();
     }
 }

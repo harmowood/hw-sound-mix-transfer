@@ -23,6 +23,7 @@ public sealed partial class AppController
             overlayKind = OverlayKind.Settings;
             overlayTargetId = null;
             overlayLoading = false;
+            overlayLoadFailures = CatalogLoadFailure.None;
             overlayCandidates = [];
             overlayLastAddedId = null;
             focus = new FocusTarget(FocusArea.OverlayAutoReduceToggle);
@@ -67,6 +68,7 @@ public sealed partial class AppController
             targetId = overlayTargetId;
             focusedCandidateKey = focus.Area == FocusArea.OverlayCandidate ? focus.CandidateKey : null;
             overlayLoading = true;
+            overlayLoadFailures = CatalogLoadFailure.None;
             catalogRequestGen++;
             gen = catalogRequestGen;
         }
@@ -273,6 +275,12 @@ public sealed partial class AppController
     {
         if (ctrl && shift && string.Equals(key, "S", StringComparison.OrdinalIgnoreCase))
         {
+            lock (stateLock)
+            {
+                if (mode == AppMode.Error)
+                    return false;
+            }
+
             StopAll();
             return true;
         }
@@ -415,6 +423,7 @@ public sealed partial class AppController
             overlayKind = kind;
             overlayTargetId = targetId;
             overlayLoading = true;
+            overlayLoadFailures = CatalogLoadFailure.None;
             overlayCandidates = [];
             overlayLastAddedId = null;
             focus = new FocusTarget(FocusArea.OverlayCloseButton);
@@ -435,12 +444,16 @@ public sealed partial class AppController
             {
                 IReadOnlyList<Microphone> mics = [];
                 IReadOnlyList<PlayingApp> apps = [];
+                CatalogLoadFailure failures = CatalogLoadFailure.None;
                 bool supportsApps = sourceCatalog.SupportsApps;
 
-                try { mics = sourceCatalog.GetMicrophones(); } catch { }
+                try { mics = sourceCatalog.GetMicrophones(); }
+                catch { failures |= CatalogLoadFailure.Microphones; }
+
                 if (supportsApps)
                 {
-                    try { apps = sourceCatalog.GetApps(); } catch { }
+                    try { apps = sourceCatalog.GetApps(); }
+                    catch { failures |= CatalogLoadFailure.Apps; }
                 }
 
                 lock (stateLock)
@@ -449,6 +462,7 @@ public sealed partial class AppController
                         return;
 
                     overlayCandidates = BuildSourceCandidatesLocked(mics, apps);
+                    overlayLoadFailures = failures;
                     overlayLoading = false;
                     UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
                 }
@@ -457,9 +471,26 @@ public sealed partial class AppController
             {
                 IReadOnlyList<OutputDeviceInfo> vmics = [];
                 IReadOnlyList<OutputDeviceInfo> playbacks = [];
+                CatalogLoadFailure failures = CatalogLoadFailure.None;
 
-                try { vmics = destinationCatalog.GetVirtualMics(); } catch { }
-                try { playbacks = destinationCatalog.GetPlaybackDevices(); } catch { }
+                DestinationKind? requestedFilter = null;
+                lock (stateLock)
+                {
+                    if (kind == OverlayKind.ReselectDestination && targetId.HasValue)
+                        requestedFilter = destinations.FirstOrDefault(d => d.Id == targetId.Value)?.Kind;
+                }
+
+                if (requestedFilter is null or DestinationKind.VirtualMic)
+                {
+                    try { vmics = destinationCatalog.GetVirtualMics(); }
+                    catch { failures |= CatalogLoadFailure.VirtualMics; }
+                }
+
+                if (requestedFilter is null or DestinationKind.Ear)
+                {
+                    try { playbacks = destinationCatalog.GetPlaybackDevices(); }
+                    catch { failures |= CatalogLoadFailure.PlaybackDevices; }
+                }
 
                 lock (stateLock)
                 {
@@ -471,6 +502,7 @@ public sealed partial class AppController
                         filterKind = destinations.FirstOrDefault(d => d.Id == targetId.Value)?.Kind;
 
                     overlayCandidates = BuildDestinationCandidatesLocked(vmics, playbacks, filterKind);
+                    overlayLoadFailures = failures;
                     overlayLoading = false;
                     UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
                 }
@@ -482,6 +514,9 @@ public sealed partial class AppController
             {
                 if (catalogRequestGen == gen)
                 {
+                    overlayLoadFailures = kind is OverlayKind.AddSource or OverlayKind.ReselectSource
+                        ? CatalogLoadFailure.Microphones | CatalogLoadFailure.Apps
+                        : CatalogLoadFailure.VirtualMics | CatalogLoadFailure.PlaybackDevices;
                     overlayLoading = false;
                     focus = new FocusTarget(FocusArea.OverlayCloseButton);
                 }
@@ -792,6 +827,7 @@ public sealed partial class AppController
         overlayKind = OverlayKind.None;
         overlayTargetId = null;
         overlayLoading = false;
+        overlayLoadFailures = CatalogLoadFailure.None;
         overlayCandidates = [];
         overlayLastAddedId = null;
         if (restorePreFocus)
@@ -1106,6 +1142,10 @@ public sealed partial class AppController
                 ? $"送り先は最大{MixFormat.MaxOutputs}個までです。"
                 : null;
 
+        string? loadErrorMsg = overlayLoadFailures != CatalogLoadFailure.None
+            ? "一覧を取得できませんでした。更新してください"
+            : null;
+
         var overlaySnap = overlayKind == OverlayKind.None
             ? OverlaySnapshot.Closed
             : new OverlaySnapshot(
@@ -1115,7 +1155,9 @@ public sealed partial class AppController
                 supportsApps,
                 supportsApps ? null : "アプリの音を選ぶにはWindows 11が必要です",
                 limitMsg,
-                [.. overlayCandidates]);
+                [.. overlayCandidates],
+                overlayLoadFailures,
+                loadErrorMsg);
 
         return new AppSnapshot(
             mode,
@@ -1145,6 +1187,7 @@ public sealed partial class AppController
             CanStartSend: !overlayOpen && mode is AppMode.Stopped or AppMode.Checking,
             CanStopSend: mode == AppMode.Sending,
             CanStopAll: mode != AppMode.Error,
+            CanReturnToStopped: mode == AppMode.Error && !isStopping,
             CanUsePresetControls: !overlayOpen && mode != AppMode.Error,
             CanOpenSettings: !overlayOpen && mode != AppMode.Error,
             presetName,

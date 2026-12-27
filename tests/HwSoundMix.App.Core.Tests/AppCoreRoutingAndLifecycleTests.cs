@@ -652,4 +652,575 @@ public sealed class AppCoreRoutingAndLifecycleTests
             h.Controller.WaitForReconcileIdle();
         }
     }
+
+    [TestMethod]
+    public void Review01_StopSendOrMuteOrDeleteDuringCaptureStartNeverSendsAudioToVirtualMic()
+    {
+        // Case A (R1): StopSend while second capture is blocked in Start -> virtual mic is NEVER started!
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+            {
+                if (c.Tag == "mic:b")
+                {
+                    c.StartEntered = ent;
+                    c.BlockInStart = rel;
+                }
+            });
+
+            int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+            h.Controller.AddMicrophoneSource(new Microphone("b", "b"));
+            int v = h.Controller.AddDestination(new OutputDeviceInfo("v", "v", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+            h.Controller.SetCellMute(a, v, false);
+
+            h.Controller.StartSend();
+            Assert.IsTrue(ent.Wait(5_000));
+            h.Controller.StopSend();
+            rel.Set();
+            h.Controller.WaitForReconcileIdle();
+
+            Assert.IsEmpty(h.Outputs.Created, "Virtual mic must not be started after StopSend.");
+        }
+
+        // Cases B..E: Cell mute, Row mute, Column mute, or Delete while capture Start is blocked -> 0 non-zero samples reach virtual mic!
+        foreach (string action in new[] { "cellMute", "rowMute", "colMute", "removeSource" })
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+            {
+                if (c.Tag == "mic:b")
+                {
+                    c.StartEntered = ent;
+                    c.BlockInStart = rel;
+                }
+            });
+
+            int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+            h.Controller.AddMicrophoneSource(new Microphone("b", "b"));
+            int v = h.Controller.AddDestination(new OutputDeviceInfo("v", "v", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+            h.Controller.SetCellMute(a, v, false);
+
+            h.Controller.StartSend();
+            Assert.IsTrue(ent.Wait(5_000));
+
+            FakeCaptureHandle capA = h.Captures.LatestFor("mic:a")!;
+            capA.WriteAudio(TestHarness.MakeConstant(0.8f, Block * 4));
+
+            switch (action)
+            {
+                case "cellMute":
+                    h.Controller.SetCellMute(a, v, true);
+                    break;
+                case "rowMute":
+                    h.Controller.SetRowMute(a, true);
+                    break;
+                case "colMute":
+                    h.Controller.SetColumnMute(v, true);
+                    break;
+                case "removeSource":
+                    h.Controller.RemoveSource(a);
+                    break;
+            }
+
+            rel.Set();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            FakeOutputHandle outV = h.Outputs.LatestFor("v")!;
+            var block = new float[Block];
+            for (int b = 0; b < 6; b++)
+            {
+                if (action != "removeSource")
+                    capA.WriteAudio(TestHarness.MakeConstant(0.8f, Block));
+                h.CurrentTimer.StepOneBlock();
+                outV.Queue.Read(block);
+                TestHarness.AssertAllZero(block);
+            }
+
+            h.Controller.StopAll();
+            h.Controller.WaitForReconcileIdle();
+        }
+    }
+
+    [TestMethod]
+    public void Review03_StopSendSilencesSecondVirtualMicImmediatelyEvenWhileFirstStopBlocksAndStillStopsAllOnError()
+    {
+        // Part A (R5): While v1 blocks in Stop, v2 is already removed and receives 0 audio.
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Outputs.Configure = o =>
+            {
+                if (o.DeviceId == "v1")
+                {
+                    o.StopEntered = ent;
+                    o.BlockInStop = rel;
+                }
+            });
+
+            int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+            h.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false));
+            int v2 = h.Controller.AddDestination(new OutputDeviceInfo("v2", "v2", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+            h.Controller.SetCellMute(a, v2, false);
+
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            FakeCaptureHandle cap = h.Captures.LatestFor("mic:a")!;
+            FakeOutputHandle o2 = h.Outputs.LatestFor("v2")!;
+
+            h.Controller.StopSend();
+            Assert.IsTrue(ent.Wait(5_000));
+
+            var buf = new float[Block];
+            bool sound = false;
+            for (int i = 0; i < 8; i++)
+            {
+                cap.WriteAudio(TestHarness.MakeConstant(0.5f, Block));
+                h.CurrentTimer.StepOneBlock();
+                o2.Queue.Read(buf);
+                if (i > 3 && buf.Any(x => x != 0f))
+                    sound = true;
+            }
+
+            rel.Set();
+            h.Controller.WaitForReconcileIdle();
+            Assert.IsFalse(sound, "v2 must be silenced before v1.Stop() finishes.");
+        }
+
+        // Part B: If v1.Stop() throws, v2.Stop() is STILL called!
+        {
+            using var h = new TestHarness();
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false));
+            h.Controller.AddDestination(new OutputDeviceInfo("v2", "v2", DestinationKind.VirtualMic, false));
+
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+
+            FakeOutputHandle o1 = h.Outputs.LatestFor("v1")!;
+            FakeOutputHandle o2 = h.Outputs.LatestFor("v2")!;
+            o1.ThrowOnStop = new TimeoutException("v1 stop fail");
+
+            h.Controller.StopSend();
+            h.Controller.WaitForReconcileIdle();
+            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+            Assert.AreEqual(AppMode.Error, h.Controller.GetSnapshot().Mode);
+            Assert.IsTrue(h.Controller.GetSnapshot().NeedsAudioCheckWarning);
+            Assert.AreEqual(1, o1.StopCalls);
+            Assert.AreEqual(1, o2.StopCalls);
+        }
+    }
+
+    [TestMethod]
+    public void Review04_StopSendWithoutVirtualMicClearsIsStoppingSend()
+    {
+        // R2: Table has only Ear (no virtual mic); StopSend must clear IsStoppingSend.
+        using var h = new TestHarness();
+        int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+        h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+
+        h.Controller.StartSend();
+        h.Controller.WaitForReconcileIdle();
+        h.Controller.StopSend();
+        h.Controller.WaitForReconcileIdle();
+
+        Assert.IsFalse(h.Controller.GetSnapshot().IsStoppingSend);
+
+        // Subsequent reselect in Checking must NOT force RowMuted!
+        Assert.IsTrue(h.Controller.ReselectSourceToMicrophone(a, new Microphone("b", "b")).Succeeded);
+        Assert.IsFalse(h.Controller.GetSnapshot().Sources.First(s => s.Id == a).RowMuted);
+    }
+
+    [TestMethod]
+    public void Review05_StartingIndicatorClearsAfterQuickStopSendAndStaysTrueWhenUpgradingCheckToSend()
+    {
+        // Part A (R9): StartSend then StopSend while capture Start blocks -> IsStarting clears after reconcile!
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+            {
+                c.StartEntered = ent;
+                c.BlockInStart = rel;
+            });
+
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+
+            h.Controller.StartSend();
+            Assert.IsTrue(ent.Wait(5_000));
+            h.Controller.StopSend();
+            rel.Set();
+            h.Controller.WaitForReconcileIdle();
+
+            AppSnapshot snap = h.Controller.GetSnapshot();
+            Assert.AreEqual(AppMode.Checking, snap.Mode);
+            Assert.IsFalse(snap.IsStarting);
+            Assert.IsFalse(snap.IsStoppingSend);
+        }
+
+        // Part B: StartCheck while capture Start blocks -> StartSend keeps IsStarting true until start completes!
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+            {
+                c.StartEntered = ent;
+                c.BlockInStart = rel;
+            });
+
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false));
+
+            h.Controller.StartCheck();
+            Assert.IsTrue(ent.Wait(5_000));
+            Assert.IsTrue(h.Controller.GetSnapshot().IsStarting);
+
+            h.Controller.StartSend();
+            Assert.IsTrue(h.Controller.GetSnapshot().IsStarting, "IsStarting must remain true until start completes.");
+
+            rel.Set();
+            h.Controller.WaitForReconcileIdle();
+            Assert.IsFalse(h.Controller.GetSnapshot().IsStarting);
+            Assert.AreEqual(AppMode.Sending, h.Controller.GetSnapshot().Mode);
+
+            h.Controller.StopAll();
+            h.Controller.WaitForReconcileIdle();
+        }
+    }
+
+    [TestMethod]
+    public void Review06_StopAllInErrorAndInFlightPresetLoadDuringErrorKeepErrorStateAndBrokenEngine()
+    {
+        // Part A (R4): Ctrl+Shift+S / StopAll while in Error must NOT leave Error or reuse broken engine!
+        {
+            using var h = new TestHarness();
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.StartCheck();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            MixEngine old = h.CurrentEngine;
+            h.CurrentTimer.FailNextWait();
+            Assert.IsTrue(SpinWait.SpinUntil(() => old.Status.State == EngineState.Failed, 5_000));
+            h.Controller.Poll();
+            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+            h.Controller.HandleTableShortcut("S", shift: true, ctrl: true);
+            h.Controller.StopAll();
+            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+            AppSnapshot snap = h.Controller.GetSnapshot();
+            Assert.AreEqual(AppMode.Error, snap.Mode);
+            Assert.IsNotNull(snap.ErrorMessage);
+        }
+
+        // Part B: Preset load started before Error and finishing during Error is discarded (never enters Stopped with broken engine).
+        {
+            using var readEntered = new ManualResetEventSlim();
+            using var readRelease = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x =>
+            {
+                x.Presets.Seed("p", PresetSerializer.Serialize(new PresetData("p", true, [], [], [])));
+                x.Presets.ReadEntered = readEntered;
+                x.Presets.BlockInRead = readRelease;
+            });
+
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.StartCheck();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            Task loadTask = h.Controller.LoadPresetAsync("p");
+            Assert.IsTrue(readEntered.Wait(5_000));
+
+            h.CurrentTimer.FailNextWait();
+            Assert.IsTrue(SpinWait.SpinUntil(() => h.CurrentEngine.Status.State == EngineState.Failed, 5_000));
+            h.Controller.Poll();
+            Assert.IsTrue(SpinWait.SpinUntil(() => !h.Controller.GetSnapshot().IsStopping, 5_000));
+            Assert.AreEqual(AppMode.Error, h.Controller.GetSnapshot().Mode);
+
+            readRelease.Set();
+            Assert.IsTrue(loadTask.Wait(5_000));
+            Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+
+            AppSnapshot snap = h.Controller.GetSnapshot();
+            Assert.AreEqual(AppMode.Error, snap.Mode);
+            Assert.HasCount(1, snap.Sources);
+        }
+    }
+
+    [TestMethod]
+    public void Review07_EngineErrorStopsCapturesAndOutputsInParallelAndReportsOutputStopFailure()
+    {
+        // Part A (R8): Output stop failure during engine error sets NeedsAudioCheckWarning and output-stop error message.
+        {
+            using var ent = new ManualResetEventSlim();
+            using var rel = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x => x.Outputs.Configure = o =>
+            {
+                o.StopEntered = ent;
+                o.BlockInStop = rel;
+            });
+
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.AddDestination(new OutputDeviceInfo("v", "v", DestinationKind.VirtualMic, false));
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            h.Outputs.LatestFor("v")!.ThrowOnStop = new TimeoutException();
+            h.CurrentTimer.FailNextWait();
+            Assert.IsTrue(SpinWait.SpinUntil(() => h.CurrentEngine.Status.State == EngineState.Failed, 5_000));
+            h.Controller.Poll();
+            Assert.IsTrue(ent.Wait(5_000));
+            rel.Set();
+            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+            AppSnapshot snap = h.Controller.GetSnapshot();
+            Assert.AreEqual(AppMode.Error, snap.Mode);
+            Assert.IsTrue(snap.NeedsAudioCheckWarning);
+            Assert.Contains("相手へ音が届いていないか確かめてください", snap.ErrorMessage!);
+        }
+
+        // Part B: While MixEngine.Stop() is blocked, capture & REMAINING output v2 Stop() are invoked immediately in parallel!
+        {
+            using var capStopEntered = new ManualResetEventSlim();
+            using var v2StopEntered = new ManualResetEventSlim();
+            using var h = new TestHarness(preConfigure: x =>
+            {
+                x.EngineStopTimeout = TimeSpan.FromSeconds(5);
+                x.Captures.Configure = c =>
+                {
+                    if (c.Tag == "mic:a")
+                        c.StopEntered = capStopEntered;
+                };
+                x.Outputs.Configure = o =>
+                {
+                    if (o.DeviceId == "v2")
+                        o.StopEntered = v2StopEntered;
+                };
+            });
+
+            h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+            h.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false));
+            h.Controller.AddDestination(new OutputDeviceInfo("v2", "v2", DestinationKind.VirtualMic, false));
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+
+            // Hang MixEngine.Stop() by ignoring stop on the worker timer, then fail v1 output stop to trigger TriggerEngineFailure!
+            FakeEngineTimer hungTimer = h.CurrentTimer;
+            hungTimer.IgnoreStop = true;
+            h.Outputs.LatestFor("v1")!.ThrowOnStop = new TimeoutException("v1 failed");
+
+            h.Controller.RemoveDestination(h.Controller.GetSnapshot().Destinations[0].Id);
+
+            // Both capture (mic:a) and remaining output (v2) MUST enter Stop() immediately WITHOUT waiting for hung MixEngine.Stop()!
+            Assert.IsTrue(capStopEntered.Wait(2_000), "Capture.Stop() must run in parallel with MixEngine.Stop().");
+            Assert.IsTrue(v2StopEntered.Wait(2_000), "Remaining output v2.Stop() must run in parallel with MixEngine.Stop().");
+
+            hungTimer.ReleaseHang();
+            h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+        }
+    }
+
+    [TestMethod]
+    public void Review08_ReturnToStoppedDisabledWhileStoppingAndAllowedOnceStopCompletes()
+    {
+        using var ent = new ManualResetEventSlim();
+        using var rel = new ManualResetEventSlim();
+        using var h = new TestHarness(preConfigure: x => x.Outputs.Configure = o =>
+        {
+            o.StopEntered = ent;
+            o.BlockInStop = rel;
+        });
+
+        h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+        h.Controller.AddDestination(new OutputDeviceInfo("v", "v", DestinationKind.VirtualMic, false));
+        h.Controller.StartSend();
+        h.Controller.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+
+        h.Outputs.LatestFor("v")!.ThrowOnStop = new TimeoutException();
+        h.CurrentTimer.FailNextWait();
+        Assert.IsTrue(SpinWait.SpinUntil(() => h.CurrentEngine.Status.State == EngineState.Failed, 5_000));
+        h.Controller.Poll();
+        Assert.IsTrue(ent.Wait(5_000));
+
+        // While error stop is in progress: StatusText is 停止しています, CanReturnToStopped is false, ReturnToStoppedFromError is ignored!
+        AppSnapshot stoppingSnap = h.Controller.GetSnapshot();
+        Assert.AreEqual(AppMode.Error, stoppingSnap.Mode);
+        Assert.IsTrue(stoppingSnap.IsStopping);
+        Assert.IsFalse(stoppingSnap.CanReturnToStopped);
+        Assert.AreEqual("停止しています", stoppingSnap.StatusText);
+
+        h.Controller.ReturnToStoppedFromError();
+        Assert.AreEqual(AppMode.Error, h.Controller.GetSnapshot().Mode, "ReturnToStoppedFromError must be ignored while stopping.");
+
+        rel.Set();
+        h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+        AppSnapshot readySnap = h.Controller.GetSnapshot();
+        Assert.AreEqual(AppMode.Error, readySnap.Mode);
+        Assert.IsFalse(readySnap.IsStopping);
+        Assert.IsTrue(readySnap.CanReturnToStopped);
+
+        h.Controller.ReturnToStoppedFromError();
+        Assert.AreEqual(AppMode.Stopped, h.Controller.GetSnapshot().Mode);
+        Assert.IsFalse(h.Controller.GetSnapshot().CanReturnToStopped);
+    }
+
+    [TestMethod]
+    public void Review09_StaleLostOrFailureOfOldTargetIsIgnoredAfterReselect()
+    {
+        // R6: Old capture reports Lost while reconciler is busy -> reselect to new mic -> Poll must ignore old Lost!
+        using var ent = new ManualResetEventSlim();
+        using var rel = new ManualResetEventSlim();
+        using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+        {
+            if (c.Tag == "mic:b")
+            {
+                c.StartEntered = ent;
+                c.BlockInStart = rel;
+            }
+        });
+
+        int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+        h.Controller.StartCheck();
+        h.Controller.WaitForReconcileIdle();
+
+        h.Controller.AddMicrophoneSource(new Microphone("b", "b"));
+        Assert.IsTrue(ent.Wait(5_000));
+
+        h.Captures.LatestFor("mic:a")!.SimulateLost();
+        h.Controller.ReselectSourceToMicrophone(a, new Microphone("c", "c"));
+        h.Controller.Poll();
+        rel.Set();
+        h.Controller.WaitForReconcileIdle();
+
+        Assert.AreEqual(CaptureState.Running, h.Controller.GetSnapshot().Sources.First(s => s.Id == a).RuntimeState);
+        h.Controller.StopAll();
+        h.Controller.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    public void Review11_DiscardedHandleStopDoesNotHoldStateLockOrBlockSnapshotAndControls()
+    {
+        using var startEntered = new ManualResetEventSlim();
+        using var startRelease = new ManualResetEventSlim();
+        using var stopEntered = new ManualResetEventSlim();
+        using var stopRelease = new ManualResetEventSlim();
+
+        using var h = new TestHarness(preConfigure: x => x.Captures.Configure = c =>
+        {
+            if (c.Tag == "mic:a")
+            {
+                c.StartEntered = startEntered;
+                c.BlockInStart = startRelease;
+                c.StopEntered = stopEntered;
+                c.BlockInStop = stopRelease;
+            }
+        });
+
+        int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
+        h.Controller.StartCheck();
+        Assert.IsTrue(startEntered.Wait(5_000));
+
+        // Reselect 'a' while mic:a is blocked in Start -> when mic:a unblocks, reconciler must discard & Stop() it OFF stateLock!
+        h.Controller.ReselectSourceToMicrophone(a, new Microphone("b", "b"));
+        startRelease.Set();
+
+        // Wait until the reconciler enters Stop() on the discarded handle mic:a.
+        Assert.IsTrue(stopEntered.Wait(5_000));
+
+        // While mic:a is BLOCKED inside handle.Stop(), GetSnapshot() and controls MUST return immediately on this thread!
+        AppSnapshot snap = h.Controller.GetSnapshot();
+        Assert.AreEqual(AppMode.Checking, snap.Mode);
+        h.Controller.SetRowMute(a, true);
+        Assert.IsTrue(h.Controller.GetSnapshot().Sources.First(s => s.Id == a).RowMuted);
+
+        stopRelease.Set();
+        h.Controller.WaitForReconcileIdle();
+        h.Controller.StopAll();
+        h.Controller.WaitForReconcileIdle();
+
+        // Also verify discarded OUTPUT handle.Stop() does not hold stateLock!
+        using var outStartEntered = new ManualResetEventSlim();
+        using var outStartRelease = new ManualResetEventSlim();
+        using var outStopEntered = new ManualResetEventSlim();
+        using var outStopRelease = new ManualResetEventSlim();
+
+        using var h2 = new TestHarness(preConfigure: x => x.Outputs.Configure = o =>
+        {
+            if (o.DeviceId == "v1")
+            {
+                o.StartEntered = outStartEntered;
+                o.BlockInStart = outStartRelease;
+                o.StopEntered = outStopEntered;
+                o.BlockInStop = outStopRelease;
+            }
+        });
+
+        h2.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+        int v = h2.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        h2.Controller.StartSend();
+        Assert.IsTrue(outStartEntered.Wait(5_000));
+
+        h2.Controller.StopSend();
+        outStartRelease.Set();
+        Assert.IsTrue(outStopEntered.Wait(5_000));
+
+        // While discarded v1 is blocked in Stop(), GetSnapshot() and controls return immediately!
+        Assert.AreEqual(AppMode.Checking, h2.Controller.GetSnapshot().Mode);
+        h2.Controller.SetColumnMute(v, true);
+        Assert.IsTrue(h2.Controller.GetSnapshot().Destinations[0].ColumnMuted);
+
+        outStopRelease.Set();
+        h2.Controller.WaitForReconcileIdle();
+        h2.Controller.StopAll();
+        h2.Controller.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    public void Review16_StartSendDuringFailingStopAllClearsStartingIndicatorAndShowsErrorStatus()
+    {
+        using var stopEntered = new ManualResetEventSlim();
+        using var stopRelease = new ManualResetEventSlim();
+        using var h = new TestHarness(preConfigure: x => x.Outputs.Configure = o =>
+        {
+            o.StopEntered = stopEntered;
+            o.BlockInStop = stopRelease;
+        });
+
+        h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
+        h.Controller.AddDestination(new OutputDeviceInfo("v1", "v1", DestinationKind.VirtualMic, false));
+        h.Controller.StartSend();
+        h.Controller.WaitForReconcileIdle();
+
+        h.Outputs.LatestFor("v1")!.ThrowOnStop = new TimeoutException("stop failed");
+        h.Controller.StopAll();
+        Assert.IsTrue(stopEntered.Wait(5_000));
+
+        // Press StartSend while StopAll is still running (sets isStarting = true) -> then StopAll fails!
+        h.Controller.StartSend();
+        Assert.IsTrue(h.Controller.GetSnapshot().IsStarting);
+
+        stopRelease.Set();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+
+        AppSnapshot snap = h.Controller.GetSnapshot();
+        Assert.AreEqual(AppMode.Error, snap.Mode);
+        Assert.IsFalse(snap.IsStarting, "IsStarting must be cleared when StopAll fails into Error.");
+        Assert.IsFalse(snap.IsStoppingSend);
+        Assert.IsFalse(snap.IsStopping);
+        Assert.AreEqual("エラー", snap.StatusText);
+        Assert.IsTrue(snap.CanReturnToStopped);
+        Assert.IsTrue(snap.NeedsAudioCheckWarning);
+    }
 }
