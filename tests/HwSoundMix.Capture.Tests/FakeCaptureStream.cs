@@ -23,6 +23,7 @@ internal sealed class FakeCaptureStream : ICaptureStream
     public int OpenCalls => Volatile.Read(ref openCalls);
     public int CloseCalls => Volatile.Read(ref closeCalls);
     public int ReleaseCalls => Volatile.Read(ref releaseCalls);
+    public WaitHandle? StopSignal { get; private set; }
 
     private int openCalls;
     private int closeCalls;
@@ -43,6 +44,7 @@ internal sealed class FakeCaptureStream : ICaptureStream
 
     public StreamError Open(WaitHandle stopSignal, Func<bool> isStopRequested, TimeSpan openTimeout)
     {
+        StopSignal = stopSignal;
         Interlocked.Increment(ref openCalls);
         return OnOpen is not null ? OnOpen(stopSignal, isStopRequested, openTimeout) : StreamError.None;
     }

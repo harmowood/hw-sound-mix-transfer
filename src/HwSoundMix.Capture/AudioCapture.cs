@@ -251,7 +251,6 @@ public sealed class AudioCapture : IDisposable
         }
 
         ICaptureStream? stream = null;
-        bool opened = false;
 
         try
         {
@@ -262,19 +261,13 @@ public sealed class AudioCapture : IDisposable
 
             StreamError openError = stream.Open(stopEvent, IsStopRequested, openTimeout);
             if (IsStopRequested())
-            {
-                if (!openError.IsError)
-                    opened = true;
                 return;
-            }
 
             if (openError.IsError)
             {
                 FinishWithError(openError);
                 return;
             }
-
-            opened = true;
 
             StreamError startError = stream.Start();
             if (IsStopRequested())
@@ -299,8 +292,7 @@ public sealed class AudioCapture : IDisposable
         }
         finally
         {
-            if (opened && stream is not null)
-                stream.Close();
+            stream?.Close();
 
             if (mmcssHandle != 0 && OperatingSystem.IsWindows())
                 Win32Native.AvRevertMmThreadCharacteristics(mmcssHandle);
@@ -403,7 +395,7 @@ public sealed class AudioCapture : IDisposable
                     if (packet.Silent)
                     {
                         int remaining = frames;
-                        while (remaining > 0)
+                        while (remaining > 0 && !IsStopRequested())
                         {
                             int chunk = Math.Min(remaining, MixFormat.BlockFrames);
                             Queue.Write(session, zeroBuffer.AsSpan(0, chunk));
@@ -413,7 +405,7 @@ public sealed class AudioCapture : IDisposable
                     else
                     {
                         int offsetFrames = 0;
-                        while (offsetFrames < frames)
+                        while (offsetFrames < frames && !IsStopRequested())
                         {
                             int chunk = Math.Min(frames - offsetFrames, MixFormat.BlockFrames);
                             ReadOnlySpan<byte> slice = packet.Data.Slice(

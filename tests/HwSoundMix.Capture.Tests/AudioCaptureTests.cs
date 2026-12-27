@@ -120,16 +120,40 @@ public sealed class AudioCaptureTests
         var block = new float[Block];
         foreach ((StreamError error, CaptureState expectedState, int expectedCode) in cases)
         {
-            using var capture = new AudioCapture(() => new FakeCaptureStream
+            var errStream = new FakeCaptureStream
             {
                 OnOpen = (_, _, _) => error
-            });
+            };
+            using var capture = new AudioCapture(() => errStream);
 
             capture.Start();
             WaitUntil(() => capture.Status.State == expectedState);
+            WaitUntil(() => errStream.CloseCalls == 1);
 
             Assert.AreEqual(expectedState, capture.Status.State);
             Assert.AreEqual(expectedCode, capture.Status.ErrorCode);
+            Assert.AreEqual(1, errStream.CloseCalls);
+
+            Array.Fill(block, 1f);
+            capture.Queue.Read(block);
+            AssertAllZero(block);
+        }
+
+        // Exception thrown during Open must transition to Failed and still invoke Close once.
+        {
+            var throwingStream = new FakeCaptureStream
+            {
+                OnOpen = (_, _, _) => throw new InvalidOperationException("Simulated Open failure")
+            };
+            using var capture = new AudioCapture(() => throwingStream);
+
+            capture.Start();
+            WaitUntil(() => capture.Status.State == CaptureState.Failed);
+            WaitUntil(() => throwingStream.CloseCalls == 1);
+
+            Assert.AreEqual(CaptureState.Failed, capture.Status.State);
+            Assert.AreNotEqual(0, capture.Status.ErrorCode);
+            Assert.AreEqual(1, throwingStream.CloseCalls);
 
             Array.Fill(block, 1f);
             capture.Queue.Read(block);
@@ -293,10 +317,11 @@ public sealed class AudioCaptureTests
             capture.Stop();
         }
 
-        // Part B: Stop mid-packet, verify no writes after Stop returns, restart with new tone.
+        // Part B1: Stop mid-packet after Stop has actually signaled stop, with old audio already queued.
         {
-            var inPacket = new ManualResetEventSlim(false);
-            var allowPacketContinue = new ManualResetEventSlim(false);
+            var inPacket2 = new ManualResetEventSlim(false);
+            bool sawStopSignalInPacket = false;
+            int packetCount = 0;
             int run = 0;
             FakeCaptureStream? s1 = null;
             FakeCaptureStream? s2 = null;
@@ -305,12 +330,13 @@ public sealed class AudioCaptureTests
             {
                 if (Interlocked.Increment(ref run) == 1)
                 {
-                    s1 = new FakeCaptureStream
+                    s1 = new FakeCaptureStream();
+                    s1.OnPacketBeforeReturn = () =>
                     {
-                        OnPacketBeforeReturn = () =>
+                        if (Interlocked.Increment(ref packetCount) == 2)
                         {
-                            inPacket.Set();
-                            allowPacketContinue.Wait(TimeSpan.FromSeconds(5));
+                            inPacket2.Set();
+                            sawStopSignalInPacket = s1.StopSignal!.WaitOne(TimeSpan.FromSeconds(5));
                         }
                     };
                     return s1;
@@ -323,12 +349,13 @@ public sealed class AudioCaptureTests
             capture.Start();
             WaitUntil(() => capture.Status.State == CaptureState.Running);
             s1!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.2f), 960, false, false));
-            Assert.IsTrue(inPacket.Wait(TimeSpan.FromSeconds(5)));
+            WaitUntil(() => capture.Queue.Stats.QueuedFrames == 960);
 
-            Task stopTask = Task.Run(() => capture.Stop());
-            WaitUntil(() => capture.Queue.Stats.QueuedFrames == 0);
-            allowPacketContinue.Set();
-            Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(5)));
+            s1.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.3f), 960, false, false));
+            Assert.IsTrue(inPacket2.Wait(TimeSpan.FromSeconds(5)));
+
+            capture.Stop();
+            Assert.IsTrue(sawStopSignalInPacket, "Stop signal was not observed while paused mid-packet.");
 
             // After Stop returns, queue must remain completely empty/silent.
             Assert.AreEqual(0, capture.Queue.Stats.QueuedFrames);
@@ -337,7 +364,7 @@ public sealed class AudioCaptureTests
             capture.Queue.Read(block);
             AssertAllZero(block);
 
-            // Restart with different audio (0.8f); old 0.2f must never appear.
+            // Restart with different audio (0.8f); old 0.2f/0.3f must never appear.
             capture.Start();
             WaitUntil(() => capture.Status.State == CaptureState.Running);
             s2!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.8f), 960, false, false));
@@ -345,6 +372,100 @@ public sealed class AudioCaptureTests
             capture.Queue.Read(block);
             foreach (float s in block)
                 Assert.AreEqual(0.8f, s, 1e-6f);
+            capture.Stop();
+        }
+
+        // Part B2: Stop right after part of a drain (first packet written to Queue) while a second packet is still pending.
+        {
+            var afterFirstWrite = new ManualResetEventSlim(false);
+            bool sawStopSignalAfterWrite = false;
+            int run = 0;
+            FakeCaptureStream? s1 = null;
+            FakeCaptureStream? s2 = null;
+
+            using var capture = new AudioCapture(() =>
+            {
+                if (Interlocked.Increment(ref run) == 1)
+                {
+                    s1 = new FakeCaptureStream();
+                    s1.OnPacketAfterRelease = () =>
+                    {
+                        if (s1.ReleaseCalls == 1)
+                        {
+                            afterFirstWrite.Set();
+                            sawStopSignalAfterWrite = s1.StopSignal!.WaitOne(TimeSpan.FromSeconds(5));
+                        }
+                    };
+                    return s1;
+                }
+
+                s2 = new FakeCaptureStream();
+                return s2;
+            });
+
+            capture.Start();
+            WaitUntil(() => capture.Status.State == CaptureState.Running);
+            s1!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.25f), 960, false, false));
+            s1.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(1_500, 0.45f), 1_500, false, false));
+            Assert.IsTrue(afterFirstWrite.Wait(TimeSpan.FromSeconds(5)));
+
+            capture.Stop();
+            Assert.IsTrue(sawStopSignalAfterWrite, "Stop signal was not observed after writing first packet.");
+            Assert.AreEqual(1, s1.ReleaseCalls, "Second pending packet must not be read after Stop signal.");
+            Assert.AreEqual(0, capture.Queue.Stats.QueuedFrames);
+
+            var block = new float[Block];
+            Array.Fill(block, 9f);
+            capture.Queue.Read(block);
+            AssertAllZero(block);
+
+            capture.Start();
+            WaitUntil(() => capture.Status.State == CaptureState.Running);
+            s2!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.9f), 960, false, false));
+            WaitUntil(() => capture.Status.CapturedFrames == 960);
+            capture.Queue.Read(block);
+            foreach (float s in block)
+                Assert.AreEqual(0.9f, s, 1e-6f);
+            capture.Stop();
+        }
+
+        // Part B3: Stop while a single multi-chunk packet (48,000 frames) is writing chunks to Queue.
+        {
+            int run = 0;
+            FakeCaptureStream? s1 = null;
+            FakeCaptureStream? s2 = null;
+
+            using var capture = new AudioCapture(() =>
+            {
+                if (Interlocked.Increment(ref run) == 1)
+                {
+                    s1 = new FakeCaptureStream();
+                    return s1;
+                }
+
+                s2 = new FakeCaptureStream();
+                return s2;
+            });
+
+            capture.Start();
+            WaitUntil(() => capture.Status.State == CaptureState.Running);
+            s1!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(48_000, 0.35f), 48_000, false, false));
+            WaitUntil(() => capture.Queue.Stats.QueuedFrames > 0);
+            capture.Stop();
+
+            Assert.AreEqual(0, capture.Queue.Stats.QueuedFrames);
+            var block = new float[Block];
+            Array.Fill(block, 9f);
+            capture.Queue.Read(block);
+            AssertAllZero(block);
+
+            capture.Start();
+            WaitUntil(() => capture.Status.State == CaptureState.Running);
+            s2!.EnqueuePacket(new FakePacket(FakeCaptureStream.CreateConstantStereoBytes(960, 0.65f), 960, false, false));
+            WaitUntil(() => capture.Status.CapturedFrames == 960);
+            capture.Queue.Read(block);
+            foreach (float s in block)
+                Assert.AreEqual(0.65f, s, 1e-6f);
             capture.Stop();
         }
 
@@ -435,10 +556,68 @@ public sealed class AudioCaptureTests
         Assert.AreEqual(totalOpens, totalCloses);
         Assert.AreEqual(0, activeOpens);
 
+        // Deterministic ordering A: Stop happens FIRST, then stream reports Lost -> MUST end as Stopped (ErrorCode 0).
+        {
+            var inWait = new ManualResetEventSlim(false);
+            var stream = new FakeCaptureStream
+            {
+                OnWait = (stop, _) =>
+                {
+                    inWait.Set();
+                    Assert.IsTrue(stop.WaitOne(TimeSpan.FromSeconds(5)));
+                    return (CaptureWaitResult.Error, StreamError.FromHResult(CaptureHResult.AudclntDeviceInvalidated));
+                }
+            };
+
+            using var stopFirstCapture = new AudioCapture(() => stream);
+            stopFirstCapture.Start();
+            WaitUntil(() => stopFirstCapture.Status.State == CaptureState.Running);
+            Assert.IsTrue(inWait.Wait(TimeSpan.FromSeconds(5)));
+
+            stopFirstCapture.Stop();
+            Assert.AreEqual(CaptureState.Stopped, stopFirstCapture.Status.State);
+            Assert.AreEqual(0, stopFirstCapture.Status.ErrorCode);
+        }
+
+        // Deterministic ordering B: Lost happens FIRST, then Stop runs while Close is in progress -> MUST remain Lost.
+        {
+            var inClose = new ManualResetEventSlim(false);
+            var allowClose = new ManualResetEventSlim(false);
+            var stream = new FakeCaptureStream();
+            stream.OnClose = () =>
+            {
+                inClose.Set();
+                allowClose.Wait(TimeSpan.FromSeconds(5));
+            };
+
+            using var lostFirstCapture = new AudioCapture(() => stream);
+            try
+            {
+                lostFirstCapture.Start();
+                WaitUntil(() => lostFirstCapture.Status.State == CaptureState.Running);
+
+                stream.NextGetPacketError = StreamError.FromHResult(CaptureHResult.AudclntDeviceInvalidated);
+                stream.EnqueuePacket(new FakePacket([], 0, false, false));
+                Assert.IsTrue(inClose.Wait(TimeSpan.FromSeconds(5)));
+                WaitUntil(() => lostFirstCapture.Status.State == CaptureState.Lost);
+
+                Task stopTask = Task.Run(() => lostFirstCapture.Stop());
+                Assert.IsTrue(stream.StopSignal!.WaitOne(TimeSpan.FromSeconds(5)));
+                allowClose.Set();
+                Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(5)));
+
+                Assert.AreEqual(CaptureState.Lost, lostFirstCapture.Status.State);
+                Assert.AreEqual(CaptureHResult.AudclntDeviceInvalidated, lostFirstCapture.Status.ErrorCode);
+            }
+            finally
+            {
+                allowClose.Set();
+            }
+        }
+
         // Simultaneous Lost and Stop race: final state must be deterministic (Lost or Stopped, matching whichever won).
         for (int i = 0; i < 20; i++)
         {
-            var ready = new ManualResetEventSlim(false);
             var stream = new FakeCaptureStream();
             using var raceCapture = new AudioCapture(() => stream);
             raceCapture.Start();
@@ -460,7 +639,6 @@ public sealed class AudioCaptureTests
             CaptureStatus final = raceCapture.Status;
             Assert.IsTrue(final.State is CaptureState.Lost or CaptureState.Stopped);
             Assert.AreEqual(0, final.ErrorCode);
-            ready.Dispose();
         }
     }
 
