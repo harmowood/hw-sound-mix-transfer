@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADのビルドも確認した。ドライバーの実装と実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。次の作業は、検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。ドライバーの実装と実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。次の作業は、検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
