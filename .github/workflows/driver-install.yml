@@ -2,9 +2,6 @@
 name: Driver install check
 
 on:
-  push:
-    branches: [claude/project-thread-1r3o54]
-    paths: [tests/driver-install/**, .github/workflows/driver-install.yml]
   workflow_dispatch:
     inputs:
       target:
@@ -25,15 +22,11 @@ defaults:
 
 jobs:
   install:
-    name: ${{ inputs.target || matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(inputs.target && format('["{0}"]', inputs.target) || '["virtual-mic","simpleaudiosample"]') }}
+    name: ${{ inputs.target }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 20
     env:
-      TARGET: ${{ matrix.target }}
+      TARGET: ${{ inputs.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.TARGET == 'virtual-mic'
         with:
-          ref: ${{ inputs.driver_ref || 'codex/m1-virtual-mic' }}
+          ref: ${{ inputs.driver_ref }}
           path: mic
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
