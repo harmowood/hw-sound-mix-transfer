@@ -14,6 +14,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'GitHubが用意する使い捨ての環境でだけ実行できる'
 }
 
+$rebootPending = $false
 $results = [System.Collections.Generic.List[object]]::new()
 function Add-Result([string] $Name, [bool] $Passed, [string] $Detail) {
     $script:results.Add([pscustomobject]@{ Name = $Name; Passed = $Passed; Detail = $Detail })
@@ -78,6 +79,11 @@ function Uninstall-Driver([string] $Label) {
     $package = @(Get-PackageName).Count
     $state = Get-DriverState
     $same = -not (Compare-Object @($before) @(Get-Endpoints))
+    if ($rebootPending) {
+        # 録音中に無効化や削除をすると、Windowsの再起動まで完了しない。この環境では再起動できない。
+        Write-Host "$($Label): 再起動待ちのため判定しない"
+        return
+    }
     Add-Result $Label ($left -eq 0 -and $package -eq 0 -and $state -ne 'Running' -and $same) `
         "pnputil $($codes -join ','), 残ったデバイス $left, 残ったパッケージ $package, ドライバー $(if ($state) { $state } else { 'なし' }), 音声デバイスの一覧は導入前と$(if ($same) { '同じ' } else { '違う' })"
 }
@@ -107,7 +113,8 @@ function Test-Interrupted([string] $Action) {
         $detail += ", 送信 $($sent.Json.error)"
     }
     $record = Wait-Tool $recorder
-    Add-Result "録音中の $Action（OSは停止しない）" $passed "$detail, 録音 $($record.Json.result) $($record.Json.error) $($record.Json.frames) フレーム"
+    if ($pnp -eq 3010) { $script:rebootPending = $true }
+    Add-Result "録音中の $Action" $passed "$detail, 録音 $($record.Json.result) $($record.Json.error) $($record.Json.frames) フレーム"
 }
 
 Write-Host '== 環境'
@@ -224,7 +231,8 @@ try {
     Uninstall-Driver '削除'
 
     Write-Host '== Driver Verifierを再起動なしで有効にして再導入'
-    verifier /volatile /flags 0x9BB /adddriver $sys.Name | Out-Host
+    # 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
+    verifier /dif 1 2 4 5 9 12 18 /now /driver $sys.Name | Out-Host
     $verifierCode = $LASTEXITCODE
     Install-Driver '再導入'
     $query = verifier /query | Out-String
@@ -235,6 +243,7 @@ try {
     pnputil /enable-device $device.InstanceId | Out-Host
     Start-Sleep 5
     if (Wait-Microphone) { Test-Interrupted 'remove-device' }
+    verifier /query | Out-Host
 }
 catch {
     Add-Result '中断' $false $_.Exception.Message
