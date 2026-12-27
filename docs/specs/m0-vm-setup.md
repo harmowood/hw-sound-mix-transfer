@@ -65,7 +65,7 @@ Hyper-Vが有効なホストでこの機能がないか古いと、Workstation P
    | ディスク | 80 GB |
    | ネットワーク | NAT |
 
-7. 「VM」→「Settings」→「Hardware」のCD/DVDドライブに、ISOを指定する。
+7. ウィザードを完了して仮想マシンを作る。次に「VM」→「Settings」→「Hardware」のCD/DVDドライブに、ISOを指定する。「Connect at power on」が選ばれていることを確認する。
 8. 仮想マシンを起動する。「Press any key to boot from CD or DVD」と出たら、画面の中をクリックしてすぐにキーを押す。
 9. Windowsをインストールし、更新を済ませる。
 10. 「VM」メニューの「Install VMware Tools」で、VMware Toolsを入れる [10]。
