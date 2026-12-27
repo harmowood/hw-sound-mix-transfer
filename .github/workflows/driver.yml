@@ -1,0 +1,94 @@
+name: Virtual microphone
+
+on:
+  push:
+    paths:
+      - 'driver/virtual-mic/**'
+      - '.github/workflows/driver.yml'
+  pull_request:
+    paths:
+      - 'driver/virtual-mic/**'
+      - '.github/workflows/driver.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: C++ tests (x64)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile and run without WDK
+        working-directory: driver/virtual-mic
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not found' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl /nologo /std:c++17 /permissive- /W4 /WX /GR- /O2 core\Microphone.cpp core\Capture.cpp tests\CoreTests.cpp /Fe:CoreTests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\CoreTests.exe
+
+  driver:
+    name: Driver (${{ matrix.configuration }}, x64)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    defaults:
+      run:
+        working-directory: wds
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 固定した上流のビルドスクリプトと packages.config (WDK/SDK 10.0.28000.3231) を使う。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          path: wds
+          submodules: recursive
+          persist-credentials: false
+      - name: Restore WDK and SDK
+        run: nuget restore .\packages.config -PackagesDirectory .\packages\
+      - name: Build the checked-out project with the sample build environment
+        run: |
+          # 上流の simpleaudiosample とは別の名前で、このリポジトリのソースだけをビルドする。
+          Copy-Item -LiteralPath ..\driver\virtual-mic -Destination .\audio\virtualmic -Recurse
+          # 上流の既定値 /samples は一部の INF 警告を抑制するため、追加オプションを /v に置き換える。
+          .\Build-Samples.ps1 -RunMode NuGet -Samples audio.virtualmic -Configurations ${{ matrix.configuration }} -Platforms x64 -InfOptions '/v' -Verbose
+      - name: Check x64 outputs and run InfVerif
+        run: |
+          # 上流は -warnaserror でビルドするが、失敗や再試行を CSV にだけ残す場合がある。
+          $builds = @(Import-Csv .\_logs\_overview.csv)
+          $column = '${{ matrix.configuration }}|x64'
+          if ($builds.Count -ne 1 -or $builds[0].Sample -ne 'audio.virtualmic' -or $builds[0].$column -ne 'Succeeded') {
+            $builds | Format-Table
+            throw "Expected a clean build of audio.virtualmic ($column)"
+          }
+          $outputs = Get-ChildItem .\audio\virtualmic -Recurse -File -Include HwSoundMixVirtualMic.sys,HwSoundMixVirtualMic.inf |
+            Where-Object FullName -Match '\\x64\\${{ matrix.configuration }}\\'
+          if (-not ($outputs | Where-Object Extension -EQ '.sys')) { throw 'Missing driver' }
+          $inf = $outputs | Where-Object Extension -EQ '.inf' | Select-Object -First 1
+          if (-not $inf) { throw 'Missing INF' }
+          $outputs | Select-Object Name, Length
+          $tool = Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter InfVerif.exe |
+            Where-Object FullName -Match '\\(x64|x86)\\' | Sort-Object FullName | Select-Object -First 1
+          if (-not $tool) { throw 'InfVerif.exe not found in the restored WDK' }
+          $report = & $tool.FullName /w /v /provider Harmowood $inf.FullName 2>&1
+          $exitCode = $LASTEXITCODE
+          $report
+          if ($exitCode -ne 0 -or $report -match '\bwarning\s+\d+') { throw 'INF validation failed' }
+      - name: Show build diagnostics
+        if: failure()
+        run: |
+          if (Test-Path _logs) {
+            Get-ChildItem _logs -Recurse -Include *.err,*.wrn | ForEach-Object { Get-Content $_ }
+          }
