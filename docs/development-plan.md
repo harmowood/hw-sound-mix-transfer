@@ -38,8 +38,8 @@ M1に合格するか、既存の仮想デバイスを使う案への切り替え
 
 ### M0　再現可能な開発環境
 
-- [ ] 検証用Windowsの版、CPUアーキテクチャ、Visual Studio、.NET SDK、Windows SDK、[WDK](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)の組み合わせを決め、実際に試したビルド手順を記録する。
-- [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。
+- [ ] 検証用Windowsの版、CPUアーキテクチャ、Visual Studio、.NET SDK、Windows SDK、[WDK](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)の組み合わせを決め、実際に試したビルド手順を記録する。採用候補と公式の条件は[M0 ドライバー開発環境](specs/m0-driver-environment.md)にまとめた。実際のビルドは未実施。
+- [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。記録項目と戻す順序は[同じ資料](specs/m0-driver-environment.md)に従う。
 - [ ] [SysVAD](https://github.com/microsoft/Windows-driver-samples/tree/main/audio/sysvad)の参照範囲を決める。コードを取り込む前に[MS-PL](https://github.com/microsoft/Windows-driver-samples/blob/main/LICENSE)と各ファイルの表示を確認する。
 - [ ] [テスト音プログラムの仕様](specs/m0-test-tone.md)に従い、生成・判定プログラムをC#で作る。M1の440 Hz・無音・880 Hzを生成し、録音したWAVの順序・長さ・周波数、欠落、停止後の再送を判定する。
 
