@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。同じ環境で、未変更のsimpleaudiosampleと作成中の仮想マイクの[導入、送信なしの録音（無音）、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)もできた。再起動を伴う試験はできない。ドライバーは実装中で、実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。M2では機器を使わずに[相互転送の漏れと欠落](specs/m2-leak-test.md)を測定した。次の作業は、ドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）の実装。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。仮想マイクのドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）を実装し、同じ環境で[導入、テスト音の送信と録音、送信側の強制終了、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)を確かめた。再起動を伴う試験はできず、録音中の取り外しは判定できていない。Windows 11の実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。M2では機器を使わずに[相互転送の漏れと欠落](specs/m2-leak-test.md)を測定した。M1の残りは、検証環境での[受け入れテスト](specs/m1-acceptance-test.md)（[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
@@ -66,7 +66,7 @@ dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze recordings/tone.wav 
 
 - [ ] C#の小さな送信プログラムとC++側で、サンプル形式、バッファ長、無音時と切断時の挙動を合意する。[受け渡し仕様](specs/m1-mic-interface.md)に、48 kHz、モノラル、16ビットPCMとしてまとめた。[#8](https://github.com/harmowood/hw-sound-mix-transfer/issues/8)
 - [ ] 例として440 Hzの音1秒、無音1秒、880 Hzの音1秒を低い音量で送る。Windowsの録音アプリで順序・長さ・周波数を確認し、停止後に古い音が繰り返されないことを検証する。[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)、[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
-- [ ] 送信側の異常終了、再接続、OS再起動、ドライバー削除を試す。元の機器で録音できるところまでを完了条件にする。手順は[M1の受け入れテスト](specs/m1-acceptance-test.md)にまとめた（未実施）。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
+- [ ] 送信側の異常終了、再接続、OS再起動、ドライバー削除を試す。元の機器で録音できるところまでを完了条件にする。手順は[M1の受け入れテスト](specs/m1-acceptance-test.md)にまとめた（検証環境では未実施）。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
 
 仮想マイクの表示だけでは合格にしない。M1で失敗したら、送信・ドライバー・録音先のどこで途切れたかを記録し、既存デバイスを使う案と比較する。
 

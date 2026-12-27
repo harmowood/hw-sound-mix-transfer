@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [受け渡し仕様](m1-mic-interface.md) · [テスト音の仕様](m0-test-tone.md) · [ドライバー開発環境](m0-driver-environment.md) · 版 1（2026-12-27）
 
-**状態**　未実施。仮想マシンなど検証環境の準備（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は本人の判断で先送り中。ドライバーは未実装のため、手順やコマンドの一部は変わる場合がある。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)で作成し、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)で実施する。
+**状態**　検証環境では未実施。条件16〜21は、GitHub Actionsの使い捨て環境（Windows Server 2025）で[自動の試験に合格した](m0-driver-environment.md#github-actionsでの導入と録音)が、この手順の代わりにはしない。仮想マシンなど検証環境の準備（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は本人の判断で先送り中。手順やコマンドの一部は変わる場合がある。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)で作成し、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)で実施する。
 
 ## 実施前に必ず守ること
 
@@ -60,8 +60,8 @@
 
 | 項目 | 現在の状態 | 決める場所 |
 | --- | --- | --- |
-| 仮想マイクの表示名 | 未定 | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
-| ドライバーのファイル名（`.sys` / `.inf` / `.cat`）、サービス名、ハードウェアID、提供元 | 未定 | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
+| 仮想マイクの表示名 | `HW Sound Mix Virtual Microphone` | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
+| ドライバーのファイル名（`.sys` / `.inf` / `.cat`）、サービス名、ハードウェアID、提供元 | `HwSoundMixVirtualMic.sys` / `.inf` / `.cat`、`HwSoundMixVirtualMic`、`ROOT\HwSoundMixVirtualMic`、`Harmowood`。[導入と削除の手順](../../driver/virtual-mic/INSTALL.md) | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | テスト証明書の名称と拇印 | 未定 | [#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6) / [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | 使用する録音アプリ名と版 | 未定（下の条件を満たすものを選ぶ） | [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
 | 条件23（仕様外の要求・乱数入力）を送る検査コマンド | 未定 | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) または [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
