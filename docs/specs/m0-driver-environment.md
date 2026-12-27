@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [AIの役割分担](../ai-roles.md) · 確認日 2026-12-27
 
-**状態**　公式資料で条件を確認した段階。実際のインストール、ビルド、ドライバーの導入は未実施。Museの調査結果をClaude Codeが原文と照合してまとめた。
+**状態**　公式資料で条件を確認し、GitHub Actionsでビルドと導入の一部を試した段階。手元のPCでのインストールとビルド、仮想マシンや実機への導入は未実施。Museの調査結果をClaude Codeが原文と照合してまとめた。
 
 ## 採用候補
 
@@ -34,7 +34,7 @@ Visual Studio 2026用のこの構成には、C++のデスクトップ開発とWi
 
 ## GitHub Actionsでのビルド
 
-C#のテストとドライバーのビルドには、GitHubのWindows環境を使う。自分のPCにVisual StudioやWDKを入れなくてもビルドできる。ドライバーの導入、OSの再起動、録音の試験には使わない。
+C#のテストとドライバーのビルドには、GitHubのWindows環境を使う。自分のPCにVisual StudioやWDKを入れなくてもビルドできる。導入と録音の試験も[一部はできる](#github-actionsでの導入と録音)。
 
 2026-12-27に、仮想マイクの土台にするsimpleaudiosample [11] と、参考用のSysVAD [10] のDebug・x64が、どちらも警告とエラーなしでビルドできた。いずれもコミット bc62075 の未変更のソースを使った。
 
@@ -47,9 +47,30 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 - ビルドにはサンプル付属の `Build-Samples.ps1` を使う。MSBuildを直接呼ぶと、`stampinf.exe` が見つからず失敗した。サブモジュールの `wil` も必要。
 - 再確認するときは、GitHubのActions画面で `Driver sample build check` を開き、サンプルを選んで手動で実行する。
 
+## GitHub Actionsでの導入と録音
+
+2026-12-27に、GitHubが用意する使い捨てのWindowsで、テスト署名したドライバーの導入、録音、削除ができた [12]。環境は上のビルドと同じイメージで、Windows Server 2025（ビルド26100）。GitHubの公式イメージは最初からTESTSIGNINGが有効で [15]、実測でもSecure Bootは無効だった。普段使うPCには何も入れない。
+
+| 試したこと | simpleaudiosample（未変更） | 仮想マイク（`8ad74d3`、作成中） |
+| --- | --- | --- |
+| 導入、読み込み、録音デバイスの表示 | できた | できた |
+| 録音（条件17） | 1000 Hzの正弦波、−9 dBFS | 送信なしで全サンプル0 |
+| 録音していないときの無効化、有効化、削除 | できた。音声デバイスの一覧も導入前に戻った | 同左 |
+| 録音中の無効化（条件22） | 未判定。OSは停止しないが、再起動待ちになる | 同左 |
+| 再起動なしのDriver Verifier（条件24の一部） | 有効にして、録音と削除で違反なし | 同左。ただし無音の録音だけ |
+| テスト音の送信（条件16、18〜21） | 対象外 | 未実施。制御デバイスが未実装 |
+| 仕様外の要求（条件23） | 対象外 | 未実施。検査コマンドが未定 |
+
+- **実行方法**　Actions画面で `Driver install check` を開き、対象と、仮想マイクのソースを読むブランチを選んで手動で実行する。結果の表は実行結果の画面に出る。「未判定」は、この環境では合否を決められない項目を指す。録音したWAVは7日間残る。
+- **条件16、18〜21**　送信プログラムがつながるようになると、同じワークフローが、Driver Verifierの有効化の前と後に自動で試す。判定の処理は模擬の送信プログラムで確かめたが、本物のドライバーで成功した実績はない。条件18の許容時間300 msは仮の値で、実測してから決め直す。
+- **再起動が要る試験はできない**　条件25、TESTSIGNINGを戻す確認、標準設定すべてのDriver Verifier（条件24）が当たる。再起動なしで使えるのは標準の検査のうち7種類で、デッドロック、DMA、WDFの検査は使えない [16]。指定できるのは読み込み済みのドライバーだけで、入れ直すと対象から外れる。読み込み時の処理は検査できない。
+- **録音中の無効化と削除**　`pnputil` が終了コード3010（再起動待ち）を返し、デバイスは録音の終了まで動き続けた [13]。未変更のサンプルでも同じ。このため、録音中にデバイスが止まったときの処理と、条件22の `DEVICE_LOST` は確かめられていない。
+- **16ビットの録音は±1になる**　仮想マイクを16ビットで録音すると、無音でも最大値が1になった [14]。32ビット浮動小数点では、すべて0だった。Windowsが変換時に加える雑音（ディザー）とみられる。[条件17](m1-acceptance-test.md#条件17送信せずに録音)は、浮動小数点で受け取る録音プログラムで確かめる。
+- **この環境で言えないこと**　実機での音切れと遅延、Windows 11での動作、メモリ整合性が有効なときの動作、物理マイクとの共存、録音アプリの画面操作。
+
 ## テスト環境の条件
 
-ドライバーの導入は、普段使うPCでは行わない。SysVADの公式手順も、導入と実行には2台目のコンピューターを使うとしている [6]。検証には仮想マシンを使う。作り方は[VMware検証環境の導入手順](m0-vm-setup.md)に従う。
+ドライバーの導入は、普段使うPCでは行わない。SysVADの公式手順も、導入と実行には2台目のコンピューターを使うとしている [6]。再起動を伴う検証には仮想マシンを使う。作り方は[VMware検証環境の導入手順](m0-vm-setup.md)に従う。
 
 1. **テスト署名を有効にする**　管理者のコマンドプロンプトで `bcdedit -set TESTSIGNING ON` を実行し、再起動する。Secure Bootが有効だと拒否されることがあり、その場合はBIOSで無効にする。BitLockerも影響する場合がある [7]。
 2. **ドライバーに署名する**　メモリ整合性（HVCI）が有効な場合も、自作のテスト証明書で署名すればよい。未署名は不可 [7]。
@@ -95,3 +116,8 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 9. [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)（2025-11-12更新）
 10. [SysVADの試行ビルド](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52076570837)（2026-12-27実行。ログは一定期間後に消える）
 11. [simpleaudiosampleのビルド](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52082740381)（同上）
+12. [simpleaudiosampleと仮想マイクの導入と録音](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52105889491)（2026-12-27実行。ログは一定期間後に消える）
+13. [録音中の無効化と削除を続けて試した実行](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52103200824)（同上）
+14. [16ビットで録音した実行](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52101323036)（同上）
+15. [windows-2025-vs2026のイメージ定義](https://github.com/actions/runner-images/blob/main/images/windows/templates/build.windows-2025-vs2026.pkr.hcl)
+16. [Driver Verifier Command Syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/verifier-command-line)
