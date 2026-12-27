@@ -36,7 +36,7 @@ Visual Studio 2026用のこの構成には、C++のデスクトップ開発とWi
 
 C#のテストとドライバーのビルドには、GitHubのWindows環境を使う。自分のPCにVisual StudioやWDKを入れなくてもビルドできる。ドライバーの導入、OSの再起動、録音の試験には使わない。
 
-2026-12-27に、SysVAD（コミット bc62075）のDebug・x64が警告とエラーなしでビルドできた [10]。
+2026-12-27に、仮想マイクの土台にするsimpleaudiosample [11] と、参考用のSysVAD [10] のDebug・x64が、どちらも警告とエラーなしでビルドできた。いずれもコミット bc62075 の未変更のソースを使った。
 
 | 項目 | 使った版 |
 | --- | --- |
@@ -45,7 +45,7 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 | WDK、Windows SDK | 10.0.28000.3231（NuGetパッケージ） |
 
 - ビルドにはサンプル付属の `Build-Samples.ps1` を使う。MSBuildを直接呼ぶと、`stampinf.exe` が見つからず失敗した。サブモジュールの `wil` も必要。
-- 再確認するときは、GitHubのActions画面で `SysVAD build check` を手動で実行する。
+- 再確認するときは、GitHubのActions画面で `Driver sample build check` を開き、サンプルを選んで手動で実行する。
 
 ## テスト環境の条件
 
@@ -79,7 +79,7 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 ## 未確認事項
 
 - 実際に入るWindows SDKのQFE値。
-- 自分のPCに入れたVisual Studio 2026 CommunityとWDKで、SysVADをビルドできるか。
+- 自分のPCに入れたVisual Studio 2026 CommunityとWDKで、simpleaudiosampleをビルドできるか。
 - 仮想マシンで録音デバイスの試験が十分にできるか。できても実機での確認は別に行う。
 
 ## 出典
@@ -94,3 +94,4 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 8. [Installing a test certificate on a test computer](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-test-certificate-on-a-test-computer)（2025-03-25更新）
 9. [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)（2025-11-12更新）
 10. [SysVADの試行ビルド](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52076570837)（2026-12-27実行。ログは一定期間後に消える）
+11. [simpleaudiosampleのビルド](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52082740381)（同上）
