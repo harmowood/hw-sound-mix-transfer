@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [送り先ごとのミックス](m2-mixer.md) · [AIの役割分担](../ai-roles.md) · 版 2（2026-12-27）
 
-**状態**　設計案。Antigravityのレビュー（重大2件、中4件、軽微3件）を反映した。再レビューと実装は未着手。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
+**状態**　実装し、確認条件1〜12の単体テストと、Windows 11（ビルド26300）での確認用プログラム（13〜20、合成音のみ）に合格した。実際のマイク、通話アプリ、ブラウザでの確認は未着手。Antigravityのレビュー（重大2件、中4件、軽微3件）の指摘を設計に反映した。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
 
 物理マイクと、選んだアプリの再生音を取り込み、[待ち行列](m2-mixer.md#待ち行列)へ渡すWindows向けの部品を決める。仮想マイクのドライバーは使わない。
 
@@ -207,6 +207,8 @@ Windowsの呼び出しは、内部のインターフェース `ICaptureStream` �
 | 20 | STAのスレッドから `GetMicrophones` を呼ぶ。存在しないIDと、再生機器のIDで `ForMicrophone` を開始する | 例外が出ない。存在しないIDは `Lost`、再生機器は `Failed`。録音機器は開かない |
 
 周波数ごとの値は、開始から1秒後以降の1秒間について、その周波数の成分だけを計算して比べる。一覧で見つかった機器やアプリの名前は、件数だけを表示し、名前は出さない。
+
+リポジトリの直下で、`dotnet run --project tests/HwSoundMix.Capture.Check` で実行する。合成音は、既定の再生機器から小さく鳴る。
 
 ### 本人の確認
 
