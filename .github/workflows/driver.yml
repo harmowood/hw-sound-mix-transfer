@@ -66,6 +66,13 @@ jobs:
           .\Build-Samples.ps1 -RunMode NuGet -Samples audio.virtualmic -Configurations ${{ matrix.configuration }} -Platforms x64 -InfOptions '/v' -Verbose
       - name: Check x64 outputs and run InfVerif
         run: |
+          # 上流は -warnaserror でビルドするが、失敗や再試行を CSV にだけ残す場合がある。
+          $builds = @(Import-Csv .\_logs\_overview.csv)
+          $column = '${{ matrix.configuration }}|x64'
+          if ($builds.Count -ne 1 -or $builds[0].Sample -ne 'audio.virtualmic' -or $builds[0].$column -ne 'Succeeded') {
+            $builds | Format-Table
+            throw "Expected a clean build of audio.virtualmic ($column)"
+          }
           $outputs = Get-ChildItem .\audio\virtualmic -Recurse -File -Include HwSoundMixVirtualMic.sys,HwSoundMixVirtualMic.inf |
             Where-Object FullName -Match '\\x64\\${{ matrix.configuration }}\\'
           if (-not ($outputs | Where-Object Extension -EQ '.sys')) { throw 'Missing driver' }
