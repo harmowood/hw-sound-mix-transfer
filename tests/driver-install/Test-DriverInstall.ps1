@@ -230,11 +230,11 @@ try {
     Test-Recording '有効化の後の録音' 'enabled'
     Uninstall-Driver '削除'
 
-    Write-Host '== Driver Verifierを再起動なしで有効にして再導入'
+    Write-Host '== 再導入し、Driver Verifierを再起動なしで有効にする'
+    Install-Driver '再導入'
     # 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
     verifier /dif 1 2 4 5 9 12 18 /now /driver $sys.Name | Out-Host
     $verifierCode = $LASTEXITCODE
-    Install-Driver '再導入'
     $query = verifier /query | Out-String
     Write-Host $query
     Add-Result 'Driver Verifier' ($query -match [regex]::Escape($sys.Name)) "verifier $verifierCode, 対象に$(if ($query -match [regex]::Escape($sys.Name)) { '入った' } else { '入らない' })"

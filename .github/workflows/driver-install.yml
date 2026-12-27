@@ -8,19 +8,26 @@ on:
       - .github/workflows/driver-install.yml
       - tests/driver-install/**
   workflow_dispatch:
+    inputs:
+      target:
+        description: 導入するドライバー
+        type: choice
+        options: [virtual-mic, simpleaudiosample]
+        default: virtual-mic
+      driver_ref:
+        description: 仮想マイクのソースを読むブランチかコミット
+        default: main
 
 permissions:
   contents: read
 
 jobs:
   install:
-    name: ${{ matrix.target }}
+    name: ${{ inputs.target || 'virtual-mic' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [simpleaudiosample, virtual-mic]
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ inputs.target || 'virtual-mic' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,9 +40,9 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.target == 'virtual-mic'
+        if: env.TARGET == 'virtual-mic'
         with:
-          ref: codex/m1-virtual-mic
+          ref: ${{ inputs.driver_ref || 'codex/m1-virtual-mic' }}
           path: mic
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
@@ -52,7 +59,7 @@ jobs:
         run: |
           nuget restore .\packages.config -PackagesDirectory .\packages\
           $sample = 'simpleaudiosample'
-          if ('${{ matrix.target }}' -eq 'virtual-mic') {
+          if ($env:TARGET -eq 'virtual-mic') {
             Copy-Item ..\mic\driver\virtual-mic .\audio\virtualmic -Recurse
             $sample = 'virtualmic'
           }
@@ -63,7 +70,7 @@ jobs:
           $devcon = Get-ChildItem wds\packages, "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue |
             Where-Object FullName -Match '\\x64\\' | Select-Object -First 1
           if (-not $devcon) { throw 'devcon.exe not found' }
-          $options = if ('${{ matrix.target }}' -eq 'virtual-mic') {
+          $options = if ($env:TARGET -eq 'virtual-mic') {
             @{ PackageRoot = 'wds\audio\virtualmic'; HardwareId = 'ROOT\HwSoundMixVirtualMic'; VirtualMic = $true }
           } else {
             @{ PackageRoot = 'wds\audio\simpleaudiosample'; HardwareId = 'ROOT\SimpleAudioSample' }
@@ -72,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: recordings-${{ matrix.target }}
+          name: recordings-${{ env.TARGET }}
           path: ${{ runner.temp }}/recordings/*.wav
           retention-days: 7
           if-no-files-found: ignore
