@@ -22,6 +22,7 @@ Abstract:
 #include "definitions.h"
 #include "endpoints.h"
 #include "minipairs.h"
+#include "Control.h"
 
 typedef void (*fnPcDriverUnload) (PDRIVER_OBJECT);
 fnPcDriverUnload gPCDriverUnloadRoutine = NULL;
@@ -76,8 +77,9 @@ Environment:
     }
     
     //
-    // Invoke first the port unload.
+    // Return the original tables before PortCls releases its resources.
     //
+    hwmic::RestoreDispatch(DriverObject);
     if (gPCDriverUnloadRoutine != NULL)
     {
         gPCDriverUnloadRoutine(DriverObject);
@@ -166,6 +168,7 @@ Return Value:
     // To intercept stop/remove/surprise-remove.
     //
     DriverObject->MajorFunction[IRP_MJ_PNP] = PnpHandler;
+    hwmic::InstallDispatch(DriverObject);
 
     //
     // Hook the port class unload function
@@ -352,6 +355,8 @@ Return Value:
     PortClassDeviceContext*     pExtension      = static_cast<PortClassDeviceContext*>(DeviceObject->DeviceExtension);
 
     DPF_ENTER(("[StartDevice]"));
+    if (DeviceObject->DeviceType == hwmic::DeviceType)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
 
     //
     // create a new adapter common object
@@ -381,16 +386,23 @@ Return Value:
     ntStatus = InstallAllCaptureFilters(DeviceObject, Irp, pAdapterCommon);
     IF_FAILED_JUMP(ntStatus, Exit);
 
+    ntStatus = hwmic::StartControl(DeviceObject);
+
 Exit:
 
     //
     // Stash the adapter common object in the device extension so
     // we can access it for cleanup on stop/removal.
     //
-    if (pAdapterCommon)
+    if (pAdapterCommon && NT_SUCCESS(ntStatus))
     {
         ASSERT(pExtension != NULL);
         pExtension->m_pCommon = pAdapterCommon;
+    }
+    else if (pAdapterCommon)
+    {
+        pAdapterCommon->Cleanup();
+        pAdapterCommon->Release();
     }
 
     //
@@ -451,6 +463,7 @@ Return Value:
     case IRP_MN_REMOVE_DEVICE:
     case IRP_MN_SURPRISE_REMOVAL:
     case IRP_MN_STOP_DEVICE:
+        hwmic::StopControl(_DeviceObject, stack->MinorFunction == IRP_MN_REMOVE_DEVICE);
         ext = static_cast<PortClassDeviceContext*>(_DeviceObject->DeviceExtension);
 
         if (ext->m_pCommon != NULL)
