@@ -70,37 +70,52 @@ public enum ArrowDirection
     Right
 }
 
+[Flags]
+public enum CatalogLoadFailure
+{
+    None = 0,
+    Microphones = 1,
+    Apps = 2,
+    VirtualMics = 4,
+    PlaybackDevices = 8
+}
+
 public sealed record OutputDeviceInfo(string Id, string Name, DestinationKind Kind, bool IsPlaceholder);
 
 public sealed record SourceTarget(
     SourceKind Kind,
     string? MicrophoneId,
     ProcessKey? AppKey,
-    string? AppExeName)
+    string? AppExeName,
+    string? SavedMicrophoneId = null)
 {
     public bool IsAssigned => Kind == SourceKind.Microphone
         ? !string.IsNullOrWhiteSpace(MicrophoneId)
         : AppKey is { ProcessId: > 0 };
 
     public static SourceTarget ForMicrophone(string id) =>
-        new(SourceKind.Microphone, id, null, null);
+        new(SourceKind.Microphone, id, null, null, null);
 
     public static SourceTarget ForApp(ProcessKey key, string exeName) =>
-        new(SourceKind.App, null, key, exeName);
+        new(SourceKind.App, null, key, exeName, null);
 
     public static SourceTarget UnassignedMicrophone(string? expectedId) =>
-        new(SourceKind.Microphone, null, null, expectedId);
+        new(SourceKind.Microphone, null, null, null, expectedId);
 
     public static SourceTarget UnassignedApp(string? exeName) =>
-        new(SourceKind.App, null, null, exeName);
+        new(SourceKind.App, null, null, exeName, null);
 }
 
 public sealed record DestinationTarget(
     DestinationKind Kind,
     string? DeviceId,
-    bool IsPlaceholder)
+    bool IsPlaceholder,
+    string? SavedDeviceId = null)
 {
     public bool IsAssigned => !string.IsNullOrWhiteSpace(DeviceId);
+
+    public static DestinationTarget Unassigned(DestinationKind kind, string? expectedDeviceId) =>
+        new(kind, null, false, expectedDeviceId);
 }
 
 public readonly record struct CellSettings(int VolumePercent, bool Muted, bool Locked)
@@ -186,7 +201,9 @@ public sealed record OverlaySnapshot(
     bool AppsSupported,
     string? AppsUnsupportedMessage,
     string? LimitMessage,
-    IReadOnlyList<OverlayCandidateSnapshot> Candidates)
+    IReadOnlyList<OverlayCandidateSnapshot> Candidates,
+    CatalogLoadFailure LoadFailures = CatalogLoadFailure.None,
+    string? LoadErrorMessage = null)
 {
     public bool IsOpen => Kind != OverlayKind.None;
 
@@ -197,7 +214,9 @@ public sealed record OverlaySnapshot(
         true,
         null,
         null,
-        []);
+        [],
+        CatalogLoadFailure.None,
+        null);
 }
 
 public sealed record AppSnapshot(
@@ -228,6 +247,7 @@ public sealed record AppSnapshot(
     bool CanStartSend,
     bool CanStopSend,
     bool CanStopAll,
+    bool CanReturnToStopped,
     bool CanUsePresetControls,
     bool CanOpenSettings,
     string? PresetName,

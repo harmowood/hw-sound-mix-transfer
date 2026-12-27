@@ -41,6 +41,8 @@ public sealed partial class AppController : IDisposable
 
     private int nextRowColId = 1;
     private long startEpoch;
+    private long topologyVersion;
+    private long stopSeq;
     private long catalogRequestGen;
     private long presetRequestGen;
     private long relationRequestGen;
@@ -66,6 +68,7 @@ public sealed partial class AppController : IDisposable
     private OverlayKind overlayKind = OverlayKind.None;
     private int? overlayTargetId;
     private bool overlayLoading;
+    private CatalogLoadFailure overlayLoadFailures;
     private List<OverlayCandidateSnapshot> overlayCandidates = [];
     private FocusTarget preOverlayFocus = new(FocusArea.AddSourceButton);
     private int? overlayLastAddedId;
@@ -141,7 +144,7 @@ public sealed partial class AppController : IDisposable
             isStoppingSend = false;
             notice = null;
             startEpoch++;
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -156,11 +159,12 @@ public sealed partial class AppController : IDisposable
 
             bool fromStopped = mode == AppMode.Stopped;
             mode = AppMode.Sending;
-            isStarting = fromStopped;
+            isStarting = fromStopped || isStarting || !engineRunning;
             isStoppingSend = false;
             notice = null;
-            startEpoch++;
-            SignalReconcileLocked();
+            if (fromStopped)
+                startEpoch++;
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -178,43 +182,54 @@ public sealed partial class AppController : IDisposable
             notice = null;
             if (overlayKind != OverlayKind.None && focus.Area == FocusArea.StopSendingButton)
                 focus = new FocusTarget(FocusArea.StopAllButton);
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
     }
 
     public void StopAll()
     {
-        MixEngine engineToStop;
-        List<(int SourceId, ICaptureHandle Handle)> capturesToStop;
-        List<(int DestId, IOutputHandle Handle)> outputsToStop;
-        long stopEpoch;
-        Task prevStop;
-
         lock (stateLock)
         {
-            if (disposed)
+            if (disposed || mode == AppMode.Error)
                 return;
 
-            mode = AppMode.Stopped;
-            isStarting = false;
-            isStoppingSend = false;
-            listening = ListeningTarget.None;
-            startEpoch++;
-            stopEpoch = startEpoch;
+            StopAllLocked(clearNotice: true, bumpPresetGen: true);
+        }
+    }
+
+    private void StopAllLocked(bool clearNotice, bool bumpPresetGen)
+    {
+        mode = AppMode.Stopped;
+        isStarting = false;
+        isStoppingSend = false;
+        listening = ListeningTarget.None;
+        startEpoch++;
+        long stopEpoch = startEpoch;
+        topologyVersion++;
+        if (bumpPresetGen)
             presetRequestGen++;
-            isStopping = true;
+        isStopping = true;
+        long myStopSeq = ++stopSeq;
+        if (clearNotice)
             notice = null;
 
-            ResetAllMetersLocked();
+        ResetAllMetersLocked();
 
-            engineToStop = engine;
-            capturesToStop = runtimeCaptures.Select(kv => (kv.Key, kv.Value.Handle)).ToList();
-            outputsToStop = runtimeOutputs.Select(kv => (kv.Key, kv.Value.Handle)).ToList();
-            prevStop = activeStopTask;
+        MixEngine engineToStop = engine;
+        var capturesToStop = runtimeCaptures
+            .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
+            .ToList();
+        var outputsToStop = runtimeOutputs
+            .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
+            .ToList();
+        runtimeCaptures.Clear();
+        runtimeOutputs.Clear();
+        lastSentRoutesByDest.Clear();
+        engineRunning = false;
 
-            Task newStop = Task.Run(() => ExecuteStopAllAsync(prevStop, engineToStop, capturesToStop, outputsToStop, stopEpoch));
-            activeStopTask = newStop;
-        }
+        Task prevStop = activeStopTask;
+        Task newStop = Task.Run(() => ExecuteStopAllAsync(prevStop, engineToStop, capturesToStop, outputsToStop, stopEpoch, myStopSeq));
+        activeStopTask = newStop;
     }
 
     public void ReturnToStoppedFromError()
@@ -225,7 +240,7 @@ public sealed partial class AppController : IDisposable
 
         lock (stateLock)
         {
-            if (disposed || mode != AppMode.Error)
+            if (disposed || mode != AppMode.Error || isStopping)
                 return;
 
             oldEngine = engine;
@@ -233,6 +248,7 @@ public sealed partial class AppController : IDisposable
             oldOutputs = runtimeOutputs.Values.Select(v => v.Handle).ToList();
             runtimeCaptures.Clear();
             runtimeOutputs.Clear();
+            lastSentRoutesByDest.Clear();
             registeredEngineSources.Clear();
             registeredEngineOutputs.Clear();
 
@@ -249,6 +265,7 @@ public sealed partial class AppController : IDisposable
             needsAudioCheckWarning = false;
             listening = ListeningTarget.None;
             startEpoch++;
+            topologyVersion++;
             ResetAllMetersLocked();
 
             if (sources.Count > 0)
@@ -324,7 +341,7 @@ public sealed partial class AppController : IDisposable
             }
 
             RefreshOverlayCandidateStatesLocked();
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
             return new ActionResult(true, ExistingId: id);
         }
     }
@@ -375,7 +392,7 @@ public sealed partial class AppController : IDisposable
 
             triggerRelation = true;
             RefreshOverlayCandidateStatesLocked();
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
 
         if (triggerRelation)
@@ -439,7 +456,7 @@ public sealed partial class AppController : IDisposable
             }
 
             RefreshOverlayCandidateStatesLocked();
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
             return new ActionResult(true, ExistingId: id);
         }
     }
@@ -504,7 +521,7 @@ public sealed partial class AppController : IDisposable
                 focus = new FocusTarget(FocusArea.SourceHeader, sourceId);
             }
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
 
         if (triggerRelation)
@@ -560,7 +577,7 @@ public sealed partial class AppController : IDisposable
                 focus = new FocusTarget(FocusArea.SourceHeader, sourceId);
             }
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
 
         StartParentChildCheckAsync();
@@ -617,7 +634,7 @@ public sealed partial class AppController : IDisposable
                 focus = new FocusTarget(FocusArea.DestinationHeader, destId);
             }
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
             return new ActionResult(true, ExistingId: destId);
         }
     }
@@ -716,7 +733,7 @@ public sealed partial class AppController : IDisposable
             else
                 focus = new FocusTarget(FocusArea.AddSourceButton);
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
 
         if (triggerRelation)
@@ -759,7 +776,7 @@ public sealed partial class AppController : IDisposable
             else
                 focus = new FocusTarget(FocusArea.AddDestinationButton);
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -834,7 +851,7 @@ public sealed partial class AppController : IDisposable
                 focus = new FocusTarget(FocusArea.DestinationHeader, entry.Id);
             }
 
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
         }
 
         if (triggerRelation)
@@ -852,7 +869,9 @@ public sealed partial class AppController : IDisposable
 
             cells[(sourceId, destId)] = cs with { Muted = !cs.Muted };
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (listening.Kind == ListeningKind.Destination && listening.DestinationId == destId)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(destId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -867,7 +886,9 @@ public sealed partial class AppController : IDisposable
 
             cells[(sourceId, destId)] = cs with { Muted = muted };
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (!muted && listening.Kind == ListeningKind.Destination && listening.DestinationId == destId)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(destId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -881,7 +902,9 @@ public sealed partial class AppController : IDisposable
 
             entry.RowMuted = !entry.RowMuted;
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (!entry.RowMuted && listening.Kind == ListeningKind.Destination)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(listening.DestinationId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -895,7 +918,9 @@ public sealed partial class AppController : IDisposable
 
             entry.RowMuted = muted;
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (!muted && listening.Kind == ListeningKind.Destination)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(listening.DestinationId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -909,7 +934,9 @@ public sealed partial class AppController : IDisposable
 
             entry.ColumnMuted = !entry.ColumnMuted;
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (!entry.ColumnMuted && listening.Kind == ListeningKind.Destination && listening.DestinationId == destId)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(destId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -923,7 +950,9 @@ public sealed partial class AppController : IDisposable
 
             entry.ColumnMuted = muted;
             presetRequestGen++;
-            SignalReconcileLocked();
+            if (!muted && listening.Kind == ListeningKind.Destination && listening.DestinationId == destId)
+                MaybeTriggerHeadphoneAdvisoryForDestinationLocked(destId);
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -990,7 +1019,7 @@ public sealed partial class AppController : IDisposable
                 listening.DestinationId == destId)
             {
                 listening = ListeningTarget.None;
-                SignalReconcileLocked();
+                MarkTopologyChangedLocked();
                 return new ActionResult(true);
             }
 
@@ -1005,7 +1034,7 @@ public sealed partial class AppController : IDisposable
             }
 
             listening = new ListeningTarget(ListeningKind.Cell, sourceId, destId);
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
             return new ActionResult(true);
         }
     }
@@ -1018,16 +1047,45 @@ public sealed partial class AppController : IDisposable
                 listening.DestinationId == destId)
             {
                 listening = ListeningTarget.None;
-                SignalReconcileLocked();
+                MarkTopologyChangedLocked();
                 return new ActionResult(true);
             }
 
             if (!CanListenDestinationLocked(destId, out string? reason))
                 return new ActionResult(false, reason);
 
+            MaybeTriggerHeadphoneAdvisoryForDestinationLocked(destId);
             listening = new ListeningTarget(ListeningKind.Destination, 0, destId);
-            SignalReconcileLocked();
+            MarkTopologyChangedLocked();
             return new ActionResult(true);
+        }
+    }
+
+    private void MaybeTriggerHeadphoneAdvisoryForDestinationLocked(int destId)
+    {
+        if (headphoneAdvisoryShown)
+            return;
+
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null || dest.ColumnMuted)
+            return;
+
+        foreach (SourceEntry s in sources)
+        {
+            if (s.Target.Kind != SourceKind.Microphone ||
+                !s.Target.IsAssigned ||
+                s.RuntimeState is CaptureState.Lost or CaptureState.Failed ||
+                s.RowMuted)
+            {
+                continue;
+            }
+
+            if (cells.TryGetValue((s.Id, destId), out CellSettings cs) && !cs.Muted)
+            {
+                headphoneAdvisoryShown = true;
+                headphoneWarningPending = true;
+                return;
+            }
         }
     }
 
@@ -1059,7 +1117,7 @@ public sealed partial class AppController : IDisposable
         PresetData snapshot;
         lock (stateLock)
         {
-            if (disposed || string.IsNullOrWhiteSpace(name))
+            if (disposed || mode == AppMode.Error || string.IsNullOrWhiteSpace(name))
                 return Task.CompletedTask;
 
             snapshot = BuildPresetDataLocked(name.Trim());
@@ -1098,7 +1156,7 @@ public sealed partial class AppController : IDisposable
         long gen;
         lock (stateLock)
         {
-            if (disposed || string.IsNullOrWhiteSpace(name))
+            if (disposed || mode == AppMode.Error || string.IsNullOrWhiteSpace(name))
                 return Task.CompletedTask;
 
             presetRequestGen++;
@@ -1130,21 +1188,13 @@ public sealed partial class AppController : IDisposable
                 return;
             }
 
-            IReadOnlyList<Microphone> mics;
-            IReadOnlyList<OutputDeviceInfo> vmics;
-            IReadOnlyList<OutputDeviceInfo> playbacks;
-            try
-            {
-                mics = sourceCatalog.GetMicrophones();
-                vmics = destinationCatalog.GetVirtualMics();
-                playbacks = destinationCatalog.GetPlaybackDevices();
-            }
-            catch
-            {
-                mics = [];
-                vmics = [];
-                playbacks = [];
-            }
+            IReadOnlyList<Microphone> mics = [];
+            IReadOnlyList<OutputDeviceInfo> vmics = [];
+            IReadOnlyList<OutputDeviceInfo> playbacks = [];
+
+            try { mics = sourceCatalog.GetMicrophones(); } catch { }
+            try { vmics = destinationCatalog.GetVirtualMics(); } catch { }
+            try { playbacks = destinationCatalog.GetPlaybackDevices(); } catch { }
 
             ApplyLoadedPresetIfCurrent(gen, data, mics, vmics, playbacks);
         });
@@ -1156,8 +1206,11 @@ public sealed partial class AppController : IDisposable
 
     public Task DeletePresetAsync(string name)
     {
-        if (string.IsNullOrWhiteSpace(name))
-            return Task.CompletedTask;
+        lock (stateLock)
+        {
+            if (disposed || mode == AppMode.Error || string.IsNullOrWhiteSpace(name))
+                return Task.CompletedTask;
+        }
 
         Task task = Task.Run(() =>
         {
@@ -1186,22 +1239,21 @@ public sealed partial class AppController : IDisposable
 
     private void ApplyBrokenPresetIfCurrent(long gen, string reason)
     {
-        bool needStop;
         lock (stateLock)
         {
-            if (disposed || presetRequestGen != gen)
+            if (disposed || mode == AppMode.Error || presetRequestGen != gen)
                 return;
 
-            needStop = mode != AppMode.Stopped;
+            // Transition to Stopped FIRST inside the same lock before mutating the table!
+            if (mode != AppMode.Stopped)
+                StopAllLocked(clearNotice: false, bumpPresetGen: false);
+
             ClearTableLocked();
             presetName = null;
             autoReduce = true;
             notice = reason;
             focus = new FocusTarget(FocusArea.AddSourceButton);
         }
-
-        if (needStop)
-            StopAll();
     }
 
     private void ApplyLoadedPresetIfCurrent(
@@ -1211,13 +1263,15 @@ public sealed partial class AppController : IDisposable
         IReadOnlyList<OutputDeviceInfo> vmics,
         IReadOnlyList<OutputDeviceInfo> playbacks)
     {
-        bool needStop;
         lock (stateLock)
         {
-            if (disposed || presetRequestGen != gen)
+            if (disposed || mode == AppMode.Error || presetRequestGen != gen)
                 return;
 
-            needStop = mode != AppMode.Stopped;
+            // Transition to Stopped FIRST inside the same lock before replacing the table!
+            if (mode != AppMode.Stopped)
+                StopAllLocked(clearNotice: false, bumpPresetGen: false);
+
             ClearTableLocked();
 
             presetName = data.Name;
@@ -1260,9 +1314,9 @@ public sealed partial class AppController : IDisposable
                     ? vmics.FirstOrDefault(v => string.Equals(v.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
                     : playbacks.FirstOrDefault(p => string.Equals(p.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase));
 
-                var target = matched is not null
+                DestinationTarget target = matched is not null
                     ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
-                    : new DestinationTarget(pd.Kind, null, false);
+                    : DestinationTarget.Unassigned(pd.Kind, pd.DeviceId);
 
                 int? targetAppId = pd.TargetAppSourceIndex is int idx ? newSourceIds[idx] : null;
                 var entry = new DestinationEntry(id, pd.Name, target)
@@ -1291,9 +1345,6 @@ public sealed partial class AppController : IDisposable
                 : new FocusTarget(FocusArea.AddSourceButton);
             notice = $"プリセット「{data.Name}」を読み込みました。";
         }
-
-        if (needStop)
-            StopAll();
     }
 
     private void ClearTableLocked()
@@ -1305,7 +1356,7 @@ public sealed partial class AppController : IDisposable
         destMeters.Clear();
         listening = ListeningTarget.None;
         undoRecord = null;
-        SignalReconcileLocked();
+        MarkTopologyChangedLocked();
     }
 
     private PresetData BuildPresetDataLocked(string name)
@@ -1320,7 +1371,7 @@ public sealed partial class AppController : IDisposable
                 s.Name,
                 s.Target.Kind,
                 s.RowMuted,
-                s.Target.Kind == SourceKind.Microphone ? s.Target.MicrophoneId ?? s.Target.AppExeName : null,
+                s.Target.Kind == SourceKind.Microphone ? s.Target.MicrophoneId ?? s.Target.SavedMicrophoneId : null,
                 s.Target.Kind == SourceKind.App ? PresetSerializer.ExtractFileNameOnly(s.Target.AppExeName) : null));
         }
 
@@ -1333,7 +1384,7 @@ public sealed partial class AppController : IDisposable
                 d.Name,
                 d.Kind,
                 d.ColumnMuted,
-                d.Target.DeviceId,
+                d.Target.DeviceId ?? d.Target.SavedDeviceId,
                 targetIdx));
         }
 

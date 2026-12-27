@@ -31,12 +31,15 @@ internal sealed class FakeEngineTimer : IEngineTimer
     private bool ignoreStop;
     private bool failNextWait;
     private int failWaitError = unchecked((int)0x80004005);
+    private int getTimestampCalls;
 
     public long Frequency => TicksPerSecond;
     public bool FailOpen { get; set; }
     public int OpenErrorCode { get; set; } = unchecked((int)0x80070057);
     public ManualResetEventSlim? BlockInTryOpen { get; set; }
     public ManualResetEventSlim? TryOpenEntered { get; set; }
+    public ManualResetEventSlim? BlockInFirstGetTimestamp { get; set; }
+    public ManualResetEventSlim? FirstGetTimestampEntered { get; set; }
 
     public bool IgnoreStop
     {
@@ -65,6 +68,12 @@ internal sealed class FakeEngineTimer : IEngineTimer
 
     public long GetTimestamp()
     {
+        if (Interlocked.Increment(ref getTimestampCalls) == 1)
+        {
+            FirstGetTimestampEntered?.Set();
+            BlockInFirstGetTimestamp?.Wait();
+        }
+
         lock (sync)
             return nowTicks;
     }
@@ -347,6 +356,8 @@ internal sealed class FakeOutputHandle : IOutputHandle
     public int StopCalls { get; private set; }
     public int DisposeCalls { get; private set; }
 
+    public ManualResetEventSlim? BlockInStart { get; set; }
+    public ManualResetEventSlim? StartEntered { get; set; }
     public ManualResetEventSlim? BlockInStop { get; set; }
     public ManualResetEventSlim? StopEntered { get; set; }
     public Exception? ThrowOnStart { get; set; }
@@ -369,6 +380,9 @@ internal sealed class FakeOutputHandle : IOutputHandle
 
     public void Start()
     {
+        StartEntered?.Set();
+        BlockInStart?.Wait();
+
         if (ThrowOnStart is not null)
             throw ThrowOnStart;
 
@@ -447,6 +461,8 @@ internal sealed class FakeSourceCatalog : ISourceCatalog
     public bool SupportsApps { get; set; } = true;
     public List<Microphone> Microphones { get; } = [];
     public List<PlayingApp> Apps { get; } = [];
+    public Exception? ThrowOnGetMicrophones { get; set; }
+    public Exception? ThrowOnGetApps { get; set; }
     public Func<ProcessKey, ProcessKey, ProcessRelation>? RelationResolver { get; set; }
     public ManualResetEventSlim? BlockInGetMicrophones { get; set; }
     public ManualResetEventSlim? GetMicrophonesEntered { get; set; }
@@ -455,6 +471,8 @@ internal sealed class FakeSourceCatalog : ISourceCatalog
     {
         GetMicrophonesEntered?.Set();
         BlockInGetMicrophones?.Wait();
+        if (ThrowOnGetMicrophones is not null)
+            throw ThrowOnGetMicrophones;
         return [.. Microphones];
     }
 
@@ -462,6 +480,8 @@ internal sealed class FakeSourceCatalog : ISourceCatalog
     {
         if (!SupportsApps)
             throw new PlatformNotSupportedException();
+        if (ThrowOnGetApps is not null)
+            throw ThrowOnGetApps;
         return [.. Apps];
     }
 
@@ -473,9 +493,22 @@ internal sealed class FakeDestinationCatalog : IDestinationCatalog
 {
     public List<OutputDeviceInfo> VirtualMics { get; } = [];
     public List<OutputDeviceInfo> PlaybackDevices { get; } = [];
+    public Exception? ThrowOnGetVirtualMics { get; set; }
+    public Exception? ThrowOnGetPlaybackDevices { get; set; }
 
-    public IReadOnlyList<OutputDeviceInfo> GetVirtualMics() => [.. VirtualMics];
-    public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices() => [.. PlaybackDevices];
+    public IReadOnlyList<OutputDeviceInfo> GetVirtualMics()
+    {
+        if (ThrowOnGetVirtualMics is not null)
+            throw ThrowOnGetVirtualMics;
+        return [.. VirtualMics];
+    }
+
+    public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices()
+    {
+        if (ThrowOnGetPlaybackDevices is not null)
+            throw ThrowOnGetPlaybackDevices;
+        return [.. PlaybackDevices];
+    }
 }
 
 internal sealed class InMemoryPresetStore : IPresetStore

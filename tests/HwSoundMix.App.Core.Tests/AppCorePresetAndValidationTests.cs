@@ -312,4 +312,137 @@ public sealed class AppCorePresetAndValidationTests
         h.Controller.RemoveSource(childId);
         Assert.IsNull(h.Controller.GetSnapshot().Destinations.First(d => d.Id == vmicId).TargetAppSourceId);
     }
+
+    [TestMethod]
+    public void Review02_PresetLoadWhileSendingTransitionsToStoppedAtomicallyAndIsolatesOldStopFailure()
+    {
+        // Load a preset with an unmuted route while currently Sending; old capture fails row-only on Stop.
+        // The new preset MUST NOT start sending even briefly, and the old capture failure MUST NOT mark the new table's rows Failed!
+        using var h = new TestHarness();
+        h.SourceCatalog.Microphones.Add(new Microphone("mic-new", "新しいマイク"));
+        h.DestCatalog.VirtualMics.Add(new OutputDeviceInfo("vmic-new", "新しい通話", DestinationKind.VirtualMic, false));
+
+        string presetJson = PresetSerializer.Serialize(new PresetData(
+            "loaded",
+            true,
+            [new PresetSourceData("新しいマイク", SourceKind.Microphone, false, "mic-new", null)],
+            [new PresetDestinationData("新しい通話", DestinationKind.VirtualMic, false, "vmic-new", null)],
+            [new PresetCellData(0, 0, 100, false, false)]));
+        h.Presets.Seed("loaded", presetJson);
+
+        h.Controller.AddMicrophoneSource(new Microphone("mic-old", "古いマイク"));
+        h.Controller.AddDestination(new OutputDeviceInfo("vmic-old", "古い通話", DestinationKind.VirtualMic, false));
+        h.Controller.StartSend();
+        h.Controller.WaitForReconcileIdle();
+
+        FakeCaptureHandle oldCap = h.Captures.LatestFor("mic:mic-old")!;
+        oldCap.ThrowOnStop = new IOException("old stop row-only fail");
+
+        h.Controller.LoadPresetAsync("loaded").Wait(5_000);
+        h.Controller.WaitForReconcileIdle();
+        h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+
+        AppSnapshot snap = h.Controller.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, snap.Mode);
+        Assert.IsNull(h.Captures.LatestFor("mic:mic-new"), "New preset's microphone must never be started during preset load.");
+        Assert.IsNull(h.Outputs.LatestFor("vmic-new"), "New preset's virtual mic must never be started during preset load.");
+        Assert.HasCount(1, snap.Sources);
+        Assert.AreEqual(CaptureState.Stopped, snap.Sources[0].RuntimeState, "Old capture stop failure must not corrupt new table's row.");
+    }
+
+    [TestMethod]
+    public void Review12_PresetLoadWhileSendingPreservesNoticeForBothBrokenAndValidPresets()
+    {
+        // R3: Broken preset while Sending keeps Notice.
+        {
+            using var h = new TestHarness(preConfigure: x => x.Presets.Seed("p", "{broken"));
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+            h.Controller.LoadPresetAsync("p").Wait(5_000);
+            Assert.IsNotNull(h.Controller.GetSnapshot().Notice);
+        }
+
+        // Valid preset while Sending keeps Notice.
+        {
+            using var h = new TestHarness(preConfigure: x =>
+                x.Presets.Seed("ok", PresetSerializer.Serialize(new PresetData("ok", true, [], [], []))));
+            h.Controller.StartSend();
+            h.Controller.WaitForReconcileIdle();
+            h.Controller.LoadPresetAsync("ok").Wait(5_000);
+            Assert.IsNotNull(h.Controller.GetSnapshot().Notice);
+            Assert.Contains("ok", h.Controller.GetSnapshot().Notice!);
+        }
+    }
+
+    [TestMethod]
+    public void Review13_MissingDestinationAndMicrophoneDeviceIdsSurvivePresetResaveWithoutBlockingReselect()
+    {
+        // R7: Missing destination device ID AND missing microphone ID survive load -> resave!
+        using var h = new TestHarness(preConfigure: x => x.Presets.Seed(
+            "p",
+            PresetSerializer.Serialize(new PresetData(
+                "p",
+                true,
+                [new PresetSourceData("消えたマイク", SourceKind.Microphone, false, "gone-mic", null)],
+                [new PresetDestinationData("消えた通話", DestinationKind.VirtualMic, false, "gone-vmic", null)],
+                [new PresetCellData(0, 0, 100, true, false)]))));
+
+        h.Controller.LoadPresetAsync("p").Wait(5_000);
+
+        AppSnapshot loaded = h.Controller.GetSnapshot();
+        Assert.IsFalse(loaded.Sources[0].Target.IsAssigned);
+        Assert.IsFalse(loaded.Destinations[0].Target.IsAssigned);
+        Assert.IsNull(loaded.Sources[0].Target.AppExeName, "Missing mic ID must not be stored in AppExeName.");
+
+        h.Controller.SavePresetAsync("p").Wait(5_000);
+        string raw = h.Presets.GetRaw("p")!;
+        Assert.Contains("gone-mic", raw);
+        Assert.Contains("gone-vmic", raw);
+
+        // Saved ID must NOT trigger duplicate rejection when adding the same device if it later returns!
+        Assert.IsTrue(h.Controller.AddMicrophoneSource(new Microphone("gone-mic", "戻ったマイク")).Succeeded);
+        Assert.IsTrue(h.Controller.AddDestination(new OutputDeviceInfo("gone-vmic", "戻った通話", DestinationKind.VirtualMic, false)).Succeeded);
+    }
+
+    [TestMethod]
+    public void Review14_OverlayReportsCatalogFailuresAndPresetLoadIsolatesCatalogFailures()
+    {
+        // Part A: Overlay reports which catalog failed and provides error message without pretending list is empty.
+        using var h = new TestHarness(preConfigure: x =>
+        {
+            x.SourceCatalog.ThrowOnGetMicrophones = new IOException("mic enum fail");
+            x.SourceCatalog.Apps.Add(new PlayingApp(new ProcessKey(10, 100), "chat.exe"));
+            x.DestCatalog.VirtualMics.Add(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false));
+            x.DestCatalog.ThrowOnGetPlaybackDevices = new IOException("playback enum fail");
+        });
+
+        h.Controller.OpenAddSourceOverlay();
+        h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+        OverlaySnapshot srcOverlay = h.Controller.GetSnapshot().Overlay;
+        Assert.AreEqual(CatalogLoadFailure.Microphones, srcOverlay.LoadFailures);
+        Assert.AreEqual("一覧を取得できませんでした。更新してください", srcOverlay.LoadErrorMessage);
+        Assert.HasCount(1, srcOverlay.Candidates); // Apps still loaded!
+        h.Controller.CloseOverlay();
+
+        h.Controller.OpenAddDestinationOverlay();
+        h.Controller.WaitForIdleTasksAsync().Wait(5_000);
+        OverlaySnapshot dstOverlay = h.Controller.GetSnapshot().Overlay;
+        Assert.AreEqual(CatalogLoadFailure.PlaybackDevices, dstOverlay.LoadFailures);
+        Assert.AreEqual("一覧を取得できませんでした。更新してください", dstOverlay.LoadErrorMessage);
+        Assert.HasCount(1, dstOverlay.Candidates); // VirtualMics still loaded!
+        h.Controller.CloseOverlay();
+
+        // Part B: LoadPresetAsync isolates catalog failures so VirtualMic still resolves when GetMicrophones throws!
+        h.Presets.Seed("p", PresetSerializer.Serialize(new PresetData(
+            "p",
+            true,
+            [new PresetSourceData("マイク", SourceKind.Microphone, false, "mic-1", null)],
+            [new PresetDestinationData("通話Aへ", DestinationKind.VirtualMic, false, "vmic-1", null)],
+            [new PresetCellData(0, 0, 100, true, false)])));
+
+        h.Controller.LoadPresetAsync("p").Wait(5_000);
+        AppSnapshot loaded = h.Controller.GetSnapshot();
+        Assert.IsFalse(loaded.Sources[0].Target.IsAssigned);
+        Assert.IsTrue(loaded.Destinations[0].Target.IsAssigned, "VirtualMic must still resolve when microphone enumeration fails.");
+    }
 }

@@ -82,7 +82,7 @@ public sealed partial class AppController
         }
 
         // 2. Read capture statuses and source peaks (single read per source!).
-        var capResults = new List<(int Id, CaptureStatus Status, float Peak, bool Valid)>(capList.Count);
+        var capResults = new List<(int Id, int InstanceVersion, CaptureStatus Status, float Peak)>(capList.Count);
         foreach ((int id, RuntimeCapture rt) in capList)
         {
             CaptureStatus st;
@@ -97,11 +97,11 @@ public sealed partial class AppController
                 catch (ObjectDisposedException) { peak = 0f; }
             }
 
-            capResults.Add((id, st, peak, true));
+            capResults.Add((id, rt.InstanceVersion, st, peak));
         }
 
         // 3. Read output statuses, peaks, and stats (single read per output!).
-        var outResults = new List<(int Id, CaptureStatus Status, bool Registered, float Peak, OutputStats Stats)>(outList.Count);
+        var outResults = new List<(int Id, int InstanceVersion, CaptureStatus Status, bool Registered, float Peak, OutputStats Stats)>(outList.Count);
         foreach ((int id, RuntimeOutput rt) in outList)
         {
             CaptureStatus st;
@@ -130,21 +130,21 @@ public sealed partial class AppController
                 }
             }
 
-            outResults.Add((id, st, registered, peak, stats));
+            outResults.Add((id, rt.InstanceVersion, st, registered, peak, stats));
         }
 
-        // 4. Apply polled observations under stateLock.
+        // 4. Apply polled observations under stateLock (matching InstanceVersion!).
         lock (stateLock)
         {
             if (disposed || !ReferenceEquals(engine, currentEngine))
                 return;
 
-            bool needReconcile = false;
+            bool needTopologyReconcile = false;
 
-            foreach ((int id, CaptureStatus st, float peak, _) in capResults)
+            foreach ((int id, int version, CaptureStatus st, float peak) in capResults)
             {
                 SourceEntry? src = sources.FirstOrDefault(s => s.Id == id);
-                if (src is null)
+                if (src is null || src.InstanceVersion != version)
                     continue;
 
                 // Preserve Lost/Failed state if already set until reselect.
@@ -160,7 +160,7 @@ public sealed partial class AppController
                         m.Reset();
                     if (listening.Kind == ListeningKind.Cell && listening.SourceId == id)
                         listening = ListeningTarget.None;
-                    needReconcile = true;
+                    needTopologyReconcile = true;
                 }
                 else if (mode is AppMode.Checking or AppMode.Sending)
                 {
@@ -169,10 +169,10 @@ public sealed partial class AppController
                 }
             }
 
-            foreach ((int id, CaptureStatus st, bool registered, float peak, OutputStats stats) in outResults)
+            foreach ((int id, int version, CaptureStatus st, bool registered, float peak, OutputStats stats) in outResults)
             {
                 DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == id);
-                if (dest is null)
+                if (dest is null || dest.InstanceVersion != version)
                     continue;
 
                 if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
@@ -190,7 +190,7 @@ public sealed partial class AppController
                     {
                         listening = ListeningTarget.None;
                     }
-                    needReconcile = true;
+                    needTopologyReconcile = true;
                 }
                 else if (registered && mode is AppMode.Checking or AppMode.Sending)
                 {
@@ -221,9 +221,15 @@ public sealed partial class AppController
                 }
             }
 
-            if (needReconcile)
-                SignalReconcileLocked();
+            if (needTopologyReconcile)
+                MarkTopologyChangedLocked();
         }
+    }
+
+    private void MarkTopologyChangedLocked()
+    {
+        topologyVersion++;
+        SignalReconcileLocked();
     }
 
     private void SignalReconcileLocked()
@@ -250,7 +256,7 @@ public sealed partial class AppController
                     stopToWait = activeStopTask;
                 }
 
-                // Wait for any in-flight StopAll to complete before starting anything new!
+                // Wait for any in-flight StopAll/ErrorStop to complete before starting anything new!
                 if (!stopToWait.IsCompleted)
                 {
                     try { stopToWait.Wait(); } catch { }
@@ -297,59 +303,97 @@ public sealed partial class AppController
         if (plan.EngineRunning && CanUseRoutesOnlyFastPath(plan))
         {
             ApplyAutoReduceIfNeeded(plan);
-            ApplyAllOutputRoutesAtomic(plan);
+            if (!ApplyAllOutputRoutesAtomic(plan))
+                return;
+            CompleteReconcileIndicators(plan);
             return;
         }
 
         // Ordered safe reconciliation (m3-ui.md L232):
-        // 1. Remove outputs that should no longer be registered.
+        // 1. Remove ALL obsolete outputs (first RemoveOutput all, then Stop all in parallel).
         if (!RemoveObsoleteOutputs(plan))
             return;
 
         // 2. Apply mutes / gain reductions on remaining registered outputs before adding new sound.
         ApplyMutesAndReductionsOnExistingOutputs(plan);
 
-        // 3. Remove obsolete sources.
-        RemoveObsoleteSources(plan);
+        // 3. Remove obsolete sources (first RemoveSource all, then Stop all in parallel).
+        if (!RemoveObsoleteSources(plan))
+            return;
 
-        // 4. Start & register new sources (checking epoch before and after Start).
+        // 4. Start & register new sources (keeping valid started sources, aborting before new sound if topology changed).
         if (!AddMissingSources(plan))
+            return;
+
+        if (!IsPlanTopologyCurrent(plan))
             return;
 
         // 5. Start MixEngine if not yet running (remove ALL outputs first per m3-ui.md L245!).
         if (!EnsureEngineStarted(plan))
             return;
 
-        // 6. Start & register missing outputs (checking epoch before and after Start).
+        if (!IsPlanTopologyCurrent(plan))
+            return;
+
+        // 6. Start & register missing outputs (verifying plan freshness before and after Start).
         if (!AddMissingOutputs(plan))
             return;
 
-        // 7. Apply AutoReduce and final routes for all registered outputs.
-        ApplyAutoReduceIfNeeded(plan);
-        ApplyAllOutputRoutesAtomic(plan);
+        if (!IsPlanTopologyCurrent(plan))
+            return;
 
+        // 7. Apply AutoReduce and final routes for all registered outputs from live state.
+        ApplyAutoReduceIfNeeded(plan);
+        if (!ApplyAllOutputRoutesAtomic(plan))
+            return;
+
+        CompleteReconcileIndicators(plan);
+    }
+
+    private void CompleteReconcileIndicators(ReconcilePlan plan)
+    {
         lock (stateLock)
         {
-            if (startEpoch == plan.StartEpoch && mode == plan.Mode)
+            if (disposed || mode == AppMode.Error)
+                return;
+
+            if (isStoppingSend && mode == AppMode.Checking)
+            {
+                bool anyVmicLeft = runtimeOutputs.Any(kv =>
+                {
+                    DestinationEntry? d = destinations.FirstOrDefault(x => x.Id == kv.Key);
+                    return d is null || d.Kind == DestinationKind.VirtualMic;
+                });
+                if (!anyVmicLeft)
+                    isStoppingSend = false;
+            }
+
+            if (isStarting &&
+                startEpoch == plan.StartEpoch &&
+                mode == plan.Mode &&
+                topologyVersion == plan.TopologyVersion)
+            {
                 isStarting = false;
+            }
         }
     }
 
     private void ReconcileStopped(ReconcilePlan plan)
     {
-        // Clean up any leftover handles if we are already stopped.
-        List<int> outIds;
+        List<(int Id, DestinationKind Kind)> outTargets;
         List<int> capIds;
         lock (stateLock)
         {
-            outIds = runtimeOutputs.Keys.ToList();
+            outTargets = runtimeOutputs.Keys.Select(did =>
+            {
+                DestinationEntry? d = destinations.FirstOrDefault(x => x.Id == did);
+                return (did, d?.Kind ?? DestinationKind.VirtualMic);
+            }).ToList();
             capIds = runtimeCaptures.Keys.ToList();
         }
 
-        foreach (int did in outIds)
-            RemoveRuntimeOutput(plan.Engine, did);
-        foreach (int sid in capIds)
-            RemoveRuntimeCapture(plan.Engine, sid);
+        RemoveRuntimeOutputsBatch(plan.Engine, outTargets, invokeVmicHook: false);
+        RemoveRuntimeCapturesBatch(plan.Engine, capIds);
     }
 
     private bool CanUseRoutesOnlyFastPath(ReconcilePlan plan)
@@ -384,7 +428,6 @@ public sealed partial class AppController
     {
         var desiredById = plan.DesiredOutputs.ToDictionary(d => d.Id);
         List<(int Id, DestinationKind Kind)> toRemove = [];
-        List<OutputId> orphanedOutputs;
 
         lock (stateLock)
         {
@@ -397,37 +440,14 @@ public sealed partial class AppController
                     toRemove.Add((did, kind));
                 }
             }
-
-            var activeOutIds = runtimeOutputs.Values
-                .Where(v => v.EngineOutputId.HasValue)
-                .Select(v => v.EngineOutputId!.Value)
-                .ToHashSet();
-            orphanedOutputs = registeredEngineOutputs.Where(id => !activeOutIds.Contains(id)).ToList();
         }
 
-        foreach (OutputId oid in orphanedOutputs)
-        {
-            try { plan.Engine.RemoveOutput(oid); }
-            catch (ArgumentException) { }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException) { }
-
-            lock (stateLock)
-                registeredEngineOutputs.Remove(oid);
-        }
-
-        foreach ((int did, DestinationKind kind) in toRemove)
-        {
-            if (kind == DestinationKind.VirtualMic)
-                onBeforeRemoveVirtualMic?.Invoke();
-
-            if (!RemoveRuntimeOutput(plan.Engine, did))
-                return false;
-        }
+        if (!RemoveRuntimeOutputsBatch(plan.Engine, toRemove, invokeVmicHook: true))
+            return false;
 
         lock (stateLock)
         {
-            if (isStoppingSend)
+            if (isStoppingSend && mode == AppMode.Checking)
             {
                 bool anyVmicLeft = runtimeOutputs.Any(kv =>
                 {
@@ -442,21 +462,61 @@ public sealed partial class AppController
         return true;
     }
 
-    private bool RemoveRuntimeOutput(MixEngine eng, int destId)
+    private bool RemoveRuntimeOutputsBatch(
+        MixEngine eng,
+        IReadOnlyList<(int Id, DestinationKind Kind)> targets,
+        bool invokeVmicHook)
     {
-        RuntimeOutput? rt;
+        if (invokeVmicHook && targets.Any(t => t.Kind == DestinationKind.VirtualMic))
+            onBeforeRemoveVirtualMic?.Invoke();
+
+        var removed = new List<RuntimeOutput>(targets.Count);
+        List<OutputId> orphanedOutputs;
+
         lock (stateLock)
         {
-            if (!runtimeOutputs.TryGetValue(destId, out rt))
-                return true;
-            runtimeOutputs.Remove(destId);
-            lastSentRoutesByDest.Remove(destId);
-            if (destMeters.TryGetValue(destId, out MeterTracker? m))
-                m.Reset();
+            foreach ((int did, _) in targets)
+            {
+                if (runtimeOutputs.Remove(did, out RuntimeOutput? rt))
+                {
+                    removed.Add(rt);
+                    lastSentRoutesByDest.Remove(did);
+                    if (destMeters.TryGetValue(did, out MeterTracker? m))
+                        m.Reset();
+                }
+            }
+
+            var remainingOutIds = runtimeOutputs.Values
+                .Where(v => v.EngineOutputId.HasValue)
+                .Select(v => v.EngineOutputId!.Value)
+                .ToHashSet();
+            var removedOutIds = removed
+                .Where(v => v.EngineOutputId.HasValue)
+                .Select(v => v.EngineOutputId!.Value)
+                .ToHashSet();
+
+            orphanedOutputs = registeredEngineOutputs
+                .Where(id => !remainingOutIds.Contains(id) && !removedOutIds.Contains(id))
+                .ToList();
         }
 
-        if (rt.EngineOutputId.HasValue)
+        // Phase 1: Remove ALL target & orphaned outputs from MixEngine BEFORE stopping any handle!
+        foreach (OutputId oid in orphanedOutputs)
         {
+            try { eng.RemoveOutput(oid); }
+            catch (ArgumentException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+
+            lock (stateLock)
+                registeredEngineOutputs.Remove(oid);
+        }
+
+        foreach (RuntimeOutput rt in removed)
+        {
+            if (!rt.EngineOutputId.HasValue)
+                continue;
+
             OutputId oid = rt.EngineOutputId.Value;
             try { eng.RemoveOutput(oid); }
             catch (ArgumentException) { }
@@ -467,18 +527,34 @@ public sealed partial class AppController
                 registeredEngineOutputs.Remove(oid);
         }
 
-        try
+        if (removed.Count == 0)
+            return true;
+
+        // Phase 2: Stop and dispose ALL handles in parallel, continuing even if one throws!
+        Task<Exception?>[] stopTasks = removed.Select(rt => Task.Run(() =>
         {
-            rt.Handle.Stop();
-        }
-        catch (Exception ex)
+            try
+            {
+                rt.Handle.Stop();
+                try { rt.Handle.Dispose(); } catch { }
+                return (Exception?)null;
+            }
+            catch (Exception ex)
+            {
+                try { rt.Handle.Dispose(); } catch { }
+                return ex;
+            }
+        })).ToArray();
+
+        Task.WaitAll(stopTasks);
+
+        Exception? firstFailure = stopTasks.Select(t => t.Result).FirstOrDefault(e => e is not null);
+        if (firstFailure is not null)
         {
-            try { rt.Handle.Dispose(); } catch { }
-            TriggerOutputStopFailure(ex.HResult);
+            TriggerOutputStopFailure(firstFailure.HResult);
             return false;
         }
 
-        try { rt.Handle.Dispose(); } catch { }
         return true;
     }
 
@@ -488,16 +564,20 @@ public sealed partial class AppController
         {
             RuntimeOutput? rt;
             Dictionary<int, SourceId> activeSrcEngineIds;
+            Dictionary<int, Route>? prevRoutes;
+            Dictionary<int, Route> desiredRoutes;
+
             lock (stateLock)
             {
                 if (!runtimeOutputs.TryGetValue(dest.Id, out rt) || !rt.EngineOutputId.HasValue || rt.InstanceVersion != dest.InstanceVersion)
                     continue;
-                activeSrcEngineIds = runtimeCaptures.ToDictionary(kv => kv.Key, kv => kv.Value.EngineSourceId);
-            }
+                if (!lastSentRoutesByDest.TryGetValue(dest.Id, out Dictionary<int, Route>? existingPrev))
+                    continue;
 
-            Dictionary<int, Route> desiredRoutes = ComputeDesiredRoutesForDest(plan, dest.Id);
-            if (!lastSentRoutesByDest.TryGetValue(dest.Id, out Dictionary<int, Route>? prevRoutes))
-                continue;
+                prevRoutes = new Dictionary<int, Route>(existingPrev);
+                activeSrcEngineIds = runtimeCaptures.ToDictionary(kv => kv.Key, kv => kv.Value.EngineSourceId);
+                desiredRoutes = ComputeLiveDesiredRoutesForDestLocked(dest.Id);
+            }
 
             bool anyReduction = false;
             var reduced = new List<(SourceId Source, Route Route)>();
@@ -536,11 +616,10 @@ public sealed partial class AppController
         }
     }
 
-    private void RemoveObsoleteSources(ReconcilePlan plan)
+    private bool RemoveObsoleteSources(ReconcilePlan plan)
     {
         var desiredById = plan.DesiredSources.ToDictionary(s => s.Id);
         List<int> toRemove = [];
-        List<SourceId> orphanedSources;
 
         lock (stateLock)
         {
@@ -549,69 +628,117 @@ public sealed partial class AppController
                 if (!desiredById.TryGetValue(sid, out DesiredSource? desired) || desired.InstanceVersion != rt.InstanceVersion)
                     toRemove.Add(sid);
             }
-
-            var activeSrcIds = runtimeCaptures.Values.Select(v => v.EngineSourceId).ToHashSet();
-            orphanedSources = registeredEngineSources.Where(id => !activeSrcIds.Contains(id)).ToList();
         }
 
-        foreach (SourceId sid in orphanedSources)
+        return RemoveRuntimeCapturesBatch(plan.Engine, toRemove);
+    }
+
+    private bool RemoveRuntimeCapturesBatch(MixEngine eng, IReadOnlyList<int> targetSourceIds)
+    {
+        var removed = new List<(int SourceId, RuntimeCapture Runtime)>(targetSourceIds.Count);
+        List<SourceId> orphanedSources;
+
+        lock (stateLock)
         {
-            try { plan.Engine.RemoveSource(sid); }
+            foreach (int sid in targetSourceIds)
+            {
+                if (runtimeCaptures.Remove(sid, out RuntimeCapture? rt))
+                {
+                    removed.Add((sid, rt));
+                    if (sourceMeters.TryGetValue(sid, out MeterTracker? m))
+                        m.Reset();
+                }
+            }
+
+            var remainingSrcIds = runtimeCaptures.Values.Select(v => v.EngineSourceId).ToHashSet();
+            var removedSrcIds = removed.Select(v => v.Runtime.EngineSourceId).ToHashSet();
+            orphanedSources = registeredEngineSources
+                .Where(id => !remainingSrcIds.Contains(id) && !removedSrcIds.Contains(id))
+                .ToList();
+        }
+
+        // Phase 1: Remove ALL orphaned and obsolete sources from MixEngine first.
+        foreach (SourceId engSid in orphanedSources)
+        {
+            try { eng.RemoveSource(engSid); }
             catch (ArgumentException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
 
             lock (stateLock)
-                registeredEngineSources.Remove(sid);
+                registeredEngineSources.Remove(engSid);
         }
 
-        foreach (int sid in toRemove)
-            RemoveRuntimeCapture(plan.Engine, sid);
-    }
-
-    private void RemoveRuntimeCapture(MixEngine eng, int sourceId)
-    {
-        RuntimeCapture? rt;
-        lock (stateLock)
+        foreach ((_, RuntimeCapture rt) in removed)
         {
-            if (!runtimeCaptures.TryGetValue(sourceId, out rt))
-                return;
-            runtimeCaptures.Remove(sourceId);
-            if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
-                m.Reset();
+            try { eng.RemoveSource(rt.EngineSourceId); }
+            catch (ArgumentException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+
+            lock (stateLock)
+                registeredEngineSources.Remove(rt.EngineSourceId);
         }
 
-        try { eng.RemoveSource(rt.EngineSourceId); }
-        catch (ArgumentException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) { }
+        if (removed.Count == 0)
+            return true;
 
-        lock (stateLock)
-            registeredEngineSources.Remove(rt.EngineSourceId);
-
-        try
+        // Phase 2: Stop and dispose ALL removed captures in parallel.
+        var stopTasks = removed.Select(item => Task.Run(() =>
         {
-            rt.Handle.Stop();
-        }
-        catch (Exception ex)
+            try
+            {
+                item.Runtime.Handle.Stop();
+                try { item.Runtime.Handle.Dispose(); } catch { }
+                return (item.SourceId, item.Runtime.InstanceVersion, RowOnlyError: (Exception?)null, GlobalError: (Exception?)null);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    item.Runtime.Handle.StopQueue();
+                    try { item.Runtime.Handle.Dispose(); } catch { }
+                    return (item.SourceId, item.Runtime.InstanceVersion, RowOnlyError: (Exception?)ex, GlobalError: (Exception?)null);
+                }
+                catch (Exception qEx)
+                {
+                    try { item.Runtime.Handle.Dispose(); } catch { }
+                    return (item.SourceId, item.Runtime.InstanceVersion, RowOnlyError: (Exception?)null, GlobalError: (Exception?)qEx);
+                }
+            }
+        })).ToArray();
+
+        Task.WaitAll(stopTasks);
+
+        Exception? globalErr = null;
+        foreach (var t in stopTasks)
         {
-            HandleCaptureException(sourceId, rt.Handle, ex);
-            return;
+            var r = t.Result;
+            if (r.RowOnlyError is not null)
+                MarkSourceRowFailed(r.SourceId, r.InstanceVersion, r.RowOnlyError.HResult);
+            if (r.GlobalError is not null && globalErr is null)
+                globalErr = r.GlobalError;
         }
 
-        try { rt.Handle.Dispose(); } catch { }
+        if (globalErr is not null)
+        {
+            TriggerEngineFailure(globalErr.HResult, "取得の停止に失敗しました。停止中に戻してからやり直してください。");
+            return false;
+        }
+
+        return true;
     }
 
     private bool AddMissingSources(ReconcilePlan plan)
     {
         foreach (DesiredSource ds in plan.DesiredSources)
         {
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsSourceStillDesired(plan.StartEpoch, ds))
                 return false;
 
             lock (stateLock)
             {
-                if (runtimeCaptures.ContainsKey(ds.Id))
+                if (runtimeCaptures.TryGetValue(ds.Id, out RuntimeCapture? existing) && existing.InstanceVersion == ds.InstanceVersion)
                     continue;
             }
 
@@ -624,11 +751,11 @@ public sealed partial class AppController
             }
             catch (Exception ex)
             {
-                MarkSourceRowFailed(ds.Id, ex.HResult);
+                MarkSourceRowFailed(ds.Id, ds.InstanceVersion, ex.HResult);
                 continue;
             }
 
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsSourceStillDesired(plan.StartEpoch, ds))
             {
                 try { handle.Dispose(); } catch { }
                 return false;
@@ -640,15 +767,14 @@ public sealed partial class AppController
             }
             catch (Exception ex)
             {
-                if (!HandleCaptureException(ds.Id, handle, ex))
+                if (!HandleCaptureException(ds.Id, ds.InstanceVersion, handle, ex))
                     return false;
                 continue;
             }
 
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsSourceStillDesired(plan.StartEpoch, ds))
             {
-                try { handle.Stop(); } catch { }
-                try { handle.Dispose(); } catch { }
+                StopAndDisposeDiscardedCapture(ds.Id, ds.InstanceVersion, handle);
                 return false;
             }
 
@@ -659,31 +785,62 @@ public sealed partial class AppController
             }
             catch (Exception ex)
             {
-                try { handle.Stop(); } catch { }
-                try { handle.Dispose(); } catch { }
+                StopAndDisposeDiscardedCapture(ds.Id, ds.InstanceVersion, handle);
                 TriggerEngineFailure(ex.HResult, "音源の登録に失敗しました。停止中に戻してからやり直してください。");
                 return false;
             }
 
+            bool discard = false;
             lock (stateLock)
             {
-                if (disposed || startEpoch != plan.StartEpoch || mode == AppMode.Stopped || mode == AppMode.Error)
-                {
-                    try { plan.Engine.RemoveSource(engSid); } catch { }
-                    try { handle.Stop(); } catch { }
-                    try { handle.Dispose(); } catch { }
-                    return false;
-                }
-
-                runtimeCaptures[ds.Id] = new RuntimeCapture(handle, engSid, ds.InstanceVersion);
-                registeredEngineSources.Add(engSid);
                 SourceEntry? entry = sources.FirstOrDefault(s => s.Id == ds.Id);
-                if (entry is not null)
-                    entry.RuntimeState = handle.Status.State;
+                bool stillValid = !disposed &&
+                    startEpoch == plan.StartEpoch &&
+                    mode is AppMode.Checking or AppMode.Sending &&
+                    entry is not null &&
+                    entry.InstanceVersion == ds.InstanceVersion &&
+                    entry.Target.IsAssigned &&
+                    entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed);
+
+                if (!stillValid)
+                {
+                    discard = true;
+                }
+                else
+                {
+                    runtimeCaptures[ds.Id] = new RuntimeCapture(handle, engSid, ds.InstanceVersion);
+                    registeredEngineSources.Add(engSid);
+                    entry!.RuntimeState = handle.Status.State;
+                }
             }
+
+            if (discard)
+            {
+                // Perform RemoveSource and handle.Stop() OUTSIDE stateLock!
+                try { plan.Engine.RemoveSource(engSid); } catch { }
+                StopAndDisposeDiscardedCapture(ds.Id, ds.InstanceVersion, handle);
+                return false;
+            }
+
+            // If mode/mutes/deletes changed while waiting in Start(), re-plan now (keeping this started source).
+            if (!IsPlanTopologyCurrent(plan))
+                return false;
         }
 
         return true;
+    }
+
+    private void StopAndDisposeDiscardedCapture(int sourceId, int instanceVersion, ICaptureHandle handle)
+    {
+        try
+        {
+            handle.Stop();
+            try { handle.Dispose(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            HandleCaptureException(sourceId, instanceVersion, handle, ex);
+        }
     }
 
     private bool EnsureEngineStarted(ReconcilePlan plan)
@@ -693,33 +850,21 @@ public sealed partial class AppController
 
         // CRITICAL (m3-ui.md L245): Remove ALL outputs (and any orphaned sources from prior StopAll)
         // before MixEngine.Start so stale routes/sources never play even for 1 block!
-        List<int> existingOutIds;
-        List<OutputId> orphanedOutputs;
+        List<(int Id, DestinationKind Kind)> existingOutTargets;
         List<SourceId> orphanedSources;
         lock (stateLock)
         {
-            existingOutIds = runtimeOutputs.Keys.ToList();
-            orphanedOutputs = registeredEngineOutputs.ToList();
+            existingOutTargets = runtimeOutputs.Keys.Select(did =>
+            {
+                DestinationEntry? d = destinations.FirstOrDefault(x => x.Id == did);
+                return (did, d?.Kind ?? DestinationKind.VirtualMic);
+            }).ToList();
             var activeSrcIds = runtimeCaptures.Values.Select(v => v.EngineSourceId).ToHashSet();
             orphanedSources = registeredEngineSources.Where(id => !activeSrcIds.Contains(id)).ToList();
         }
 
-        foreach (int did in existingOutIds)
-        {
-            if (!RemoveRuntimeOutput(plan.Engine, did))
-                return false;
-        }
-
-        foreach (OutputId oid in orphanedOutputs)
-        {
-            try { plan.Engine.RemoveOutput(oid); }
-            catch (ArgumentException) { }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException) { }
-
-            lock (stateLock)
-                registeredEngineOutputs.Remove(oid);
-        }
+        if (!RemoveRuntimeOutputsBatch(plan.Engine, existingOutTargets, invokeVmicHook: false))
+            return false;
 
         foreach (SourceId sid in orphanedSources)
         {
@@ -734,7 +879,7 @@ public sealed partial class AppController
 
         lock (engineLifecycleLock)
         {
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsPlanTopologyCurrent(plan))
                 return false;
 
             try
@@ -768,13 +913,17 @@ public sealed partial class AppController
     {
         foreach (DesiredOutput dest in plan.DesiredOutputs)
         {
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsOutputStillDesired(plan, dest))
                 return false;
 
             lock (stateLock)
             {
-                if (runtimeOutputs.TryGetValue(dest.Id, out RuntimeOutput? existing) && existing.EngineOutputId.HasValue)
+                if (runtimeOutputs.TryGetValue(dest.Id, out RuntimeOutput? existing) &&
+                    existing.InstanceVersion == dest.InstanceVersion &&
+                    existing.EngineOutputId.HasValue)
+                {
                     continue;
+                }
             }
 
             IOutputHandle handle;
@@ -786,11 +935,11 @@ public sealed partial class AppController
             }
             catch (Exception ex)
             {
-                MarkDestinationFailed(dest.Id, ex.HResult);
+                MarkDestinationFailed(dest.Id, dest.InstanceVersion, ex.HResult);
                 continue;
             }
 
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsOutputStillDesired(plan, dest))
             {
                 try { handle.Dispose(); } catch { }
                 return false;
@@ -803,14 +952,13 @@ public sealed partial class AppController
             catch (Exception ex)
             {
                 try { handle.Dispose(); } catch { }
-                MarkDestinationFailed(dest.Id, ex.HResult);
+                MarkDestinationFailed(dest.Id, dest.InstanceVersion, ex.HResult);
                 continue;
             }
 
-            if (!IsEpochCurrent(plan.StartEpoch))
+            if (!IsOutputStillDesired(plan, dest))
             {
-                try { handle.Stop(); } catch { }
-                try { handle.Dispose(); } catch { }
+                StopAndDisposeDiscardedOutput(handle);
                 return false;
             }
 
@@ -821,42 +969,80 @@ public sealed partial class AppController
             }
             catch (Exception ex)
             {
-                try { handle.Stop(); } catch { }
-                try { handle.Dispose(); } catch { }
+                StopAndDisposeDiscardedOutput(handle);
                 TriggerEngineFailure(ex.HResult, "出力の登録に失敗しました。停止中に戻してからやり直してください。");
                 return false;
             }
 
+            bool discard = false;
             lock (stateLock)
             {
-                if (disposed || startEpoch != plan.StartEpoch || mode == AppMode.Stopped || mode == AppMode.Error)
-                {
-                    try { plan.Engine.RemoveOutput(engOid); } catch { }
-                    try { handle.Stop(); } catch { }
-                    try { handle.Dispose(); } catch { }
-                    return false;
-                }
-
-                runtimeOutputs[dest.Id] = new RuntimeOutput(handle, engOid, dest.InstanceVersion);
-                registeredEngineOutputs.Add(engOid);
                 DestinationEntry? entry = destinations.FirstOrDefault(d => d.Id == dest.Id);
-                if (entry is not null)
-                    entry.RuntimeState = handle.Status.State;
+                bool stillValid = !disposed &&
+                    startEpoch == plan.StartEpoch &&
+                    mode == plan.Mode &&
+                    topologyVersion == plan.TopologyVersion &&
+                    entry is not null &&
+                    entry.InstanceVersion == dest.InstanceVersion &&
+                    entry.Target.IsAssigned &&
+                    entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                    (entry.Kind == DestinationKind.Ear || mode == AppMode.Sending);
+
+                if (!stillValid)
+                {
+                    discard = true;
+                }
+                else
+                {
+                    runtimeOutputs[dest.Id] = new RuntimeOutput(handle, engOid, dest.InstanceVersion);
+                    registeredEngineOutputs.Add(engOid);
+                    entry!.RuntimeState = handle.Status.State;
+                }
+            }
+
+            if (discard)
+            {
+                // Perform RemoveOutput and handle.Stop() OUTSIDE stateLock!
+                try { plan.Engine.RemoveOutput(engOid); } catch { }
+                StopAndDisposeDiscardedOutput(handle);
+                return false;
             }
         }
 
         return true;
     }
 
+    private void StopAndDisposeDiscardedOutput(IOutputHandle handle)
+    {
+        try
+        {
+            handle.Stop();
+            try { handle.Dispose(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            try { handle.Dispose(); } catch { }
+            TriggerOutputStopFailure(ex.HResult);
+        }
+    }
+
     private void ApplyAutoReduceIfNeeded(ReconcilePlan plan)
     {
-        if (lastAppliedAutoReduce == plan.AutoReduce)
+        bool desiredAutoReduce;
+        lock (stateLock)
+        {
+            if (disposed || mode == AppMode.Error)
+                return;
+            desiredAutoReduce = autoReduce;
+        }
+
+        if (lastAppliedAutoReduce == desiredAutoReduce)
             return;
 
         try
         {
-            plan.Engine.AutoReduce = plan.AutoReduce;
-            lastAppliedAutoReduce = plan.AutoReduce;
+            plan.Engine.AutoReduce = desiredAutoReduce;
+            lastAppliedAutoReduce = desiredAutoReduce;
         }
         catch (Exception ex)
         {
@@ -864,74 +1050,118 @@ public sealed partial class AppController
         }
     }
 
-    private void ApplyAllOutputRoutesAtomic(ReconcilePlan plan)
+    private bool ApplyAllOutputRoutesAtomic(ReconcilePlan plan)
     {
         foreach (DesiredOutput dest in plan.DesiredOutputs)
         {
             RuntimeOutput? rt;
-            Dictionary<int, SourceId> activeSrcEngineIds;
+            OutputId engOid;
+            Dictionary<int, Route> desiredRoutes;
+            (SourceId Source, Route Route)[] routePairs;
+
             lock (stateLock)
             {
-                if (!runtimeOutputs.TryGetValue(dest.Id, out rt) || !rt.EngineOutputId.HasValue)
-                    continue;
-                activeSrcEngineIds = runtimeCaptures.ToDictionary(kv => kv.Key, kv => kv.Value.EngineSourceId);
-            }
+                if (disposed ||
+                    startEpoch != plan.StartEpoch ||
+                    mode != plan.Mode ||
+                    topologyVersion != plan.TopologyVersion)
+                {
+                    return false;
+                }
 
-            Dictionary<int, Route> desiredRoutes = ComputeDesiredRoutesForDest(plan, dest.Id);
-            var routePairs = new List<(SourceId Source, Route Route)>(activeSrcEngineIds.Count);
-            foreach ((int sid, SourceId engSid) in activeSrcEngineIds)
-            {
-                Route r = desiredRoutes.GetValueOrDefault(sid, new Route(false, 1f, false));
-                routePairs.Add((engSid, r));
+                if (!runtimeOutputs.TryGetValue(dest.Id, out rt) ||
+                    !rt.EngineOutputId.HasValue ||
+                    rt.InstanceVersion != dest.InstanceVersion)
+                {
+                    continue;
+                }
+
+                engOid = rt.EngineOutputId.Value;
+                desiredRoutes = ComputeLiveDesiredRoutesForDestLocked(dest.Id);
+
+                var pairs = new List<(SourceId Source, Route Route)>(runtimeCaptures.Count);
+                foreach ((int sid, RuntimeCapture capRt) in runtimeCaptures)
+                {
+                    Route r = desiredRoutes.GetValueOrDefault(sid, new Route(false, 1f, false));
+                    pairs.Add((capRt.EngineSourceId, r));
+                }
+                routePairs = pairs.ToArray();
             }
 
             try
             {
-                plan.Engine.SetRoutes(rt.EngineOutputId.Value, routePairs.ToArray());
-                lastSentRoutesByDest[dest.Id] = desiredRoutes;
+                plan.Engine.SetRoutes(engOid, routePairs);
             }
-            catch (ArgumentException) { }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException) { }
+            catch (ArgumentException) { continue; }
+            catch (ObjectDisposedException) { return false; }
+            catch (InvalidOperationException) { return false; }
+
+            lock (stateLock)
+            {
+                if (runtimeOutputs.TryGetValue(dest.Id, out RuntimeOutput? cur) && ReferenceEquals(cur, rt))
+                    lastSentRoutesByDest[dest.Id] = desiredRoutes;
+
+                if (disposed ||
+                    startEpoch != plan.StartEpoch ||
+                    mode != plan.Mode ||
+                    topologyVersion != plan.TopologyVersion)
+                {
+                    return false;
+                }
+            }
         }
+
+        return true;
     }
 
-    private static Dictionary<int, Route> ComputeDesiredRoutesForDest(ReconcilePlan plan, int destId)
+    private Dictionary<int, Route> ComputeLiveDesiredRoutesForDestLocked(int destId)
     {
-        var result = new Dictionary<int, Route>(plan.DesiredSources.Count);
-        DesiredOutput? dest = plan.DesiredOutputs.FirstOrDefault(d => d.Id == destId);
+        var result = new Dictionary<int, Route>(sources.Count);
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
         if (dest is null)
             return result;
 
         // Listening overrides Ear output ONLY!
-        if (dest.Target.Kind == DestinationKind.Ear && plan.Listening.Kind != ListeningKind.None)
+        if (dest.Kind == DestinationKind.Ear && listening.Kind != ListeningKind.None)
         {
             if (dest.ColumnMuted)
                 return result; // All routes omitted -> (false, 1, false)
 
-            if (plan.Listening.Kind == ListeningKind.Cell)
+            if (listening.Kind == ListeningKind.Cell)
             {
-                if (plan.Cells.TryGetValue((plan.Listening.SourceId, plan.Listening.DestinationId), out CellSettings cs))
-                    result[plan.Listening.SourceId] = new Route(true, cs.VolumePercent / 100f, false);
+                SourceEntry? src = sources.FirstOrDefault(s => s.Id == listening.SourceId);
+                if (src is not null &&
+                    src.Target.IsAssigned &&
+                    src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                    cells.TryGetValue((listening.SourceId, listening.DestinationId), out CellSettings cs))
+                {
+                    result[listening.SourceId] = new Route(true, cs.VolumePercent / 100f, false);
+                }
                 return result;
             }
 
-            if (plan.Listening.Kind == ListeningKind.Destination)
+            if (listening.Kind == ListeningKind.Destination)
             {
-                return ComputeNormalRoutesForDest(plan, plan.Listening.DestinationId);
+                return ComputeLiveNormalRoutesForDestLocked(listening.DestinationId);
             }
         }
 
-        return ComputeNormalRoutesForDest(plan, destId);
+        return ComputeLiveNormalRoutesForDestLocked(destId);
     }
 
-    private static Dictionary<int, Route> ComputeNormalRoutesForDest(ReconcilePlan plan, int destId)
+    private Dictionary<int, Route> ComputeLiveNormalRoutesForDestLocked(int destId)
     {
-        var result = new Dictionary<int, Route>(plan.DesiredSources.Count);
-        bool colMuted = plan.DestColumnMuted.GetValueOrDefault(destId, false);
-        foreach (DesiredSource s in plan.DesiredSources)
+        var result = new Dictionary<int, Route>(sources.Count);
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null)
+            return result;
+
+        bool colMuted = dest.ColumnMuted;
+        foreach (SourceEntry s in sources)
         {
-            if (!plan.Cells.TryGetValue((s.Id, destId), out CellSettings cs))
+            if (!s.Target.IsAssigned || s.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+                continue;
+            if (!cells.TryGetValue((s.Id, destId), out CellSettings cs))
                 continue;
 
             bool muted = cs.Muted || s.RowMuted || colMuted;
@@ -945,12 +1175,105 @@ public sealed partial class AppController
     private void ExecuteStopAllAsync(
         Task prevStop,
         MixEngine engineToStop,
-        List<(int SourceId, ICaptureHandle Handle)> capturesToStop,
-        List<(int DestId, IOutputHandle Handle)> outputsToStop,
-        long stopEpoch)
+        List<(int SourceId, int InstanceVersion, ICaptureHandle Handle)> capturesToStop,
+        List<(int DestId, int InstanceVersion, IOutputHandle Handle)> outputsToStop,
+        long stopEpoch,
+        long myStopSeq)
     {
         try { prevStop.Wait(); } catch { }
 
+        StopExecutionResult res = RunParallelStops(engineToStop, capturesToStop, outputsToStop);
+
+        lock (stateLock)
+        {
+            if (ReferenceEquals(engine, engineToStop))
+                engineRunning = false;
+
+            foreach ((int sid, int ver, int code) in res.RowOnlyFailures)
+            {
+                SourceEntry? src = sources.FirstOrDefault(s => s.Id == sid);
+                if (src is not null && src.InstanceVersion == ver)
+                {
+                    src.RuntimeState = CaptureState.Failed;
+                    src.ErrorCode = code;
+                }
+            }
+
+            if (res.EngineError is not null || res.OutputStopError is not null || res.GlobalCaptureError is not null)
+            {
+                Exception primary = res.OutputStopError ?? res.EngineError ?? res.GlobalCaptureError!;
+                mode = AppMode.Error;
+                isStarting = false;
+                isStoppingSend = false;
+                listening = ListeningTarget.None;
+                startEpoch++;
+                topologyVersion++;
+                presetRequestGen++;
+                ResetAllMetersLocked();
+                errorCode = primary.HResult;
+                needsAudioCheckWarning = needsAudioCheckWarning || res.OutputStopError is not null;
+                errorMessage = needsAudioCheckWarning
+                    ? "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。"
+                    : "停止の処理に失敗しました。停止中に戻してからやり直してください。";
+                CloseOverlayForErrorLocked();
+            }
+
+            if (myStopSeq == stopSeq)
+                isStopping = false;
+
+            if (startEpoch != stopEpoch && mode != AppMode.Error)
+                SignalReconcileLocked();
+        }
+    }
+
+    private void ExecuteErrorStopAsync(
+        Task prevStop,
+        MixEngine engineToStop,
+        List<(int SourceId, int InstanceVersion, ICaptureHandle Handle)> capturesToStop,
+        List<(int DestId, int InstanceVersion, IOutputHandle Handle)> outputsToStop,
+        long myStopSeq)
+    {
+        try { prevStop.Wait(); } catch { }
+
+        StopExecutionResult res = RunParallelStops(engineToStop, capturesToStop, outputsToStop);
+
+        lock (stateLock)
+        {
+            if (ReferenceEquals(engine, engineToStop))
+                engineRunning = false;
+
+            foreach ((int sid, int ver, int code) in res.RowOnlyFailures)
+            {
+                SourceEntry? src = sources.FirstOrDefault(s => s.Id == sid);
+                if (src is not null && src.InstanceVersion == ver)
+                {
+                    src.RuntimeState = CaptureState.Failed;
+                    src.ErrorCode = code;
+                }
+            }
+
+            if (res.OutputStopError is not null)
+            {
+                needsAudioCheckWarning = true;
+                errorMessage = "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。";
+                if (errorCode is null or 0)
+                    errorCode = res.OutputStopError.HResult;
+            }
+            else if (needsAudioCheckWarning)
+            {
+                errorMessage = "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。";
+            }
+
+            if (myStopSeq == stopSeq)
+                isStopping = false;
+        }
+    }
+
+    private StopExecutionResult RunParallelStops(
+        MixEngine engineToStop,
+        List<(int SourceId, int InstanceVersion, ICaptureHandle Handle)> capturesToStop,
+        List<(int DestId, int InstanceVersion, IOutputHandle Handle)> outputsToStop)
+    {
         // Run MixEngine.Stop AND all capture/output Stops in parallel (m3-ui.md L238)!
         Task<Exception?> engineStopTask = Task.Run(() =>
         {
@@ -974,7 +1297,7 @@ public sealed partial class AppController
             {
                 item.Handle.Stop();
                 try { item.Handle.Dispose(); } catch { }
-                return (item.SourceId, RowOnlyFailure: false, GlobalError: (Exception?)null, ErrorCode: 0);
+                return (item.SourceId, item.InstanceVersion, RowOnlyFailure: false, GlobalError: (Exception?)null, ErrorCode: 0);
             }
             catch (Exception ex)
             {
@@ -982,12 +1305,12 @@ public sealed partial class AppController
                 {
                     item.Handle.StopQueue();
                     try { item.Handle.Dispose(); } catch { }
-                    return (item.SourceId, RowOnlyFailure: true, GlobalError: (Exception?)null, ErrorCode: ex.HResult);
+                    return (item.SourceId, item.InstanceVersion, RowOnlyFailure: true, GlobalError: (Exception?)null, ErrorCode: ex.HResult);
                 }
                 catch (Exception qEx)
                 {
                     try { item.Handle.Dispose(); } catch { }
-                    return (item.SourceId, RowOnlyFailure: false, GlobalError: (Exception?)qEx, ErrorCode: qEx.HResult);
+                    return (item.SourceId, item.InstanceVersion, RowOnlyFailure: false, GlobalError: (Exception?)qEx, ErrorCode: qEx.HResult);
                 }
             }
         })).ToArray();
@@ -1010,8 +1333,7 @@ public sealed partial class AppController
         // Wait for ALL stops to complete before deciding final state (m3-ui.md L240).
         Task.WaitAll([engineStopTask, .. capTasks, .. outTasks]);
 
-        Exception? engineErr = engineStopTask.Result;
-        var rowOnlyFailures = new List<(int SourceId, int ErrorCode)>();
+        var rowOnlyFailures = new List<(int SourceId, int InstanceVersion, int ErrorCode)>();
         Exception? globalCaptureErr = null;
         Exception? outputStopErr = null;
 
@@ -1021,7 +1343,7 @@ public sealed partial class AppController
             if (r.GlobalError is not null && globalCaptureErr is null)
                 globalCaptureErr = r.GlobalError;
             else if (r.RowOnlyFailure)
-                rowOnlyFailures.Add((r.SourceId, r.ErrorCode));
+                rowOnlyFailures.Add((r.SourceId, r.InstanceVersion, r.ErrorCode));
         }
 
         foreach (var ot in outTasks)
@@ -1030,60 +1352,16 @@ public sealed partial class AppController
                 outputStopErr = ot.Result.Error;
         }
 
-        lock (stateLock)
-        {
-            if (ReferenceEquals(engine, engineToStop))
-                engineRunning = false;
-
-            foreach ((int sid, _) in capturesToStop)
-                runtimeCaptures.Remove(sid);
-            foreach ((int did, _) in outputsToStop)
-            {
-                runtimeOutputs.Remove(did);
-                lastSentRoutesByDest.Remove(did);
-            }
-
-            foreach ((int sid, int code) in rowOnlyFailures)
-            {
-                SourceEntry? src = sources.FirstOrDefault(s => s.Id == sid);
-                if (src is not null)
-                {
-                    src.RuntimeState = CaptureState.Failed;
-                    src.ErrorCode = code;
-                }
-            }
-
-            if (engineErr is not null || outputStopErr is not null || globalCaptureErr is not null)
-            {
-                Exception primary = outputStopErr ?? engineErr ?? globalCaptureErr!;
-                mode = AppMode.Error;
-                errorCode = primary.HResult;
-                needsAudioCheckWarning = outputStopErr is not null;
-                errorMessage = outputStopErr is not null
-                    ? "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。"
-                    : "停止の処理に失敗しました。停止中に戻してからやり直してください。";
-                CloseOverlayForErrorLocked();
-            }
-
-            if (startEpoch == stopEpoch)
-            {
-                isStopping = false;
-            }
-            else
-            {
-                isStopping = false;
-                SignalReconcileLocked();
-            }
-        }
+        return new StopExecutionResult(engineStopTask.Result, rowOnlyFailures, globalCaptureErr, outputStopErr);
     }
 
-    private bool HandleCaptureException(int sourceId, ICaptureHandle handle, Exception ex)
+    private bool HandleCaptureException(int sourceId, int instanceVersion, ICaptureHandle handle, Exception ex)
     {
         try
         {
             handle.StopQueue();
             try { handle.Dispose(); } catch { }
-            MarkSourceRowFailed(sourceId, ex.HResult);
+            MarkSourceRowFailed(sourceId, instanceVersion, ex.HResult);
             return true;
         }
         catch (Exception qEx)
@@ -1094,44 +1372,48 @@ public sealed partial class AppController
         }
     }
 
-    private void MarkSourceRowFailed(int sourceId, int code)
+    private void MarkSourceRowFailed(int sourceId, int instanceVersion, int code)
     {
         lock (stateLock)
         {
             SourceEntry? src = sources.FirstOrDefault(s => s.Id == sourceId);
-            if (src is not null)
-            {
-                src.RuntimeState = CaptureState.Failed;
-                src.ErrorCode = code;
-            }
+            if (src is null || src.InstanceVersion != instanceVersion)
+                return;
+
+            src.RuntimeState = CaptureState.Failed;
+            src.ErrorCode = code;
 
             if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
                 m.Reset();
 
             if (listening.Kind == ListeningKind.Cell && listening.SourceId == sourceId)
                 listening = ListeningTarget.None;
+
+            MarkTopologyChangedLocked();
         }
     }
 
-    private void MarkDestinationFailed(int destId, int code)
+    private void MarkDestinationFailed(int destId, int instanceVersion, int code)
     {
         lock (stateLock)
         {
             DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
-            if (dest is not null)
-            {
-                dest.RuntimeState = CaptureState.Failed;
-                dest.ErrorCode = code;
-            }
+            if (dest is null || dest.InstanceVersion != instanceVersion)
+                return;
+
+            dest.RuntimeState = CaptureState.Failed;
+            dest.ErrorCode = code;
 
             if (destMeters.TryGetValue(destId, out MeterTracker? m))
                 m.Reset();
 
-            if (dest is not null && (dest.Kind == DestinationKind.Ear ||
-                (listening.Kind != ListeningKind.None && listening.DestinationId == destId)))
+            if (dest.Kind == DestinationKind.Ear ||
+                (listening.Kind != ListeningKind.None && listening.DestinationId == destId))
             {
                 listening = ListeningTarget.None;
             }
+
+            MarkTopologyChangedLocked();
         }
     }
 
@@ -1142,10 +1424,6 @@ public sealed partial class AppController
 
     private void TriggerEngineFailure(int code, string message, bool audioCheckWarning = false)
     {
-        MixEngine engineToStop;
-        List<(int SourceId, ICaptureHandle Handle)> capturesToStop;
-        List<(int DestId, IOutputHandle Handle)> outputsToStop;
-
         lock (stateLock)
         {
             if (disposed)
@@ -1154,51 +1432,83 @@ public sealed partial class AppController
             mode = AppMode.Error;
             isStarting = false;
             isStoppingSend = false;
+            isStopping = true;
+            long myStopSeq = ++stopSeq;
             errorCode = code;
-            errorMessage = message;
             needsAudioCheckWarning = needsAudioCheckWarning || audioCheckWarning;
+            errorMessage = needsAudioCheckWarning
+                ? "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。"
+                : message;
             listening = ListeningTarget.None;
             startEpoch++;
+            topologyVersion++;
+            presetRequestGen++;
             ResetAllMetersLocked();
             CloseOverlayForErrorLocked();
 
-            engineToStop = engine;
-            capturesToStop = runtimeCaptures.Select(kv => (kv.Key, kv.Value.Handle)).ToList();
-            outputsToStop = runtimeOutputs.Select(kv => (kv.Key, kv.Value.Handle)).ToList();
+            MixEngine engineToStop = engine;
+            var capturesToStop = runtimeCaptures
+                .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
+                .ToList();
+            var outputsToStop = runtimeOutputs
+                .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
+                .ToList();
             runtimeCaptures.Clear();
             runtimeOutputs.Clear();
             lastSentRoutesByDest.Clear();
             engineRunning = false;
-        }
 
-        Task stopAllOnError = Task.Run(() =>
-        {
-            lock (engineLifecycleLock)
-            {
-                try { engineToStop.Stop(); } catch { }
-            }
-
-            Parallel.ForEach(capturesToStop, item =>
-            {
-                try { item.Handle.Stop(); } catch { try { item.Handle.Queue.Stop(); } catch { } }
-                try { item.Handle.Dispose(); } catch { }
-            });
-
-            Parallel.ForEach(outputsToStop, item =>
-            {
-                try { item.Handle.Stop(); } catch { }
-                try { item.Handle.Dispose(); } catch { }
-            });
-        });
-
-        lock (stateLock)
+            Task prevStop = activeStopTask;
+            Task stopAllOnError = Task.Run(() => ExecuteErrorStopAsync(prevStop, engineToStop, capturesToStop, outputsToStop, myStopSeq));
             activeStopTask = stopAllOnError;
+        }
     }
 
-    private bool IsEpochCurrent(long expectedEpoch)
+    private bool IsPlanTopologyCurrent(ReconcilePlan plan)
     {
         lock (stateLock)
-            return !disposed && startEpoch == expectedEpoch && mode is AppMode.Checking or AppMode.Sending;
+        {
+            return !disposed &&
+                startEpoch == plan.StartEpoch &&
+                mode == plan.Mode &&
+                topologyVersion == plan.TopologyVersion;
+        }
+    }
+
+    private bool IsSourceStillDesired(long expectedEpoch, DesiredSource ds)
+    {
+        lock (stateLock)
+        {
+            if (disposed || startEpoch != expectedEpoch || mode is not (AppMode.Checking or AppMode.Sending))
+                return false;
+
+            SourceEntry? entry = sources.FirstOrDefault(s => s.Id == ds.Id);
+            return entry is not null &&
+                entry.InstanceVersion == ds.InstanceVersion &&
+                entry.Target.IsAssigned &&
+                entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed);
+        }
+    }
+
+    private bool IsOutputStillDesired(ReconcilePlan plan, DesiredOutput dest)
+    {
+        lock (stateLock)
+        {
+            if (disposed ||
+                startEpoch != plan.StartEpoch ||
+                mode != plan.Mode ||
+                topologyVersion != plan.TopologyVersion)
+            {
+                return false;
+            }
+
+            DestinationEntry? entry = destinations.FirstOrDefault(d => d.Id == dest.Id);
+            return entry is not null &&
+                entry.InstanceVersion == dest.InstanceVersion &&
+                entry.Target.IsAssigned &&
+                entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                (entry.Kind == DestinationKind.Ear || mode == AppMode.Sending);
+        }
     }
 
     private void ResetAllMetersLocked()
@@ -1222,10 +1532,8 @@ public sealed partial class AppController
         }
 
         var desiredOutputs = new List<DesiredOutput>();
-        var colMutedMap = new Dictionary<int, bool>(destinations.Count);
         foreach (DestinationEntry d in destinations)
         {
-            colMutedMap[d.Id] = d.ColumnMuted;
             bool shouldBeRegistered = d.Target.IsAssigned &&
                 d.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
                 ((mode is AppMode.Checking or AppMode.Sending && d.Kind == DestinationKind.Ear) ||
@@ -1239,13 +1547,16 @@ public sealed partial class AppController
             engineRunning,
             mode,
             startEpoch,
-            autoReduce,
-            listening,
+            topologyVersion,
             desiredSources,
-            desiredOutputs,
-            colMutedMap,
-            new Dictionary<(int, int), CellSettings>(cells));
+            desiredOutputs);
     }
+
+    private sealed record StopExecutionResult(
+        Exception? EngineError,
+        List<(int SourceId, int InstanceVersion, int ErrorCode)> RowOnlyFailures,
+        Exception? GlobalCaptureError,
+        Exception? OutputStopError);
 
     private sealed record DesiredSource(int Id, SourceTarget Target, bool RowMuted, int InstanceVersion);
     private sealed record DesiredOutput(int Id, DestinationTarget Target, bool ColumnMuted, int InstanceVersion);
@@ -1255,10 +1566,7 @@ public sealed partial class AppController
         bool EngineRunning,
         AppMode Mode,
         long StartEpoch,
-        bool AutoReduce,
-        ListeningTarget Listening,
+        long TopologyVersion,
         List<DesiredSource> DesiredSources,
-        List<DesiredOutput> DesiredOutputs,
-        Dictionary<int, bool> DestColumnMuted,
-        Dictionary<(int SourceId, int DestinationId), CellSettings> Cells);
+        List<DesiredOutput> DesiredOutputs);
 }
