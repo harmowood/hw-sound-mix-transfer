@@ -115,8 +115,9 @@ uint32_t Microphone::enqueue(const unsigned char* samples, uint32_t count)
     const uint32_t accepted = count < freeFrames ? count : freeFrames;
     const uint32_t tail = (head_ + queued_) % Capacity;
     const uint32_t first = accepted < Capacity - tail ? accepted : Capacity - tail;
-    memcpy(queue_ + tail, samples, first * sizeof(int16_t));
-    memcpy(queue_, samples + first * sizeof(int16_t), (accepted - first) * sizeof(int16_t));
+    if (first) memcpy(queue_ + tail, samples, first * sizeof(int16_t));
+    if (accepted > first)
+        memcpy(queue_, samples + first * sizeof(int16_t), (accepted - first) * sizeof(int16_t));
     queued_ += accepted;
     return accepted;
 }
@@ -127,9 +128,10 @@ void Microphone::consume(int16_t* destination, uint64_t frames)
     const uint32_t taken = frames < queued_ ? static_cast<uint32_t>(frames) : queued_;
     if (destination) {
         const uint32_t first = taken < Capacity - head_ ? taken : Capacity - head_;
-        memcpy(destination, queue_ + head_, first * sizeof(int16_t));
-        memcpy(destination + first, queue_, (taken - first) * sizeof(int16_t));
-        memset(destination + taken, 0, static_cast<size_t>(frames - taken) * sizeof(int16_t));
+        if (first) memcpy(destination, queue_ + head_, first * sizeof(int16_t));
+        if (taken > first) memcpy(destination + first, queue_, (taken - first) * sizeof(int16_t));
+        if (frames > taken)
+            memset(destination + taken, 0, static_cast<size_t>(frames - taken) * sizeof(int16_t));
     }
     head_ = (head_ + taken) % Capacity;
     queued_ -= taken;

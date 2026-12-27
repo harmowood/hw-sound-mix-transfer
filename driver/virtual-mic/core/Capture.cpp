@@ -98,8 +98,8 @@ void Capture::silencePending()
     const uint64_t end = completed_ + (written_ % packet != 0 ? 1u : 0u);
     const uint32_t count = static_cast<uint32_t>((end - next_) * packet);
     const uint32_t first = count < length - offset ? count : length - offset;
-    memset(ring_ + offset, 0, first * sizeof(int16_t));
-    memset(ring_, 0, (count - first) * sizeof(int16_t));
+    if (first) memset(ring_ + offset, 0, first * sizeof(int16_t));
+    if (count > first) memset(ring_, 0, (count - first) * sizeof(int16_t));
 }
 
 void Capture::pause(Microphone& mic, uint64_t now)
