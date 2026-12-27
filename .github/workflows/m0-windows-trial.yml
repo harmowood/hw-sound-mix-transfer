@@ -44,15 +44,14 @@ jobs:
         with:
           repository: microsoft/Windows-driver-samples
           ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          submodules: recursive
           persist-credentials: false
       - name: Restore WDK and SDK
         run: nuget restore .\packages.config -PackagesDirectory .\packages\
       - name: Build SysVAD (Debug, x64)
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          & $vswhere -latest -property catalog_productDisplayVersion
-          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
-          & $msbuild audio\sysvad\sysvad.sln /m /p:Configuration=Debug /p:Platform=x64 /verbosity:minimal
-          exit $LASTEXITCODE
+        run: .\Build-Samples.ps1 -Samples audio.sysvad -Configurations Debug -Platforms x64 -Verbose
+      - name: Show build log
+        if: always()
+        run: Get-ChildItem _logs -Include *.err,*.wrn,*.csv -Recurse | ForEach-Object { "== $($_.Name)"; Get-Content $_ }
       - name: List outputs
         run: Get-ChildItem audio\sysvad -Recurse -Include *.sys,*.cat,*.inf,*.cer | Where-Object FullName -Match '\\x64\\' | Select-Object Name, Length
