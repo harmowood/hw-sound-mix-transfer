@@ -33,27 +33,45 @@ internal static class TimingMeasurement
         if (start + Window > recording.Length)
             throw new ArgumentException("Timing marker not found.", nameof(recording));
 
+        // The threshold can be crossed one frame before the correlation peak.
+        double best = Correlation(recording.Slice(start, Window), probe.AsSpan(0, Window));
+        int first = start;
+        for (int i = first + 1; i <= first + 2 && i + Window <= recording.Length; i++)
+        {
+            double score = Correlation(recording.Slice(i, Window), probe.AsSpan(0, Window));
+            if (score > best)
+                (best, start) = (score, i);
+        }
+
+        // A half-frame offset can put the best integer match just before transmission.
+        if (start == sentFrame - 1 && start + Window < recording.Length &&
+            Correlation(recording.Slice(sentFrame, Window), probe.AsSpan(0, Window)) >= 0.8)
+            start = sentFrame;
+
+        double energy = 0;
+        foreach (double sample in recording.Slice(start, Window))
+            energy += sample * sample;
+        double quietLimit = 0.05 * Math.Sqrt(energy / Window);
+
         var gaps = new List<Gap>();
         int expected = Window;
         int unmatched = 0;
         int pos = start + Window;
-        while (pos + Window <= recording.Length && expected + Window <= probe.Length + 8)
+        while (pos < recording.Length && expected < probe.Length)
         {
-            var block = recording.Slice(pos, Window);
-            // Follow a quiet run past the window boundary before resuming correlation.
-            int quiet = block.IndexOfAnyInRange(-0.0001f, 0.0001f);
-            if (quiet >= 0)
+            // Leave room for the local search even when the two clocks end out of step.
+            int count = Math.Min(Window, Math.Min(recording.Length - pos, probe.Length - expected - 2));
+            if (count < 48)
+                break;
+            var block = recording.Slice(pos, count);
+            var silence = FindSilence(recording, pos, count, quietLimit);
+            if (silence is Gap gap)
             {
-                int end = pos + quiet;
-                while (end < recording.Length && Math.Abs(recording[end]) <= 0.0001f)
-                    end++;
-                if (end - pos - quiet >= 48)
-                {
-                    gaps.Add(new(GapKind.Silence, pos + quiet, end - pos - quiet));
-                    expected += end - pos;
-                    pos = end;
-                    continue;
-                }
+                gaps.Add(gap);
+                int end = gap.RecordingFrame + gap.Frames;
+                expected += end - pos;
+                pos = end;
+                continue;
             }
 
             int found = Locate(block, probe, expected, 2);
@@ -64,8 +82,8 @@ internal static class TimingMeasurement
                 // A window straddling a jump can contain two different offsets.
                 if (++unmatched > 1)
                     return new(start - sentFrame, gaps, false);
-                pos += Window;
-                expected += Window;
+                pos += count;
+                expected += count;
                 continue;
             }
 
@@ -75,25 +93,40 @@ internal static class TimingMeasurement
             else if (unmatched != 0)
                 return new(start - sentFrame, gaps, false);
             unmatched = 0;
-            expected = found + Window;
-            pos += Window;
+            expected = found + count;
+            pos += count;
         }
 
-        // A partial last window is possible after drift or a non-aligned edit.
+        // 200 ppm over one second can leave ten reference frames beyond a nominal recording.
         int tail = Math.Min(recording.Length - pos, probe.Length - expected);
-        bool complete = unmatched == 0 && expected + tail >= probe.Length - 8;
-        if (complete && tail >= 48)
-            complete = Correlation(recording.Slice(pos, tail), probe.AsSpan(expected, tail)) >= 0.75;
+        int tolerance = pos + tail - start >= probe.Length ? 10 : 8;
+        bool complete = unmatched == 0 && expected + tail >= probe.Length - tolerance;
         return new(start - sentFrame, gaps, complete);
+    }
+
+    private static Gap? FindSilence(ReadOnlySpan<float> samples, int pos, int count, double limit)
+    {
+        int i = pos;
+        while (i < pos + count)
+        {
+            if (Math.Abs(samples[i++]) > limit)
+                continue;
+            int begin = i - 1;
+            while (i < samples.Length && Math.Abs(samples[i]) <= limit)
+                i++;
+            if (i - begin >= 48)
+                return new(GapKind.Silence, begin, i - begin);
+        }
+        return null;
     }
 
     private static int Locate(ReadOnlySpan<float> block, float[] probe, int expected, int radius)
     {
         int best = -1;
         double score = 0.75;
-        for (int i = Math.Max(0, expected - radius); i <= Math.Min(probe.Length - Window, expected + radius); i++)
+        for (int i = Math.Max(0, expected - radius); i <= Math.Min(probe.Length - block.Length, expected + radius); i++)
         {
-            double similarity = Correlation(block, probe.AsSpan(i, Window));
+            double similarity = Correlation(block, probe.AsSpan(i, block.Length));
             if (similarity > score)
                 (score, best) = (similarity, i);
         }

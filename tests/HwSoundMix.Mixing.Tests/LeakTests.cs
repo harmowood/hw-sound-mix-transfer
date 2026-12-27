@@ -13,6 +13,17 @@ public sealed class LeakTests
     [TestMethod]
     public void RoutesRemainIsolatedAcrossChangesAndUnderrun()
     {
+        var tracks = RenderRoutes(1);
+        var reference = RenderRoutes(0);
+        CheckLevels(tracks);
+        for (int o = 0; o < 3; o++)
+            CollectionAssert.AreEqual(reference[o], tracks[o]);
+    }
+
+    private const int PhaseBlocks = 25;
+
+    private static float[][] RenderRoutes(float fourthGain)
+    {
         var mixer = new Mixer(4, 3);
         var settings = new MixSettings(4, 3);
         for (int output = 0; output < 3; output++)
@@ -23,12 +34,11 @@ public sealed class LeakTests
         var sessions = queues.Select(q => q.Start()).ToArray();
         var input = new float[4 * Block];
         var outputBlock = new float[3 * Block];
-        const int phaseBlocks = 25;
-        var tracks = Routes.Select(_ => new float[5 * phaseBlocks * Block]).ToArray();
-        for (int b = 0; b < 5 * phaseBlocks; b++)
+        var tracks = Routes.Select(_ => new float[5 * PhaseBlocks * Block]).ToArray();
+        for (int b = 0; b < 5 * PhaseBlocks; b++)
         {
-            int phase = b / phaseBlocks;
-            if (b % phaseBlocks == 0)
+            int phase = b / PhaseBlocks;
+            if (b % PhaseBlocks == 0)
             {
                 for (int o = 0; o < 3; o++)
                     settings = settings.With(2, o, new(true, phase == 2 ? 0.5f : 1, phase == 1));
@@ -38,8 +48,8 @@ public sealed class LeakTests
             {
                 var block = input.AsSpan(s * Block, Block);
                 for (int i = 0; i < Block; i++)
-                    block[i] = Tone(Frequencies[s], i) * (phase == 3 || s == 3 ? 1 : 0.1f);
-                if (s == 3 || b < 4 * phaseBlocks || b >= 4 * phaseBlocks + 2)
+                    block[i] = Tone(Frequencies[s], i) * (s == 3 ? fourthGain : phase == 3 ? 1 : 0.1f);
+                if (s == 3 || b < 4 * PhaseBlocks || b >= 4 * PhaseBlocks + 2)
                     queues[s].Write(sessions[s], block);
                 queues[s].Read(block);
             }
@@ -48,17 +58,22 @@ public sealed class LeakTests
                 outputBlock.AsSpan(o * Block, Block).CopyTo(tracks[o].AsSpan(b * Block));
         }
 
+        return tracks.Select(RoundTrip).ToArray();
+    }
+
+    private static void CheckLevels(float[][] tracks)
+    {
         for (int o = 0; o < 3; o++)
         {
-            float[] wav = RoundTrip(tracks[o]);
+            float[] wav = tracks[o];
             Assert.IsTrue(wav.All(sample => Math.Abs(sample) <= 0.8911));
             Assert.IsTrue(wav.AsSpan(102 * Block, 2 * Block).IndexOfAnyExcept(0f) < 0);
             for (int phase = 0; phase < 5; phase++)
             {
                 int[] expected = phase == 1 ? Routes[o][..^1] : Routes[o];
-                for (int offset = 5; offset < phaseBlocks; offset += 10)
+                for (int offset = 5; offset < PhaseBlocks; offset += 10)
                 {
-                    var result = Measure(wav.AsSpan((phase * phaseBlocks + offset) * Block, Window), expected);
+                    var result = Measure(wav.AsSpan((phase * PhaseBlocks + offset) * Block, Window), expected);
                     Console.WriteLine($"{o}/{phase}/{offset} peak={result.Peak:F6} " +
                         string.Join(" ", Frequencies.Select(hz => $"{result.LevelsDbFs[hz]:F2}")) +
                         $" min={result.SeparationDb.Values.Min():F2}");
@@ -159,6 +174,59 @@ public sealed class LeakTests
         Assert.AreEqual(kind, gap.Kind);
         Assert.AreEqual(Block, gap.Frames);
         Assert.IsTrue(Math.Abs(gap.RecordingFrame - at) < 240);
+    }
+
+    [TestMethod]
+    public void QuietRunsAfterZeroCrossingsAreMeasuredThroughNoise()
+    {
+        foreach (int length in new[] { 48, 96, 240, 480, 960 })
+        {
+            var recording = Interpolate(0, 0.5, 1, 0.0002f);
+            const int at = 1000 + 24117;
+            for (int i = at; i < at + length; i++)
+                recording[i] = i % 2 == 0 ? 0.0002f : -0.0002f;
+            var timing = TimingMeasurement.Measure(recording, 1000);
+            Assert.IsFalse(timing.Passed);
+            var gap = timing.Gaps.Single();
+            Assert.AreEqual(GapKind.Silence, gap.Kind);
+            Assert.IsTrue(Math.Abs(gap.RecordingFrame - at) <= 1);
+            Assert.IsTrue(Math.Abs(gap.Frames - length) <= 2);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(-200)]
+    [DataRow(-100)]
+    [DataRow(-50)]
+    [DataRow(0)]
+    [DataRow(50)]
+    [DataRow(100)]
+    [DataRow(200)]
+    public void ClockSkewWithFractionalDelayAndTrailingSilence(int ppm)
+    {
+        foreach (double fraction in new[] { 0, 0.25, 0.5 })
+        {
+            var recording = Interpolate(ppm, fraction, 0.1, 0.0005f);
+            Assert.IsTrue(TimingMeasurement.Measure(recording, 1000).Passed, $"fraction={fraction}");
+            Assert.IsFalse(TimingMeasurement.Measure(recording.AsSpan(0, 49000 - 48), 1000).Passed);
+        }
+    }
+
+    private static float[] Interpolate(int ppm, double fraction, double gain, float noise)
+    {
+        var probe = TimingMeasurement.Probe();
+        var random = new Random(3);
+        var recording = new float[1000 + probe.Length + Block];
+        for (int i = 0; i < recording.Length; i++)
+        {
+            double x = (i - 1000) * (1 + ppm * 1e-6) + fraction;
+            int k = (int)Math.Floor(x);
+            double f = x - k;
+            double a = (uint)k < probe.Length ? probe[k] : 0;
+            double b = (uint)(k + 1) < probe.Length ? probe[k + 1] : 0;
+            recording[i] = (float)(gain * (a * (1 - f) + b * f) + noise * (2 * random.NextDouble() - 1));
+        }
+        return recording;
     }
 
     private static float Tone(int hz, double frame) =>
