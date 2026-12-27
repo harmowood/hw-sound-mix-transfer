@@ -70,6 +70,16 @@ dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze recordings/tone.wav 
 
 仮想マイクの表示だけでは合格にしない。M1で失敗したら、送信・ドライバー・録音先のどこで途切れたかを記録し、既存デバイスを使う案と比較する。
 
+#### M1送信プログラムの再現手順
+
+M0と同じ.NET SDKで、リポジトリのルートから実行する。ドライバーのないWindowsとWindows以外では、最後のコマンドが `NO_DEVICE`（終了コード3）を返す。
+
+```text
+dotnet build
+dotnet test
+dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 60 --repeat 1 --json
+```
+
 ### M2　2アプリの相互転送
 
 - [ ] A、B、本人のマイクの代わりに区別できる3音を使う。A向けはBと本人、B向けはAと本人、全体は3音すべて。選択外の第4音が混入しないことを確認する。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)、[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
