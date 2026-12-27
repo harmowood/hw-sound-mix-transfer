@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="src/HwSoundMix.App.Core/HwSoundMix.App.Core.csproj" />
+  <Project Path="src/HwSoundMix.App/HwSoundMix.App.csproj" />
   <Project Path="src/HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
   <Project Path="src/HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
   <Project Path="src/HwSoundMix.MicLink/HwSoundMix.MicLink.csproj" />
@@ -8,6 +9,7 @@
   <Project Path="src/HwSoundMix.TestTone/HwSoundMix.TestTone.csproj" />
   <Project Path="src/HwSoundMix.TestTone.Cli/HwSoundMix.TestTone.Cli.csproj" />
   <Project Path="tests/HwSoundMix.App.Core.Tests/HwSoundMix.App.Core.Tests.csproj" />
+  <Project Path="tests/HwSoundMix.App.Tests/HwSoundMix.App.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Capture.Check/HwSoundMix.Capture.Check.csproj" />
   <Project Path="tests/HwSoundMix.Capture.Tests/HwSoundMix.Capture.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Engine.Check/HwSoundMix.Engine.Check.csproj" />

@@ -1,0 +1,2198 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HwSoundMix.App.Controls;
+using HwSoundMix.App.Core;
+using HwSoundMix.App.Demo;
+using HwSoundMix.App.Input;
+using HwSoundMix.App.Theme;
+using HwSoundMix.Capture;
+
+namespace HwSoundMix.App;
+
+public partial class MainWindow : Window
+{
+    private readonly AppController controller;
+    private readonly bool isDemoMode;
+    private readonly bool ownsController;
+    private readonly Func<Task>? onShutdownRequestedAsync;
+    private readonly DispatcherTimer pollTimer;
+
+    private readonly Dictionary<int, SourceHeaderControl> sourceHeaders = [];
+    private readonly Dictionary<int, DestinationHeaderControl> destHeaders = [];
+    private readonly Dictionary<(int SourceId, int DestId), TableCellControl> cellControls = [];
+
+    private int[] currentSourceIds = [];
+    private int[] currentDestIds = [];
+    private AppSnapshot? lastSnapshot;
+    private OverlaySnapshot? lastRenderedOverlay;
+
+    private readonly Dictionary<string, Button> overlayCandidateButtons = [];
+    private Button? overlayAutoReduceButton;
+
+    // In-window SaveAs overlay (avoids modal ShowDialog so StopAll remains clickable)
+    private bool isSaveAsOverlayOpen;
+    private TextBox? saveAsInputBox;
+    private Button? saveAsConfirmButton;
+    private FocusTarget preSaveAsFocus = new(FocusArea.AddSourceButton);
+
+    // Remembered table focus for single-stop Tab entry
+    private FocusTarget lastTableFocus = new(FocusArea.AddSourceButton);
+
+    private bool modeActionsInWrapPanel;
+    private bool isMinimized;
+    private bool closed;
+    private bool shutdownCompleted;
+    private bool syncingScrollFromBody;
+
+    internal AppController Controller => controller;
+    internal bool AllowFocusSyncForTests { get; set; }
+    internal bool IsSaveAsOverlayOpen => isSaveAsOverlayOpen;
+    internal TextBox? SaveAsInputBoxForTests => saveAsInputBox;
+    internal Button? SaveAsConfirmButtonForTests => saveAsConfirmButton;
+    internal Button? OverlayAutoReduceButtonForTests => overlayAutoReduceButton;
+    internal string LastPoliteAnnouncementForTests { get; private set; } = string.Empty;
+    internal string LastAssertiveAnnouncementForTests { get; private set; } = string.Empty;
+    internal UIElement? LastRegionTabTargetForTests { get; private set; }
+
+    public MainWindow(
+        AppController controller,
+        bool isDemoMode = false,
+        bool ownsController = true,
+        Func<Task>? onShutdownRequestedAsync = null)
+    {
+        this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        this.isDemoMode = isDemoMode;
+        this.ownsController = ownsController;
+        this.onShutdownRequestedAsync = onShutdownRequestedAsync;
+
+        if (Application.Current is null || !Application.Current.Resources.Contains("BgBrush"))
+            ThemeManager.Apply(Resources, AppThemeMode.Light, 1.0);
+
+        InitializeComponent();
+        InitializeStaticButtonVisuals();
+        WireFocusTracking();
+
+        SizeChanged += (_, _) =>
+        {
+            UpdateResponsiveHeaderPlacement(ActualWidth);
+            UpdateColumnWidths();
+            UpdateTableCornerClip();
+        };
+        TableOuterBorder.SizeChanged += (_, _) => UpdateTableCornerClip();
+        StateChanged += OnWindowStateChanged;
+        PreviewKeyDown += OnWindowPreviewKeyDown;
+        PreviewTextInput += OnWindowPreviewTextInput;
+        Closing += OnWindowClosing;
+        Closed += OnWindowClosed;
+
+        controller.RefreshPresetNames();
+        ApplySnapshot(controller.GetSnapshot());
+
+        pollTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(50)
+        };
+        pollTimer.Tick += OnPollTick;
+        pollTimer.Start();
+    }
+
+    internal void StopPollingForTests() => pollTimer.Stop();
+    internal void StopPollingForShutdown() => pollTimer.Stop();
+
+    internal void ApplyTheme(AppThemeMode themeMode, double textScaleFactor = 1.0)
+    {
+        ThemeManager.Apply(Resources, themeMode, textScaleFactor);
+        RefreshThemeMetrics();
+    }
+
+    internal void RefreshThemeMetrics()
+    {
+        if (TryFindResource("SourceHeaderWidth") is double srcW)
+            SourceHeaderColDef.Width = new GridLength(srcW);
+
+        UpdateResponsiveHeaderPlacement(ActualWidth > 0 ? ActualWidth : Width);
+        SyncRowAndHeaderHeights();
+        UpdateColumnWidths();
+        if (lastSnapshot is not null)
+        {
+            lastRenderedOverlay = null;
+            ApplySnapshot(lastSnapshot);
+        }
+    }
+
+    internal void ForceApplySnapshotForTests()
+    {
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void WireFocusTracking()
+    {
+        AddSourceButton.GotKeyboardFocus += (_, _) =>
+        {
+            lastTableFocus = new FocusTarget(FocusArea.AddSourceButton);
+            controller.SetFocus(lastTableFocus);
+        };
+        AddDestinationButton.GotKeyboardFocus += (_, _) =>
+        {
+            lastTableFocus = new FocusTarget(FocusArea.AddDestinationButton);
+            controller.SetFocus(lastTableFocus);
+        };
+        StopSendButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.StopSendingButton));
+        StopAllButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.StopAllButton));
+        OverlayRefreshButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayRefreshButton));
+        OverlayCloseButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayCloseButton));
+        ErrorReturnToStoppedButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.ReturnToStoppedButton));
+    }
+
+    private void InitializeStaticButtonVisuals()
+    {
+        SetIconButtonContent(StopAllButton, Icons.StopSquare, "すべて停止", filled: true);
+        SetIconButtonContent(StopSendButton, Icons.StopSquare, "送信を停止", filled: true);
+        SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
+        SetIconButtonContent(StartCheckButton, Icons.Headphones, "音を確認", filled: false);
+        SetIconButtonContent(SettingsButton, Icons.SettingsSliders, "設定", filled: false);
+        SetIconButtonContent(AddSourceButton, Icons.Plus, "音源", filled: false);
+        SetIconButtonContent(AddDestinationButton, Icons.Plus, "送り先", filled: false);
+        SetIconButtonContent(UndoButton, Icons.UndoArrow, "元に戻す", filled: false);
+
+        ErrorIconHost.Content = Icons.CreateResourceBound(Icons.WarningTriangle, "MuteBrush", "IconSizeMedium");
+        FooterWarningIconHost.Content = Icons.CreateResourceBound(Icons.WarningTriangle, "WarnBrush", "IconSizeMedium");
+        FooterListenIconHost.Content = Icons.CreateResourceBound(Icons.Headphones, "EarBrush", "IconSizeMedium");
+
+        UpdateSaveMenuButtonVisual();
+        UpdatePresetPickerVisual(null);
+
+        if (TryFindResource("SourceHeaderWidth") is double srcW)
+            SourceHeaderColDef.Width = new GridLength(srcW);
+    }
+
+    private static void SetIconButtonContent(Button button, Geometry icon, string text, bool filled)
+    {
+        var sp = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        sp.Children.Add(Icons.Create(icon, "IconSizeSmall", filled));
+        sp.Children.Add(new TextBlock
+        {
+            Text = text,
+            Margin = new Thickness(7, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        button.Content = sp;
+    }
+
+    private void UpdateSaveMenuButtonVisual()
+    {
+        var sp = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        sp.Children.Add(Icons.Create(Icons.SaveDisk, "IconSizeSmall"));
+        sp.Children.Add(new TextBlock
+        {
+            Text = "保存",
+            Margin = new Thickness(7, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        sp.Children.Add(Icons.Create(Icons.ChevronDown, "IconSizeChevron"));
+        PresetSaveMenuButton.Content = sp;
+    }
+
+    private void UpdatePresetPickerVisual(string? presetName)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var label = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(presetName) ? "（未選択）" : presetName,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        Grid.SetColumn(label, 0);
+        grid.Children.Add(label);
+
+        Viewbox chevron = Icons.Create(Icons.ChevronDown, "IconSizeChevron");
+        chevron.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(chevron, 1);
+        grid.Children.Add(chevron);
+
+        PresetPickerButton.Content = grid;
+    }
+
+    internal void UpdateResponsiveHeaderPlacement(double totalWidth)
+    {
+        double textScale = TryFindResource("TextScaleFactor") is double s ? s : 1.0;
+        // Keep Settings/Check/Send on the right side (matching light.png) when wide enough; wrap them when narrow or at 200% text.
+        bool shouldWrap = totalWidth > 0 && totalWidth < 960.0 * (1.0 + (textScale - 1.0) * 0.55);
+        if (shouldWrap == modeActionsInWrapPanel)
+            return;
+
+        modeActionsInWrapPanel = shouldWrap;
+        Button[] buttons = [SettingsButton, StartCheckButton, StartSendButton];
+
+        if (shouldWrap)
+        {
+            foreach (Button b in buttons)
+            {
+                RightModeActionsHost.Children.Remove(b);
+                b.Margin = new Thickness(0, 3, 8, 3);
+                HeaderControlsWrap.Children.Add(b);
+            }
+        }
+        else
+        {
+            foreach (Button b in buttons)
+            {
+                HeaderControlsWrap.Children.Remove(b);
+                b.Margin = ReferenceEquals(b, StartSendButton) ? new Thickness(0, 0, 4, 0) : new Thickness(0, 0, 8, 0);
+                RightModeActionsHost.Children.Add(b);
+            }
+        }
+    }
+
+    private void UpdateTableCornerClip()
+    {
+        double w = TableOuterBorder.ActualWidth;
+        double h = TableOuterBorder.ActualHeight;
+        if (w > 2 && h > 2)
+        {
+            TableOuterBorder.Clip = new RectangleGeometry(new Rect(0, 0, w, h), 10, 10);
+        }
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        bool nowMin = WindowState == WindowState.Minimized;
+        if (isMinimized == nowMin)
+            return;
+
+        isMinimized = nowMin;
+        if (!isMinimized)
+            ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnPollTick(object? sender, EventArgs e)
+    {
+        if (closed)
+            return;
+
+        controller.Poll();
+        if (isMinimized)
+            return;
+
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private async void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (shutdownCompleted)
+            return;
+
+        pollTimer.Stop();
+
+        if (onShutdownRequestedAsync is not null)
+        {
+            // Hide immediately so window doesn't freeze, wait bounded time for StopAll + Dispose + temp cleanup, then exit!
+            e.Cancel = true;
+            closed = true;
+            Hide();
+            shutdownCompleted = true;
+            await onShutdownRequestedAsync();
+            return;
+        }
+
+        closed = true;
+        shutdownCompleted = true;
+        controller.StopAll();
+        if (ownsController)
+        {
+            Task disposeTask = Task.Run(() =>
+            {
+                try { controller.Dispose(); } catch { }
+            });
+            disposeTask.Wait(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        closed = true;
+        pollTimer.Stop();
+    }
+
+    private void ApplySnapshot(AppSnapshot snap)
+    {
+        AppSnapshot? prev = lastSnapshot;
+        lastSnapshot = snap;
+
+        // If an Error occurs while SaveAs overlay is open, close SaveAs overlay immediately!
+        if (isSaveAsOverlayOpen && snap.Mode == AppMode.Error)
+            CloseSaveAsOverlayInternal(restoreFocus: false);
+
+        UpdateTitle(snap, prev);
+        UpdateHeader(snap, prev);
+        UpdateBanners(snap, prev);
+        UpdateTableStructureIfNeeded(snap);
+        UpdateTableContents(snap);
+        SyncRowAndHeaderHeights();
+        UpdateFooter(snap, prev);
+        bool overlayRebuilt = UpdateOverlay(snap, prev);
+        AnnounceImportantTransitions(snap, prev);
+
+        // Remember valid table focus for single-stop Tab re-entry.
+        if (snap.Focus.Area is FocusArea.Cell or FocusArea.SourceHeader or FocusArea.DestinationHeader or FocusArea.AddSourceButton or FocusArea.AddDestinationButton)
+            lastTableFocus = snap.Focus;
+
+        // Sync WPF keyboard focus when controller focus changed or overlay controls were rebuilt,
+        // without stealing foreground activation from other apps.
+        bool focusChanged = prev is null || prev.Focus != snap.Focus;
+        if ((focusChanged || overlayRebuilt) && !IsInlineRenaming && !isSaveAsOverlayOpen)
+        {
+            if (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests)
+                SyncWpfKeyboardFocusToSnapshot();
+        }
+    }
+
+    private void UpdateTitle(AppSnapshot snap, AppSnapshot? prev)
+    {
+        if (prev is not null && prev.PresetName == snap.PresetName)
+            return;
+
+        string suffix = isDemoMode ? " [見本モード]" : string.Empty;
+        Title = string.IsNullOrWhiteSpace(snap.PresetName)
+            ? $"HW Sound Mix & Transfer{suffix}"
+            : $"HW Sound Mix & Transfer ｜ {snap.PresetName}{suffix}";
+    }
+
+    private void UpdateHeader(AppSnapshot snap, AppSnapshot? prev)
+    {
+        if (prev is null ||
+            prev.Mode != snap.Mode ||
+            prev.StatusText != snap.StatusText ||
+            prev.IsStarting != snap.IsStarting ||
+            prev.IsStopping != snap.IsStopping ||
+            prev.IsStoppingSend != snap.IsStoppingSend)
+        {
+            StatusTextBlock.Text = snap.StatusText;
+            (Geometry icon, string brushKey) = snap.Mode switch
+            {
+                AppMode.Sending when !snap.IsStopping && !snap.IsStoppingSend => (Icons.StatusSending, "OnBrush"),
+                AppMode.Checking when !snap.IsStopping => (Icons.StatusChecking, "EarBrush"),
+                AppMode.Error => (Icons.StatusError, "MuteBrush"),
+                _ => (Icons.StatusStopped, "SubBrush")
+            };
+            StatusIconHost.Content = Icons.CreateResourceBound(icon, brushKey, "IconSizeStatus");
+            StatusTextBlock.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+        }
+
+        if (prev is null || prev.PresetName != snap.PresetName)
+            UpdatePresetPickerVisual(snap.PresetName);
+
+        bool overlayBlocking = snap.Overlay.IsOpen || isSaveAsOverlayOpen;
+
+        PresetPickerButton.IsEnabled = snap.CanUsePresetControls && !isSaveAsOverlayOpen;
+        PresetSaveMenuButton.IsEnabled = snap.CanUsePresetControls && !isSaveAsOverlayOpen;
+        SettingsButton.IsEnabled = snap.CanOpenSettings && !isSaveAsOverlayOpen;
+
+        StartCheckButton.Visibility = snap.Mode == AppMode.Stopped ? Visibility.Visible : Visibility.Collapsed;
+        StartCheckButton.IsEnabled = snap.CanStartCheck && !overlayBlocking;
+
+        StartSendButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Checking ? Visibility.Visible : Visibility.Collapsed;
+        StartSendButton.IsEnabled = snap.CanStartSend && !overlayBlocking;
+
+        StopSendButton.Visibility = snap.Mode == AppMode.Sending ? Visibility.Visible : Visibility.Collapsed;
+        StopSendButton.IsEnabled = snap.CanStopSend;
+
+        StopAllButton.IsEnabled = snap.CanStopAll;
+    }
+
+    private void UpdateBanners(AppSnapshot snap, AppSnapshot? prev)
+    {
+        bool showDemo = isDemoMode;
+        bool showPlaceholder = snap.UsingPlaceholderOutputs && !string.IsNullOrEmpty(snap.PlaceholderNotice);
+        InfoStripBanner.Visibility = (showDemo || showPlaceholder) ? Visibility.Visible : Visibility.Collapsed;
+
+        DemoBadgeText.Visibility = showDemo ? Visibility.Visible : Visibility.Collapsed;
+        if (showDemo)
+            DemoBadgeText.Text = DemoRuntime.DemoBannerText;
+
+        PlaceholderBannerText.Visibility = showPlaceholder ? Visibility.Visible : Visibility.Collapsed;
+        if (showPlaceholder)
+            PlaceholderBannerText.Text = snap.PlaceholderNotice!;
+
+        HeadphoneBanner.Visibility = snap.HeadphoneWarningPending ? Visibility.Visible : Visibility.Collapsed;
+
+        if (snap.Mode == AppMode.Error)
+        {
+            ErrorBanner.Visibility = Visibility.Visible;
+            ErrorTitleText.Text = snap.NeedsAudioCheckWarning
+                ? "出力の停止に失敗しました"
+                : "エラーが発生しました";
+            ErrorMessageText.Text = snap.ErrorMessage ?? "エラーが発生しました。停止中に戻してからやり直してください。";
+            ErrorReturnToStoppedButton.IsEnabled = snap.CanReturnToStopped;
+            ErrorStoppingHintText.Visibility = snap.CanReturnToStopped ? Visibility.Collapsed : Visibility.Visible;
+
+            if (snap.ErrorCode is int code && code != 0)
+            {
+                ErrorCodeText.Text = $"エラー番号：0x{unchecked((uint)code):X8}";
+                ErrorDetailExpander.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ErrorDetailExpander.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            ErrorBanner.Visibility = Visibility.Collapsed;
+        }
+
+        AddSourceButton.IsEnabled = snap.CanAddSource && !isSaveAsOverlayOpen;
+        AddSourceButton.ToolTip = snap.CanAddSource ? "音源を追加" : snap.AddSourceDisabledReason ?? "音源を追加できません";
+        AddDestinationButton.IsEnabled = snap.CanAddDestination && !isSaveAsOverlayOpen;
+        AddDestinationButton.ToolTip = snap.CanAddDestination ? "送り先を追加" : snap.AddDestinationDisabledReason ?? "送り先を追加できません";
+    }
+
+    private void UpdateTableStructureIfNeeded(AppSnapshot snap)
+    {
+        bool sameSources = currentSourceIds.Length == snap.Sources.Count;
+        if (sameSources)
+        {
+            for (int i = 0; i < currentSourceIds.Length; i++)
+            {
+                if (currentSourceIds[i] != snap.Sources[i].Id)
+                {
+                    sameSources = false;
+                    break;
+                }
+            }
+        }
+
+        bool sameDests = currentDestIds.Length == snap.Destinations.Count;
+        if (sameDests)
+        {
+            for (int i = 0; i < currentDestIds.Length; i++)
+            {
+                if (currentDestIds[i] != snap.Destinations[i].Id)
+                {
+                    sameDests = false;
+                    break;
+                }
+            }
+        }
+
+        if (sameSources && sameDests)
+            return;
+
+        currentSourceIds = snap.Sources.Select(s => s.Id).ToArray();
+        currentDestIds = snap.Destinations.Select(d => d.Id).ToArray();
+
+        var validSrcSet = currentSourceIds.ToHashSet();
+        var validDstSet = currentDestIds.ToHashSet();
+
+        foreach (int id in sourceHeaders.Keys.Where(k => !validSrcSet.Contains(k)).ToList())
+            sourceHeaders.Remove(id);
+        foreach (int id in destHeaders.Keys.Where(k => !validDstSet.Contains(k)).ToList())
+            destHeaders.Remove(id);
+        foreach ((int sid, int did) key in cellControls.Keys.Where(k => !validSrcSet.Contains(k.SourceId) || !validDstSet.Contains(k.DestId)).ToList())
+            cellControls.Remove(key);
+
+        double baseRowH = TryFindResource("RowMinHeight") is double rh ? rh : 94.0;
+        double baseColW = TryFindResource("DestColumnWidth") is double cw ? cw : 244.0;
+
+        SourceHeaderGrid.Children.Clear();
+        SourceHeaderGrid.RowDefinitions.Clear();
+        for (int r = 0; r < snap.Sources.Count; r++)
+        {
+            SourceSnapshot s = snap.Sources[r];
+            SourceHeaderGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(baseRowH) });
+
+            if (!sourceHeaders.TryGetValue(s.Id, out SourceHeaderControl? sh))
+            {
+                sh = new SourceHeaderControl(s.Id);
+                sh.HeaderFocused += id =>
+                {
+                    lastTableFocus = new FocusTarget(FocusArea.SourceHeader, id);
+                    controller.SetFocus(lastTableFocus);
+                };
+                sh.MuteToggled += id => { controller.ToggleRowMute(id); ApplySnapshot(controller.GetSnapshot()); };
+                sh.ReselectRequested += id => { controller.OpenReselectSourceOverlay(id); ApplySnapshot(controller.GetSnapshot()); };
+                sh.RemoveRequested += id => { controller.RemoveSource(id); ApplySnapshot(controller.GetSnapshot()); };
+                sh.RenameCommitted += (id, name) => { controller.RenameSource(id, name); ApplySnapshot(controller.GetSnapshot()); };
+                sh.StopAllRequested += () => { controller.StopAll(); ApplySnapshot(controller.GetSnapshot()); };
+                sourceHeaders[s.Id] = sh;
+            }
+
+            Grid.SetRow(sh, r);
+            SourceHeaderGrid.Children.Add(sh);
+        }
+
+        DestHeaderGrid.Children.Clear();
+        DestHeaderGrid.ColumnDefinitions.Clear();
+        for (int c = 0; c < snap.Destinations.Count; c++)
+        {
+            DestinationSnapshot d = snap.Destinations[c];
+            DestHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(baseColW) });
+
+            if (!destHeaders.TryGetValue(d.Id, out DestinationHeaderControl? dh))
+            {
+                dh = new DestinationHeaderControl(d.Id, d.Kind);
+                dh.HeaderFocused += id =>
+                {
+                    lastTableFocus = new FocusTarget(FocusArea.DestinationHeader, id);
+                    controller.SetFocus(lastTableFocus);
+                };
+                dh.MuteToggled += id => { controller.ToggleColumnMute(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.ListenToggled += id => { controller.ToggleListenDestination(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.ReselectRequested += id => { controller.OpenReselectDestinationOverlay(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.RemoveRequested += id => { controller.RemoveDestination(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.RenameCommitted += (id, name) => { controller.RenameDestination(id, name); ApplySnapshot(controller.GetSnapshot()); };
+                dh.TargetAppSelected += (id, appId) => { controller.SetDestinationTargetApp(id, appId); ApplySnapshot(controller.GetSnapshot()); };
+                dh.StopAllRequested += () => { controller.StopAll(); ApplySnapshot(controller.GetSnapshot()); };
+                destHeaders[d.Id] = dh;
+            }
+
+            Grid.SetRow(dh, 0);
+            Grid.SetColumn(dh, c);
+            DestHeaderGrid.Children.Add(dh);
+        }
+
+        CellGrid.Children.Clear();
+        CellGrid.RowDefinitions.Clear();
+        CellGrid.ColumnDefinitions.Clear();
+        for (int r = 0; r < snap.Sources.Count; r++)
+            CellGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(baseRowH) });
+        for (int c = 0; c < snap.Destinations.Count; c++)
+            CellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(baseColW) });
+
+        for (int r = 0; r < snap.Sources.Count; r++)
+        {
+            int sid = snap.Sources[r].Id;
+            for (int c = 0; c < snap.Destinations.Count; c++)
+            {
+                int did = snap.Destinations[c].Id;
+                if (!cellControls.TryGetValue((sid, did), out TableCellControl? cell))
+                {
+                    cell = new TableCellControl(sid, did);
+                    cell.CellFocused += (sId, dId) =>
+                    {
+                        lastTableFocus = new FocusTarget(FocusArea.Cell, sId, dId);
+                        controller.SetFocus(lastTableFocus);
+                    };
+                    cell.LockToggled += (sId, dId) => { controller.ToggleCellLock(sId, dId); ApplySnapshot(controller.GetSnapshot()); };
+                    cell.VolumeChanged += (sId, dId, pct) => { controller.SetCellVolume(sId, dId, pct); ApplySnapshot(controller.GetSnapshot()); };
+                    cell.MuteToggled += (sId, dId) => { controller.ToggleCellMute(sId, dId); ApplySnapshot(controller.GetSnapshot()); };
+                    cell.ListenToggled += (sId, dId) => { controller.ToggleListenCell(sId, dId); ApplySnapshot(controller.GetSnapshot()); };
+                    cellControls[(sid, did)] = cell;
+                }
+
+                Grid.SetRow(cell, r);
+                Grid.SetColumn(cell, c);
+                CellGrid.Children.Add(cell);
+            }
+        }
+
+        EmptyTableHint.Visibility = (snap.Sources.Count == 0 && snap.Destinations.Count == 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        SyncRowAndHeaderHeights();
+        UpdateColumnWidths();
+    }
+
+    /// <summary>
+    /// Keeps SourceHeaderGrid and CellGrid at identical per-row heights,
+    /// and CornerCell and DestHeaderGrid at identical header height.
+    /// </summary>
+    internal void SyncRowAndHeaderHeights()
+    {
+        double baseHeaderH = TryFindResource("DestHeaderMinHeight") is double hh ? hh : 102.0;
+        double baseRowH = TryFindResource("RowMinHeight") is double rh ? rh : 94.0;
+        double srcW = SourceHeaderColDef.Width.Value;
+        double colW = DestHeaderGrid.ColumnDefinitions.Count > 0
+            ? DestHeaderGrid.ColumnDefinitions[0].Width.Value
+            : (TryFindResource("DestColumnWidth") is double cw ? cw : 244.0);
+
+        // Measure header row: max of CornerCell and all DestinationHeaders
+        CornerCell.Measure(new Size(srcW, double.PositiveInfinity));
+        double headerH = Math.Max(baseHeaderH, Math.Ceiling(CornerCell.DesiredSize.Height));
+        foreach (DestinationHeaderControl dh in destHeaders.Values)
+        {
+            dh.Measure(new Size(colW, double.PositiveInfinity));
+            headerH = Math.Max(headerH, Math.Ceiling(dh.DesiredSize.Height));
+        }
+        HeaderRowDef.Height = new GridLength(headerH);
+        DestHeaderInnerRowDef.Height = new GridLength(headerH);
+
+        // Measure each row r: max of SourceHeader and all Cells in row r
+        int rowCount = Math.Min(SourceHeaderGrid.RowDefinitions.Count, CellGrid.RowDefinitions.Count);
+        for (int r = 0; r < rowCount && r < currentSourceIds.Length; r++)
+        {
+            int sid = currentSourceIds[r];
+            double rowH = baseRowH;
+
+            if (sourceHeaders.TryGetValue(sid, out SourceHeaderControl? sh))
+            {
+                sh.Measure(new Size(srcW, double.PositiveInfinity));
+                rowH = Math.Max(rowH, Math.Ceiling(sh.DesiredSize.Height));
+            }
+
+            foreach (int did in currentDestIds)
+            {
+                if (cellControls.TryGetValue((sid, did), out TableCellControl? cell))
+                {
+                    cell.Measure(new Size(colW, double.PositiveInfinity));
+                    rowH = Math.Max(rowH, Math.Ceiling(cell.DesiredSize.Height));
+                }
+            }
+
+            var unified = new GridLength(rowH);
+            SourceHeaderGrid.RowDefinitions[r].Height = unified;
+            CellGrid.RowDefinitions[r].Height = unified;
+        }
+    }
+
+    private void UpdateColumnWidths() => UpdateColumnWidthsForWidth(0);
+
+    internal void UpdateColumnWidthsForWidth(double overrideTotalWidth)
+    {
+        if (overrideTotalWidth > 0)
+            UpdateResponsiveHeaderPlacement(overrideTotalWidth);
+
+        int colCount = DestHeaderGrid.ColumnDefinitions.Count;
+        if (colCount == 0)
+            return;
+
+        double minColWidth = TryFindResource("DestColumnWidth") is double w ? w : 244.0;
+        double available = BodyScrollViewer.ViewportWidth > 0
+            ? BodyScrollViewer.ViewportWidth
+            : overrideTotalWidth > 0
+                ? Math.Max(0, overrideTotalWidth - 56 - SourceHeaderColDef.Width.Value)
+                : Math.Max(0, ActualWidth - 56 - SourceHeaderColDef.Width.Value);
+
+        double colWidth = available > 0
+            ? Math.Max(minColWidth, Math.Floor(available / colCount))
+            : minColWidth;
+
+        for (int c = 0; c < colCount; c++)
+        {
+            DestHeaderGrid.ColumnDefinitions[c].Width = new GridLength(colWidth);
+            if (c < CellGrid.ColumnDefinitions.Count)
+                CellGrid.ColumnDefinitions[c].Width = new GridLength(colWidth);
+        }
+
+        UpdateHeaderScrollbarGutters();
+        SyncRowAndHeaderHeights();
+        UpdateTableCornerClip();
+    }
+
+    private void UpdateHeaderScrollbarGutters()
+    {
+        // Reserve exact scrollbar thickness on headers so ScrollableWidth/ScrollableHeight match BodyScrollViewer.
+        double vBar = BodyScrollViewer.ComputedVerticalScrollBarVisibility == Visibility.Visible
+            ? Math.Max(0, BodyScrollViewer.ActualWidth - BodyScrollViewer.ViewportWidth)
+            : 0;
+        double hBar = BodyScrollViewer.ComputedHorizontalScrollBarVisibility == Visibility.Visible
+            ? Math.Max(0, BodyScrollViewer.ActualHeight - BodyScrollViewer.ViewportHeight)
+            : 0;
+
+        if (vBar == 0 && BodyScrollViewer.ComputedVerticalScrollBarVisibility == Visibility.Visible)
+            vBar = SystemParameters.VerticalScrollBarWidth;
+        if (hBar == 0 && BodyScrollViewer.ComputedHorizontalScrollBarVisibility == Visibility.Visible)
+            hBar = SystemParameters.HorizontalScrollBarHeight;
+
+        if (Math.Abs(DestHeaderGrid.Margin.Right - vBar) > 0.1)
+            DestHeaderGrid.Margin = new Thickness(0, 0, vBar, 0);
+        if (Math.Abs(SourceHeaderGrid.Margin.Bottom - hBar) > 0.1)
+            SourceHeaderGrid.Margin = new Thickness(0, 0, 0, hBar);
+    }
+
+    private void UpdateTableContents(AppSnapshot snap)
+    {
+        bool overlayOpen = snap.Overlay.IsOpen || isSaveAsOverlayOpen;
+
+        for (int r = 0; r < snap.Sources.Count; r++)
+        {
+            SourceSnapshot s = snap.Sources[r];
+            if (sourceHeaders.TryGetValue(s.Id, out SourceHeaderControl? sh))
+            {
+                bool isFocused = !overlayOpen &&
+                    snap.Focus.Area == FocusArea.SourceHeader &&
+                    snap.Focus.PrimaryId == s.Id;
+                sh.Update(s, isFocused);
+            }
+        }
+
+        for (int c = 0; c < snap.Destinations.Count; c++)
+        {
+            DestinationSnapshot d = snap.Destinations[c];
+            if (destHeaders.TryGetValue(d.Id, out DestinationHeaderControl? dh))
+            {
+                bool isListenDest = snap.Listening.Kind == ListeningKind.Destination &&
+                    snap.Listening.DestinationId == d.Id;
+                bool isFocused = !overlayOpen &&
+                    snap.Focus.Area == FocusArea.DestinationHeader &&
+                    snap.Focus.PrimaryId == d.Id;
+                dh.Update(d, isListenDest, isFocused, snap.Sources);
+            }
+        }
+
+        var sourceById = snap.Sources.ToDictionary(s => s.Id);
+        var destById = snap.Destinations.ToDictionary(d => d.Id);
+
+        foreach (((int sid, int did), CellSnapshot cellSnap) in snap.Cells)
+        {
+            if (cellControls.TryGetValue((sid, did), out TableCellControl? ctrl) &&
+                sourceById.TryGetValue(sid, out SourceSnapshot? s) &&
+                destById.TryGetValue(did, out DestinationSnapshot? d))
+            {
+                bool isFocused = !overlayOpen &&
+                    snap.Focus.Area == FocusArea.Cell &&
+                    snap.Focus.PrimaryId == sid &&
+                    snap.Focus.SecondaryId == did;
+                ctrl.Update(cellSnap, s.Name, d.Name, s, d, isFocused);
+            }
+        }
+    }
+
+    private void UpdateFooter(AppSnapshot snap, AppSnapshot? prev)
+    {
+        if (snap.Listening.Kind != ListeningKind.None && !string.IsNullOrEmpty(snap.ListeningText))
+        {
+            FooterListeningText.Text = snap.ListeningText;
+            FooterListeningPanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            FooterListeningPanel.Visibility = Visibility.Collapsed;
+        }
+
+        string? footerNotice = snap.Notice;
+        if (string.IsNullOrEmpty(footerNotice))
+        {
+            SourceSnapshot? lostSrc = snap.Sources.FirstOrDefault(s => s.RuntimeState is CaptureState.Lost or CaptureState.Failed);
+            DestinationSnapshot? lostDst = snap.Destinations.FirstOrDefault(d => d.RuntimeState is CaptureState.Lost or CaptureState.Failed);
+            if (lostSrc is not null)
+                footerNotice = $"{lostSrc.Name}は{lostSrc.StatusText ?? "利用できません"}";
+            else if (lostDst is not null)
+                footerNotice = $"{lostDst.Name}は{lostDst.StatusText ?? "利用できません"}";
+        }
+
+        if (!string.IsNullOrEmpty(footerNotice))
+        {
+            FooterNoticeText.Text = footerNotice;
+            FooterNoticePanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            FooterNoticePanel.Visibility = Visibility.Collapsed;
+        }
+
+        UndoButton.IsEnabled = snap.CanUndo && !snap.Overlay.IsOpen && !isSaveAsOverlayOpen;
+        UndoButton.ToolTip = snap.CanUndo && !string.IsNullOrEmpty(snap.UndoText)
+            ? $"{snap.UndoText}（Ctrl+Z で元に戻す）"
+            : "元に戻す操作はありません";
+    }
+
+    private bool UpdateOverlay(AppSnapshot snap, AppSnapshot? prev)
+    {
+        if (isSaveAsOverlayOpen)
+        {
+            OverlayVeil.Visibility = Visibility.Visible;
+            return false;
+        }
+
+        OverlaySnapshot ov = snap.Overlay;
+        if (!ov.IsOpen)
+        {
+            if (OverlayVeil.Visibility == Visibility.Visible)
+            {
+                OverlayVeil.Visibility = Visibility.Collapsed;
+                OverlayBodyPanel.Children.Clear();
+                overlayCandidateButtons.Clear();
+                overlayAutoReduceButton = null;
+                lastRenderedOverlay = null;
+            }
+            return false;
+        }
+
+        OverlayVeil.Visibility = Visibility.Visible;
+
+        bool overlayChanged = lastRenderedOverlay is null ||
+            lastRenderedOverlay.Kind != ov.Kind ||
+            lastRenderedOverlay.IsLoading != ov.IsLoading ||
+            lastRenderedOverlay.LoadFailures != ov.LoadFailures ||
+            lastRenderedOverlay.LimitMessage != ov.LimitMessage ||
+            lastRenderedOverlay.AppsSupported != ov.AppsSupported ||
+            !lastRenderedOverlay.Candidates.SequenceEqual(ov.Candidates) ||
+            (ov.Kind == OverlayKind.Settings && prev?.AutoReduce != snap.AutoReduce);
+
+        if (!overlayChanged)
+            return false;
+
+        lastRenderedOverlay = ov;
+        overlayCandidateButtons.Clear();
+        overlayAutoReduceButton = null;
+        OverlayBodyPanel.Children.Clear();
+
+        OverlayTitleText.Text = ov.Kind switch
+        {
+            OverlayKind.AddSource => "音源を追加",
+            OverlayKind.ReselectSource => "音源を選び直す",
+            OverlayKind.AddDestination => "送り先を追加",
+            OverlayKind.ReselectDestination => "送り先を選び直す",
+            OverlayKind.Settings => "設定",
+            _ => string.Empty
+        };
+
+        OverlayRefreshButton.Visibility = ov.Kind == OverlayKind.Settings ? Visibility.Collapsed : Visibility.Visible;
+        OverlayFooterHintText.Text = ov.Kind switch
+        {
+            OverlayKind.AddSource or OverlayKind.ReselectSource =>
+                "出てこないときは、アプリで音を鳴らしてから［更新］を押してください。",
+            OverlayKind.AddDestination or OverlayKind.ReselectDestination =>
+                "機器をつなぎ直したときは［更新］を押してください。",
+            _ => string.Empty
+        };
+
+        if (ov.Kind == OverlayKind.Settings)
+        {
+            BuildSettingsOverlayBody(snap);
+            OverlayCloseButton.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
+        }
+        else
+        {
+            OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
+            BuildCandidateOverlayBody(ov);
+        }
+
+        return true;
+    }
+
+    private void BuildSettingsOverlayBody(AppSnapshot snap)
+    {
+        var row = new Grid { Margin = new Thickness(20, 12, 20, 12) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var textPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        var title = new TextBlock
+        {
+            Text = "重なった音を自動で下げる",
+            FontWeight = FontWeights.SemiBold
+        };
+        title.SetResourceReference(TextBlock.FontSizeProperty, "FontBody");
+        title.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        textPanel.Children.Add(title);
+
+        var desc = new TextBlock
+        {
+            Text = "音が重なって大きくなりすぎたとき、音割れを防ぎます。切った場合は音割れ時に2秒間「音割れ」と表示します。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        desc.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        desc.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+        textPanel.Children.Add(desc);
+
+        Grid.SetColumn(textPanel, 0);
+        row.Children.Add(textPanel);
+
+        var switchContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var stateLabel = new TextBlock
+        {
+            Text = snap.AutoReduce ? "入" : "切",
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        stateLabel.SetResourceReference(TextBlock.FontSizeProperty, "FontBody");
+        stateLabel.SetResourceReference(TextBlock.ForegroundProperty, snap.AutoReduce ? "OnBrush" : "SubBrush");
+        switchContent.Children.Add(stateLabel);
+
+        var thumb = new Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = snap.AutoReduce ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(3, 0, 3, 0)
+        };
+        thumb.SetResourceReference(Border.BackgroundProperty, "PaperBrush");
+
+        var track = new Border
+        {
+            Width = 46,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            BorderThickness = new Thickness(1),
+            Child = thumb
+        };
+        track.SetResourceReference(Border.BackgroundProperty, snap.AutoReduce ? "OnBrush" : "RailBrush");
+        track.SetResourceReference(Border.BorderBrushProperty, snap.AutoReduce ? "OnBrush" : "EdgeBrush");
+        switchContent.Children.Add(track);
+
+        var switchBtn = new Button
+        {
+            Padding = new Thickness(8, 4, 8, 4),
+            Cursor = Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Content = switchContent
+        };
+        switchBtn.SetResourceReference(StyleProperty, "MixButtonStyle");
+        switchBtn.SetResourceReference(Control.BackgroundProperty, "PaperBrush");
+        switchBtn.SetResourceReference(Control.BorderBrushProperty, "EdgeBrush");
+        AutomationProperties.SetName(switchBtn, snap.AutoReduce ? "重なった音を自動で下げる：入" : "重なった音を自動で下げる：切");
+        switchBtn.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayAutoReduceToggle));
+        switchBtn.Click += (_, _) =>
+        {
+            controller.SetAutoReduce(!controller.GetSnapshot().AutoReduce);
+            ApplySnapshot(controller.GetSnapshot());
+        };
+        overlayAutoReduceButton = switchBtn;
+
+        Grid.SetColumn(switchBtn, 1);
+        row.Children.Add(switchBtn);
+        OverlayBodyPanel.Children.Add(row);
+    }
+
+    private void BuildCandidateOverlayBody(OverlaySnapshot ov)
+    {
+        if (!string.IsNullOrEmpty(ov.LoadErrorMessage))
+            OverlayBodyPanel.Children.Add(CreateOverlayBanner(ov.LoadErrorMessage, isError: true));
+
+        if (!string.IsNullOrEmpty(ov.LimitMessage))
+            OverlayBodyPanel.Children.Add(CreateOverlayBanner(ov.LimitMessage, isError: false));
+
+        if (ov.IsLoading)
+        {
+            var loading = new TextBlock
+            {
+                Text = "一覧を読み込んでいます...",
+                Margin = new Thickness(20, 14, 20, 14)
+            };
+            loading.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+            OverlayBodyPanel.Children.Add(loading);
+            return;
+        }
+
+        string actionLabel = ov.Kind is OverlayKind.ReselectSource or OverlayKind.ReselectDestination
+            ? "選ぶ"
+            : "追加";
+
+        if (ov.Kind is OverlayKind.AddSource or OverlayKind.ReselectSource)
+        {
+            AddOverlaySectionHeader("マイク");
+            var mics = ov.Candidates.Where(c => c.IsMicrophone).ToList();
+            if (mics.Count == 0)
+            {
+                AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.Microphones)
+                    ? "マイクの一覧を取得できませんでした。"
+                    : "使えるマイクが見つかりませんでした。");
+            }
+            else
+            {
+                foreach (OverlayCandidateSnapshot c in mics)
+                    OverlayBodyPanel.Children.Add(CreateCandidateRow(c, Icons.Microphone, actionLabel));
+            }
+
+            AddOverlaySectionHeader("音を鳴らしているアプリ");
+            if (!ov.AppsSupported)
+            {
+                AddOverlayEmptyText(ov.AppsUnsupportedMessage ?? "アプリの音を選ぶにはWindows 11が必要です");
+            }
+            else
+            {
+                var apps = ov.Candidates.Where(c => c.IsApp).ToList();
+                if (apps.Count == 0)
+                {
+                    AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.Apps)
+                        ? "アプリの一覧を取得できませんでした。"
+                        : "いま音を鳴らしているアプリはありません。アプリで音を鳴らしてから［更新］を押してください。");
+                }
+                else
+                {
+                    foreach (OverlayCandidateSnapshot c in apps)
+                        OverlayBodyPanel.Children.Add(CreateCandidateRow(c, Icons.AppWindow, actionLabel));
+                }
+            }
+        }
+        else
+        {
+            var vmics = ov.Candidates.Where(c => c.IsVirtualMic).ToList();
+            var ears = ov.Candidates.Where(c => c.IsPlaybackDevice).ToList();
+
+            if (ov.Kind == OverlayKind.AddDestination || vmics.Count > 0 || ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics))
+            {
+                AddOverlaySectionHeader("仮想マイク");
+                if (vmics.Count == 0)
+                {
+                    AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics)
+                        ? "仮想マイクの一覧を取得できませんでした。"
+                        : "仮想マイクが見つかりませんでした。");
+                }
+                else
+                {
+                    foreach (OverlayCandidateSnapshot c in vmics)
+                        OverlayBodyPanel.Children.Add(CreateCandidateRow(c, Icons.VirtualMicArrow, actionLabel));
+                }
+            }
+
+            if (ov.Kind == OverlayKind.AddDestination || ears.Count > 0 || ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices))
+            {
+                AddOverlaySectionHeader("再生機器（自分の耳）");
+                if (ears.Count == 0)
+                {
+                    AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices)
+                        ? "再生機器の一覧を取得できませんでした。"
+                        : "再生機器が見つかりませんでした。");
+                }
+                else
+                {
+                    foreach (OverlayCandidateSnapshot c in ears)
+                        OverlayBodyPanel.Children.Add(CreateCandidateRow(c, Icons.Headphones, actionLabel));
+                }
+            }
+        }
+    }
+
+    private Border CreateOverlayBanner(string message, bool isError)
+    {
+        var text = new TextBlock
+        {
+            Text = message,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        text.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        text.SetResourceReference(TextBlock.ForegroundProperty, isError ? "MuteBrush" : "WarnBrush");
+
+        var border = new Border
+        {
+            Margin = new Thickness(20, 6, 20, 6),
+            Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Child = text
+        };
+        border.SetResourceReference(Border.BackgroundProperty, isError ? "PinkBrush" : "GoldBrush");
+        border.SetResourceReference(Border.BorderBrushProperty, isError ? "MuteBrush" : "WarnBrush");
+        return border;
+    }
+
+    private void AddOverlaySectionHeader(string title)
+    {
+        var tb = new TextBlock
+        {
+            Text = title,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(20, 12, 20, 4)
+        };
+        tb.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+        OverlayBodyPanel.Children.Add(tb);
+    }
+
+    private void AddOverlayEmptyText(string text)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(20, 6, 20, 10)
+        };
+        tb.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+        OverlayBodyPanel.Children.Add(tb);
+    }
+
+    private Border CreateCandidateRow(OverlayCandidateSnapshot cand, Geometry icon, string actionLabel)
+    {
+        var grid = new Grid { Margin = new Thickness(20, 8, 20, 8), MinHeight = 42 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        Viewbox iconEl = Icons.CreateResourceBound(icon, "SubBrush", "IconSizeMedium");
+        Grid.SetColumn(iconEl, 0);
+        grid.Children.Add(iconEl);
+
+        var textPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var nameTb = new TextBlock
+        {
+            Text = cand.DisplayName,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        nameTb.SetResourceReference(TextBlock.FontSizeProperty, "FontBody");
+        nameTb.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        textPanel.Children.Add(nameTb);
+
+        string? detail = cand.DetailText;
+        if (!cand.CanSelect && !cand.IsAlreadyAdded && !string.IsNullOrEmpty(cand.DisabledReason))
+            detail = string.IsNullOrEmpty(detail) ? cand.DisabledReason : $"{detail}・{cand.DisabledReason}";
+
+        if (!string.IsNullOrEmpty(detail))
+        {
+            var detailTb = new TextBlock
+            {
+                Text = detail,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            detailTb.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+            detailTb.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+            textPanel.Children.Add(detailTb);
+        }
+
+        Grid.SetColumn(textPanel, 2);
+        grid.Children.Add(textPanel);
+
+        if (cand.IsAlreadyAdded)
+        {
+            var doneTb = new TextBlock
+            {
+                Text = "追加済み",
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            doneTb.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+            doneTb.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+            Grid.SetColumn(doneTb, 4);
+            grid.Children.Add(doneTb);
+        }
+        else
+        {
+            var btn = new Button
+            {
+                Content = actionLabel,
+                MinWidth = 66,
+                IsEnabled = cand.CanSelect,
+                ToolTip = cand.CanSelect ? $"{cand.DisplayName}を{actionLabel}" : cand.DisabledReason,
+                Cursor = Cursors.Hand
+            };
+            btn.SetResourceReference(StyleProperty, "HeaderButtonStyle");
+            btn.MinHeight = 32;
+            AutomationProperties.SetName(btn, $"{cand.DisplayName}を{actionLabel}");
+            string key = cand.CandidateKey;
+            btn.GotKeyboardFocus += (_, _) =>
+                controller.SetFocus(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: key));
+            btn.Click += (_, _) =>
+            {
+                controller.SelectOverlayCandidate(key);
+                ApplySnapshot(controller.GetSnapshot());
+                SyncWpfKeyboardFocusToSnapshot();
+            };
+            overlayCandidateButtons[key] = btn;
+            Grid.SetColumn(btn, 4);
+            grid.Children.Add(btn);
+        }
+
+        var border = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = grid
+        };
+        border.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
+        return border;
+    }
+
+    // --- In-Window Save Preset As Overlay (keeps StopAll clickable) ---
+    internal void OpenSaveAsOverlay(string initialName)
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        if (snap.Mode == AppMode.Error || snap.Overlay.IsOpen)
+            return;
+
+        preSaveAsFocus = snap.Focus;
+        isSaveAsOverlayOpen = true;
+        lastRenderedOverlay = null;
+        overlayCandidateButtons.Clear();
+        overlayAutoReduceButton = null;
+        OverlayBodyPanel.Children.Clear();
+
+        OverlayTitleText.Text = "プリセットを別名で保存";
+        OverlayRefreshButton.Visibility = Visibility.Collapsed;
+        OverlayFooterHintText.Text = "保存中も上の欄の停止ボタンは使えます。";
+        OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
+
+        var body = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };
+        var prompt = new TextBlock
+        {
+            Text = "プリセットの名前を入力してください。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        prompt.SetResourceReference(TextBlock.FontSizeProperty, "FontBody");
+        prompt.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        body.Children.Add(prompt);
+
+        var input = new TextBox
+        {
+            Text = initialName,
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+        InputMethod.SetIsInputMethodEnabled(input, true);
+        input.SetResourceReference(Control.FontSizeProperty, "FontBody");
+        input.SetResourceReference(Control.BackgroundProperty, "HeadBrush");
+        input.SetResourceReference(Control.ForegroundProperty, "InkBrush");
+        input.SetResourceReference(Control.BorderBrushProperty, "EdgeBrush");
+        input.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                ConfirmSaveAsOverlay();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                CloseSaveAsOverlayInternal(restoreFocus: true);
+                e.Handled = true;
+            }
+        };
+        saveAsInputBox = input;
+        body.Children.Add(input);
+
+        var saveBtn = new Button
+        {
+            Content = "保存する",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            MinWidth = 104,
+            Cursor = Cursors.Hand
+        };
+        saveBtn.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
+        saveBtn.Click += (_, _) => ConfirmSaveAsOverlay();
+        saveAsConfirmButton = saveBtn;
+        body.Children.Add(saveBtn);
+
+        OverlayBodyPanel.Children.Add(body);
+        OverlayVeil.Visibility = Visibility.Visible;
+
+        ApplySnapshot(controller.GetSnapshot());
+        if (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests)
+        {
+            input.Focus();
+            input.SelectAll();
+        }
+    }
+
+    private void ConfirmSaveAsOverlay()
+    {
+        string name = saveAsInputBox?.Text.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(name))
+            return;
+
+        CloseSaveAsOverlayInternal(restoreFocus: true);
+        _ = controller.SavePresetAsync(name).ContinueWith(
+            _ => Dispatcher.BeginInvoke(() => ApplySnapshot(controller.GetSnapshot())),
+            TaskScheduler.Default);
+    }
+
+    private void CloseSaveAsOverlayInternal(bool restoreFocus)
+    {
+        if (!isSaveAsOverlayOpen)
+            return;
+
+        isSaveAsOverlayOpen = false;
+        saveAsInputBox = null;
+        saveAsConfirmButton = null;
+        OverlayBodyPanel.Children.Clear();
+        OverlayVeil.Visibility = Visibility.Collapsed;
+        lastRenderedOverlay = null;
+
+        if (restoreFocus)
+        {
+            controller.SetFocus(preSaveAsFocus);
+            ApplySnapshot(controller.GetSnapshot());
+            if (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests)
+                SyncWpfKeyboardFocusToSnapshot();
+        }
+    }
+
+    private void AnnounceImportantTransitions(AppSnapshot snap, AppSnapshot? prev)
+    {
+        if (prev is null)
+            return;
+
+        // 1. Error entered (Assertive)
+        if (prev.Mode != AppMode.Error && snap.Mode == AppMode.Error)
+        {
+            RaiseLiveAnnouncement(snap.ErrorMessage ?? "エラーが発生しました。", assertive: true);
+            return;
+        }
+
+        // 2. Combine all newly lost/failed sources and destinations so none are dropped.
+        var lossMessages = new List<string>();
+        foreach (SourceSnapshot s in snap.Sources)
+        {
+            SourceSnapshot? old = prev.Sources.FirstOrDefault(x => x.Id == s.Id);
+            if (old is not null &&
+                old.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                s.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            {
+                lossMessages.Add($"{s.Name}は{s.StatusText ?? "利用できなくなりました"}");
+            }
+        }
+        foreach (DestinationSnapshot d in snap.Destinations)
+        {
+            DestinationSnapshot? old = prev.Destinations.FirstOrDefault(x => x.Id == d.Id);
+            if (old is not null &&
+                old.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                d.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            {
+                lossMessages.Add($"{d.Name}は{d.StatusText ?? "利用できなくなりました"}");
+            }
+        }
+        if (lossMessages.Count > 0)
+        {
+            RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
+            return;
+        }
+
+        // 3. Warnings (self-loopback & parent-child)
+        var warnings = new List<string>();
+        var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
+        var dstNames = snap.Destinations.ToDictionary(d => d.Id, d => d.Name);
+
+        foreach (((int sid, int did), CellSnapshot cell) in snap.Cells)
+        {
+            bool hadBefore = prev.Cells.TryGetValue((sid, did), out CellSnapshot? oldCell) && oldCell.HasSelfLoopbackWarning;
+            if (!hadBefore && cell.HasSelfLoopbackWarning)
+            {
+                string sName = srcNames.GetValueOrDefault(sid, "音源");
+                string dName = dstNames.GetValueOrDefault(did, "送り先");
+                warnings.Add(dName.EndsWith("へ", StringComparison.Ordinal)
+                    ? $"注意：{sName}の音が{dName}戻ります"
+                    : $"注意：{sName}の音が{dName}へ戻ります");
+            }
+        }
+
+        bool hadParentChild = prev.Sources.Any(s => s.HasParentChildWarning);
+        bool hasParentChild = snap.Sources.Any(s => s.HasParentChildWarning);
+        if (!hadParentChild && hasParentChild)
+            warnings.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
+
+        if (warnings.Count > 0)
+        {
+            RaiseLiveAnnouncement(string.Join("。", warnings), assertive: false);
+            return;
+        }
+
+        // 4. Notice / Undo
+        if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice)
+            RaiseLiveAnnouncement(snap.Notice, assertive: false);
+        else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
+            RaiseLiveAnnouncement($"{snap.UndoText}。元に戻すことができます。", assertive: false);
+    }
+
+    private void RaiseLiveAnnouncement(string text, bool assertive)
+    {
+        if (assertive)
+            LastAssertiveAnnouncementForTests = text;
+        else
+            LastPoliteAnnouncementForTests = text;
+
+        TextBlock target = assertive ? AssertiveLiveRegion : PoliteLiveRegion;
+        target.Text = text;
+        if (UIElementAutomationPeer.FromElement(target) is AutomationPeer peer)
+            peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        else if (UIElementAutomationPeer.CreatePeerForElement(target) is AutomationPeer created)
+            created.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
+
+    // --- Body-Driven Scroll Synchronization ---
+    private void OnBodyScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        UpdateHeaderScrollbarGutters();
+
+        syncingScrollFromBody = true;
+        try
+        {
+            if (Math.Abs(DestHeaderScrollViewer.HorizontalOffset - BodyScrollViewer.HorizontalOffset) > 0.1)
+                DestHeaderScrollViewer.ScrollToHorizontalOffset(BodyScrollViewer.HorizontalOffset);
+            if (Math.Abs(SourceHeaderScrollViewer.VerticalOffset - BodyScrollViewer.VerticalOffset) > 0.1)
+                SourceHeaderScrollViewer.ScrollToVerticalOffset(BodyScrollViewer.VerticalOffset);
+        }
+        finally
+        {
+            syncingScrollFromBody = false;
+        }
+    }
+
+    private void OnSourceHeaderScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (syncingScrollFromBody)
+            return;
+        if (Math.Abs(SourceHeaderScrollViewer.VerticalOffset - BodyScrollViewer.VerticalOffset) > 0.1)
+            SourceHeaderScrollViewer.ScrollToVerticalOffset(BodyScrollViewer.VerticalOffset);
+    }
+
+    private void OnDestHeaderScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (syncingScrollFromBody)
+            return;
+        if (Math.Abs(DestHeaderScrollViewer.HorizontalOffset - BodyScrollViewer.HorizontalOffset) > 0.1)
+            DestHeaderScrollViewer.ScrollToHorizontalOffset(BodyScrollViewer.HorizontalOffset);
+    }
+
+    private void OnSourceHeaderPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        double step = e.Delta * (48.0 / 120.0);
+        double next = Math.Clamp(BodyScrollViewer.VerticalOffset - step, 0, BodyScrollViewer.ScrollableHeight);
+        BodyScrollViewer.ScrollToVerticalOffset(next);
+        e.Handled = true;
+    }
+
+    private void OnDestHeaderPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        double step = e.Delta * (48.0 / 120.0);
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+        {
+            double nextX = Math.Clamp(BodyScrollViewer.HorizontalOffset - step, 0, BodyScrollViewer.ScrollableWidth);
+            BodyScrollViewer.ScrollToHorizontalOffset(nextX);
+        }
+        else
+        {
+            double nextY = Math.Clamp(BodyScrollViewer.VerticalOffset - step, 0, BodyScrollViewer.ScrollableHeight);
+            BodyScrollViewer.ScrollToVerticalOffset(nextY);
+        }
+        e.Handled = true;
+    }
+
+    private void OnSourceHeaderRequestBringIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        e.Handled = true;
+        if (e.TargetObject is FrameworkElement target)
+            ScrollBodyVerticallyToElement(target, SourceHeaderGrid);
+    }
+
+    private void OnDestHeaderRequestBringIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        e.Handled = true;
+        if (e.TargetObject is FrameworkElement target)
+            ScrollBodyHorizontallyToElement(target, DestHeaderGrid);
+    }
+
+    private void ScrollBodyVerticallyToElement(FrameworkElement target, Visual container)
+    {
+        if (!target.IsDescendantOf(container))
+            return;
+
+        Point topLeft = target.TransformToAncestor(container).Transform(new Point(0, 0));
+        double itemTop = topLeft.Y;
+        double itemBottom = itemTop + target.ActualHeight;
+        double viewTop = BodyScrollViewer.VerticalOffset;
+        double viewBottom = viewTop + BodyScrollViewer.ViewportHeight;
+
+        if (itemTop < viewTop)
+            BodyScrollViewer.ScrollToVerticalOffset(itemTop);
+        else if (itemBottom > viewBottom && BodyScrollViewer.ViewportHeight > 0)
+            BodyScrollViewer.ScrollToVerticalOffset(Math.Clamp(itemBottom - BodyScrollViewer.ViewportHeight, 0, BodyScrollViewer.ScrollableHeight));
+    }
+
+    private void ScrollBodyHorizontallyToElement(FrameworkElement target, Visual container)
+    {
+        if (!target.IsDescendantOf(container))
+            return;
+
+        Point topLeft = target.TransformToAncestor(container).Transform(new Point(0, 0));
+        double itemLeft = topLeft.X;
+        double itemRight = itemLeft + target.ActualWidth;
+        double viewLeft = BodyScrollViewer.HorizontalOffset;
+        double viewRight = viewLeft + BodyScrollViewer.ViewportWidth;
+
+        if (itemLeft < viewLeft)
+            BodyScrollViewer.ScrollToHorizontalOffset(itemLeft);
+        else if (itemRight > viewRight && BodyScrollViewer.ViewportWidth > 0)
+            BodyScrollViewer.ScrollToHorizontalOffset(Math.Clamp(itemRight - BodyScrollViewer.ViewportWidth, 0, BodyScrollViewer.ScrollableWidth));
+    }
+
+    // --- Header & Overlay Button Handlers ---
+    private void OnStartCheckClick(object sender, RoutedEventArgs e)
+    {
+        controller.StartCheck();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnStartSendClick(object sender, RoutedEventArgs e)
+    {
+        controller.StartSend();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnStopSendClick(object sender, RoutedEventArgs e)
+    {
+        controller.StopSend();
+        ApplySnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private void OnStopAllClick(object sender, RoutedEventArgs e)
+    {
+        controller.StopAll();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnReturnToStoppedClick(object sender, RoutedEventArgs e)
+    {
+        controller.ReturnToStoppedFromError();
+        ApplySnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        controller.OpenSettingsOverlay();
+        ApplySnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private void OnAddSourceClick(object sender, RoutedEventArgs e)
+    {
+        controller.OpenAddSourceOverlay();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnAddDestinationClick(object sender, RoutedEventArgs e)
+    {
+        controller.OpenAddDestinationOverlay();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnOverlayRefreshClick(object sender, RoutedEventArgs e)
+    {
+        controller.RefreshOverlay();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnOverlayCloseClick(object sender, RoutedEventArgs e)
+    {
+        if (isSaveAsOverlayOpen)
+        {
+            CloseSaveAsOverlayInternal(restoreFocus: true);
+            return;
+        }
+
+        controller.CloseOverlay();
+        ApplySnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private void OnOverlayBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        // Overlays close only via [閉じる] or Esc (m3-ui.md); swallow clicks so they never reach the table behind.
+        e.Handled = true;
+    }
+
+    private void OnOverlayCardMouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+    private void OnUndoClick(object sender, RoutedEventArgs e)
+    {
+        controller.Undo();
+        ApplySnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private void OnDismissHeadphoneClick(object sender, RoutedEventArgs e)
+    {
+        controller.DismissHeadphoneWarning();
+        ApplySnapshot(controller.GetSnapshot());
+    }
+
+    internal ContextMenu BuildPresetPickerMenu()
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        var menu = new ContextMenu();
+        AttachEmergencyStopToMenu(menu);
+
+        if (snap.PresetNames.Count == 0)
+        {
+            menu.Items.Add(new MenuItem { Header = "保存されたプリセットはありません", IsEnabled = false });
+        }
+        else
+        {
+            foreach (string name in snap.PresetNames)
+            {
+                string preset = name;
+                var item = new MenuItem
+                {
+                    Header = preset,
+                    IsCheckable = true,
+                    IsChecked = string.Equals(snap.PresetName, preset, StringComparison.OrdinalIgnoreCase)
+                };
+                item.Click += (_, _) =>
+                {
+                    _ = controller.LoadPresetAsync(preset).ContinueWith(
+                        _ => Dispatcher.BeginInvoke(() => ApplySnapshot(controller.GetSnapshot())),
+                        TaskScheduler.Default);
+                };
+                menu.Items.Add(item);
+            }
+        }
+
+        return menu;
+    }
+
+    private void OnPresetPickerClick(object sender, RoutedEventArgs e)
+    {
+        ContextMenu menu = BuildPresetPickerMenu();
+        menu.PlacementTarget = PresetPickerButton;
+        menu.IsOpen = true;
+    }
+
+    internal ContextMenu BuildPresetSaveMenu()
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        var menu = new ContextMenu();
+        AttachEmergencyStopToMenu(menu);
+
+        var overwriteItem = new MenuItem
+        {
+            Header = string.IsNullOrWhiteSpace(snap.PresetName)
+                ? "上書き保存"
+                : $"「{snap.PresetName}」に上書き保存",
+            IsEnabled = !string.IsNullOrWhiteSpace(snap.PresetName)
+        };
+        overwriteItem.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(snap.PresetName))
+            {
+                _ = controller.SavePresetAsync(snap.PresetName).ContinueWith(
+                    _ => Dispatcher.BeginInvoke(() => ApplySnapshot(controller.GetSnapshot())),
+                    TaskScheduler.Default);
+            }
+        };
+        menu.Items.Add(overwriteItem);
+
+        var saveAsItem = new MenuItem { Header = "別名で保存..." };
+        saveAsItem.Click += (_, _) => Dispatcher.BeginInvoke(
+            DispatcherPriority.Input,
+            () => OpenSaveAsOverlay(snap.PresetName ?? string.Empty));
+        menu.Items.Add(saveAsItem);
+
+        menu.Items.Add(new Separator());
+
+        var deleteItem = new MenuItem
+        {
+            Header = string.IsNullOrWhiteSpace(snap.PresetName)
+                ? "現在のプリセットを削除"
+                : $"「{snap.PresetName}」を削除",
+            IsEnabled = !string.IsNullOrWhiteSpace(snap.PresetName)
+        };
+        deleteItem.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(snap.PresetName))
+            {
+                _ = controller.DeletePresetAsync(snap.PresetName).ContinueWith(
+                    _ => Dispatcher.BeginInvoke(() => ApplySnapshot(controller.GetSnapshot())),
+                    TaskScheduler.Default);
+            }
+        };
+        menu.Items.Add(deleteItem);
+
+        return menu;
+    }
+
+    private void OnPresetSaveMenuClick(object sender, RoutedEventArgs e)
+    {
+        ContextMenu menu = BuildPresetSaveMenu();
+        menu.PlacementTarget = PresetSaveMenuButton;
+        menu.IsOpen = true;
+    }
+
+    private void AttachEmergencyStopToMenu(ContextMenu menu)
+    {
+        menu.PreviewKeyDown += (_, e) =>
+        {
+            if (SourceHeaderControl.TryHandleMenuEmergencyStop(
+                menu,
+                e.Key,
+                (Keyboard.Modifiers & ModifierKeys.Control) != 0,
+                (Keyboard.Modifiers & ModifierKeys.Shift) != 0,
+                () =>
+                {
+                    controller.StopAll();
+                    ApplySnapshot(controller.GetSnapshot());
+                },
+                e.ImeProcessedKey))
+            {
+                e.Handled = true;
+            }
+        };
+    }
+
+    // --- Keyboard Handling ---
+    internal bool IsInlineRenaming =>
+        sourceHeaders.Values.Any(s => s.IsRenaming) ||
+        destHeaders.Values.Any(d => d.IsRenaming);
+
+    internal FocusedUiTarget ResolveActualFocusTarget(object? focusedElement)
+    {
+        if (focusedElement is null)
+            return new FocusedUiTarget(FocusedUiKind.None);
+
+        if (focusedElement is TextBox)
+            return new FocusedUiTarget(FocusedUiKind.TextInput);
+
+        if (ReferenceEquals(focusedElement, AddSourceButton))
+            return new FocusedUiTarget(FocusedUiKind.AddSourceButton);
+
+        if (ReferenceEquals(focusedElement, AddDestinationButton))
+            return new FocusedUiTarget(FocusedUiKind.AddDestinationButton);
+
+        if (ReferenceEquals(focusedElement, overlayAutoReduceButton))
+            return new FocusedUiTarget(FocusedUiKind.OverlayAutoReduceToggle);
+
+        if (focusedElement is TableCellControl cell)
+            return new FocusedUiTarget(FocusedUiKind.Cell, cell.SourceId, cell.DestinationId);
+
+        if (focusedElement is SourceHeaderControl sh)
+            return sh.IsRenaming
+                ? new FocusedUiTarget(FocusedUiKind.TextInput)
+                : new FocusedUiTarget(FocusedUiKind.SourceHeader, sh.SourceId);
+
+        if (focusedElement is DestinationHeaderControl dh)
+            return dh.IsRenaming
+                ? new FocusedUiTarget(FocusedUiKind.TextInput)
+                : new FocusedUiTarget(FocusedUiKind.DestinationHeader, dh.DestinationId);
+
+        if (focusedElement is DependencyObject dep)
+        {
+            if (IsDescendantOf(dep, OverlayCard))
+                return new FocusedUiTarget(FocusedUiKind.OverlayOther);
+            if (IsDescendantOf(dep, HeaderBar) || IsDescendantOf(dep, ErrorBanner))
+                return new FocusedUiTarget(FocusedUiKind.HeaderControl);
+            if (IsDescendantOf(dep, FooterBar))
+                return new FocusedUiTarget(FocusedUiKind.FooterControl);
+        }
+
+        return new FocusedUiTarget(FocusedUiKind.Other);
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        ModifierKeys mods = Keyboard.Modifiers;
+        bool ctrl = (mods & ModifierKeys.Control) != 0;
+        bool shift = (mods & ModifierKeys.Shift) != 0;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        // Route strictly from Keyboard.FocusedElement so unfocused controls never trigger table shortcuts.
+        if (DispatchKeyDown(key, ctrl, shift, Keyboard.FocusedElement, isRepeat: e.IsRepeat, imeProcessedKey: e.ImeProcessedKey))
+            e.Handled = true;
+    }
+
+    private void OnWindowPreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (DispatchTextInput(e.Text, Keyboard.FocusedElement))
+            e.Handled = true;
+    }
+
+    /// <summary>
+    /// Full key dispatch entrypoint used directly by OnWindowPreviewKeyDown and automated UI tests.
+    /// </summary>
+    internal bool DispatchKeyDown(
+        Key key,
+        bool ctrl,
+        bool shift,
+        object? actualFocusedElement,
+        bool isRepeat = false,
+        Key imeProcessedKey = Key.None)
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        FocusedUiTarget actualFocus = ResolveActualFocusTarget(actualFocusedElement);
+
+        // Handle Region Tab between TopBar, single-stop Table, and Footer.
+        if (key == Key.Tab && !ctrl && !snap.Overlay.IsOpen && !isSaveAsOverlayOpen && snap.Mode != AppMode.Error && actualFocus.Kind != FocusedUiKind.TextInput)
+        {
+            if (TryHandleRegionTab(actualFocusedElement as UIElement, reverse: shift, snap))
+                return true;
+        }
+
+        RoutedKeyAction action = TableKeyboardRouter.RouteKeyDown(
+            key, ctrl, shift, actualFocus, snap.Mode, snap.Overlay.Kind, isSaveAsOverlayOpen, isRepeat, imeProcessedKey);
+
+        return ExecuteRoutedKeyAction(action, actualFocus, snap);
+    }
+
+    internal bool DispatchTextInput(string? text, object? actualFocusedElement)
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        FocusedUiTarget actualFocus = ResolveActualFocusTarget(actualFocusedElement);
+
+        RoutedKeyAction action = TableKeyboardRouter.RouteTextInput(
+            text, actualFocus, snap.Mode, snap.Overlay.Kind, isSaveAsOverlayOpen);
+
+        return ExecuteRoutedKeyAction(action, actualFocus, snap);
+    }
+
+    private bool ExecuteRoutedKeyAction(RoutedKeyAction action, FocusedUiTarget actualFocus, AppSnapshot snap)
+    {
+        switch (action.Kind)
+        {
+            case RoutedKeyActionKind.None:
+                return false;
+
+            case RoutedKeyActionKind.Swallow:
+                return true;
+
+            case RoutedKeyActionKind.StopAll:
+                controller.StopAll();
+                ApplySnapshot(controller.GetSnapshot());
+                return true;
+
+            case RoutedKeyActionKind.CloseOverlay:
+                if (isSaveAsOverlayOpen)
+                    CloseSaveAsOverlayInternal(restoreFocus: true);
+                else
+                {
+                    controller.CloseOverlay();
+                    ApplySnapshot(controller.GetSnapshot());
+                    SyncWpfKeyboardFocusToSnapshot();
+                }
+                return true;
+
+            case RoutedKeyActionKind.MoveOverlayTab:
+                if (isSaveAsOverlayOpen)
+                {
+                    MoveSaveAsOverlayTab(reverse: action.Shift);
+                }
+                else
+                {
+                    controller.MoveOverlayTab(reverse: action.Shift);
+                    ApplySnapshot(controller.GetSnapshot());
+                    SyncWpfKeyboardFocusToSnapshot();
+                }
+                return true;
+
+            case RoutedKeyActionKind.ToggleOverlayAutoReduce:
+                controller.SetAutoReduce(!snap.AutoReduce);
+                ApplySnapshot(controller.GetSnapshot());
+                return true;
+
+            case RoutedKeyActionKind.Undo:
+                if (controller.HandleTableShortcut("Z", ctrl: true))
+                {
+                    ApplySnapshot(controller.GetSnapshot());
+                    SyncWpfKeyboardFocusToSnapshot();
+                    return true;
+                }
+                return false;
+
+            case RoutedKeyActionKind.MoveTableFocus:
+                SyncControllerFocusFromActual(actualFocus);
+                controller.MoveTableFocus(action.Arrow);
+                ApplySnapshot(controller.GetSnapshot());
+                SyncWpfKeyboardFocusToSnapshot();
+                return true;
+
+            case RoutedKeyActionKind.OpenHeaderMenu:
+                if (actualFocus.Kind == FocusedUiKind.SourceHeader && sourceHeaders.TryGetValue(action.TargetPrimaryId, out SourceHeaderControl? shMenu))
+                {
+                    shMenu.OpenMenu();
+                    return true;
+                }
+                if (actualFocus.Kind == FocusedUiKind.DestinationHeader && destHeaders.TryGetValue(action.TargetPrimaryId, out DestinationHeaderControl? dhMenu))
+                {
+                    dhMenu.OpenMenu();
+                    return true;
+                }
+                return false;
+
+            case RoutedKeyActionKind.BeginHeaderRename:
+                if (actualFocus.Kind == FocusedUiKind.SourceHeader && sourceHeaders.TryGetValue(action.TargetPrimaryId, out SourceHeaderControl? shRen))
+                {
+                    shRen.BeginRename();
+                    return true;
+                }
+                if (actualFocus.Kind == FocusedUiKind.DestinationHeader && destHeaders.TryGetValue(action.TargetPrimaryId, out DestinationHeaderControl? dhRen))
+                {
+                    dhRen.BeginRename();
+                    return true;
+                }
+                return false;
+
+            case RoutedKeyActionKind.TableShortcut:
+                // Force controller focus to match the ACTUALLY focused cell/header before dispatching!
+                SyncControllerFocusFromActual(actualFocus);
+                return HandleMappedTableShortcut(action.ShortcutKey!, action.Shift, action.Ctrl);
+
+            case RoutedKeyActionKind.RegionTab:
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private void SyncControllerFocusFromActual(FocusedUiTarget actual)
+    {
+        FocusTarget? target = actual.Kind switch
+        {
+            FocusedUiKind.Cell => new FocusTarget(FocusArea.Cell, actual.PrimaryId, actual.SecondaryId),
+            FocusedUiKind.SourceHeader => new FocusTarget(FocusArea.SourceHeader, actual.PrimaryId),
+            FocusedUiKind.DestinationHeader => new FocusTarget(FocusArea.DestinationHeader, actual.PrimaryId),
+            FocusedUiKind.AddSourceButton => new FocusTarget(FocusArea.AddSourceButton),
+            FocusedUiKind.AddDestinationButton => new FocusTarget(FocusArea.AddDestinationButton),
+            _ => null
+        };
+        if (target is { } t)
+        {
+            lastTableFocus = t;
+            controller.SetFocus(t);
+        }
+    }
+
+    private void MoveSaveAsOverlayTab(bool reverse)
+    {
+        var ring = new List<UIElement>();
+        if (saveAsInputBox is not null) ring.Add(saveAsInputBox);
+        if (saveAsConfirmButton is not null) ring.Add(saveAsConfirmButton);
+        ring.Add(OverlayCloseButton);
+        if (StopSendButton.Visibility == Visibility.Visible && StopSendButton.IsEnabled) ring.Add(StopSendButton);
+        if (StopAllButton.IsEnabled) ring.Add(StopAllButton);
+
+        if (ring.Count == 0)
+            return;
+
+        int idx = ring.FindIndex(el => ReferenceEquals(el, Keyboard.FocusedElement));
+        int next = idx < 0
+            ? (reverse ? ring.Count - 1 : 0)
+            : (reverse ? (idx - 1 + ring.Count) % ring.Count : (idx + 1) % ring.Count);
+        ring[next].Focus();
+    }
+
+    /// <summary>
+    /// Enforces the 3-region Tab ring: TopBar <-> Table (single Tab stop) <-> Footer.
+    /// </summary>
+    internal bool TryHandleRegionTab(UIElement? current, bool reverse, AppSnapshot snap)
+    {
+        List<UIElement> topControls = GetEnabledTopBarTabControls();
+        List<UIElement> footerControls = GetEnabledFooterTabControls();
+
+        FocusedUiTarget curTarget = ResolveActualFocusTarget(current);
+        bool inTable = curTarget.Kind is FocusedUiKind.Cell or FocusedUiKind.SourceHeader or FocusedUiKind.DestinationHeader or FocusedUiKind.AddSourceButton or FocusedUiKind.AddDestinationButton;
+
+        if (inTable)
+        {
+            UIElement? dest = reverse
+                ? (topControls.LastOrDefault() ?? footerControls.LastOrDefault())
+                : (footerControls.FirstOrDefault() ?? topControls.FirstOrDefault());
+            if (dest is not null)
+            {
+                LastRegionTabTargetForTests = dest;
+                dest.Focus();
+                return true;
+            }
+            return false;
+        }
+
+        int topIdx = current is null ? -1 : topControls.IndexOf(current);
+        if (topIdx >= 0)
+        {
+            if (!reverse && topIdx == topControls.Count - 1)
+            {
+                FocusTableEntry(snap);
+                return true;
+            }
+            if (reverse && topIdx == 0)
+            {
+                if (footerControls.Count > 0)
+                {
+                    LastRegionTabTargetForTests = footerControls[^1];
+                    footerControls[^1].Focus();
+                }
+                else
+                {
+                    FocusTableEntry(snap);
+                }
+                return true;
+            }
+            UIElement nextTop = topControls[reverse ? topIdx - 1 : topIdx + 1];
+            LastRegionTabTargetForTests = nextTop;
+            nextTop.Focus();
+            return true;
+        }
+
+        int footIdx = current is null ? -1 : footerControls.IndexOf(current);
+        if (footIdx >= 0)
+        {
+            if (reverse && footIdx == 0)
+            {
+                FocusTableEntry(snap);
+                return true;
+            }
+            if (!reverse && footIdx == footerControls.Count - 1)
+            {
+                if (topControls.Count > 0)
+                {
+                    LastRegionTabTargetForTests = topControls[0];
+                    topControls[0].Focus();
+                }
+                else
+                {
+                    FocusTableEntry(snap);
+                }
+                return true;
+            }
+            UIElement nextFoot = footerControls[reverse ? footIdx - 1 : footIdx + 1];
+            LastRegionTabTargetForTests = nextFoot;
+            nextFoot.Focus();
+            return true;
+        }
+
+        return false;
+    }
+
+    internal FocusTarget ResolveTableEntryFocus(AppSnapshot snap)
+    {
+        // Per m3-ui.md: Empty table enters [＋音源]; otherwise restores last focused cell/header if still valid, else first cell!
+        if (snap.Sources.Count == 0 && snap.Destinations.Count == 0)
+            return new FocusTarget(FocusArea.AddSourceButton);
+
+        if (lastTableFocus.Area == FocusArea.Cell && snap.Cells.ContainsKey((lastTableFocus.PrimaryId, lastTableFocus.SecondaryId)))
+            return lastTableFocus;
+        if (lastTableFocus.Area == FocusArea.SourceHeader && snap.Sources.Any(s => s.Id == lastTableFocus.PrimaryId))
+            return lastTableFocus;
+        if (lastTableFocus.Area == FocusArea.DestinationHeader && snap.Destinations.Any(d => d.Id == lastTableFocus.PrimaryId))
+            return lastTableFocus;
+
+        if (snap.Sources.Count > 0 && snap.Destinations.Count > 0)
+            return new FocusTarget(FocusArea.Cell, snap.Sources[0].Id, snap.Destinations[0].Id);
+        if (snap.Sources.Count > 0)
+            return new FocusTarget(FocusArea.SourceHeader, snap.Sources[0].Id);
+        return new FocusTarget(FocusArea.DestinationHeader, snap.Destinations[0].Id);
+    }
+
+    private void FocusTableEntry(AppSnapshot snap)
+    {
+        FocusTarget entry = ResolveTableEntryFocus(snap);
+        lastTableFocus = entry;
+        controller.SetFocus(entry);
+        ApplySnapshot(controller.GetSnapshot());
+        LastRegionTabTargetForTests = ResolveFocusElementForSnapshot(controller.GetSnapshot());
+        SyncWpfKeyboardFocusToSnapshot();
+    }
+
+    private List<UIElement> GetEnabledTopBarTabControls()
+    {
+        var list = new List<UIElement>();
+        Button[] candidates =
+        [
+            PresetPickerButton,
+            PresetSaveMenuButton,
+            SettingsButton,
+            StartCheckButton,
+            StartSendButton,
+            StopSendButton,
+            StopAllButton
+        ];
+        foreach (Button b in candidates)
+        {
+            if (b.Visibility == Visibility.Visible && b.IsEnabled)
+                list.Add(b);
+        }
+        if (HeadphoneBanner.Visibility == Visibility.Visible && DismissHeadphoneButton.IsEnabled)
+            list.Add(DismissHeadphoneButton);
+        return list;
+    }
+
+    private List<UIElement> GetEnabledFooterTabControls()
+    {
+        var list = new List<UIElement>();
+        if (UndoButton.Visibility == Visibility.Visible && UndoButton.IsEnabled)
+            list.Add(UndoButton);
+        return list;
+    }
+
+    internal bool HandleMappedTableShortcut(string keyName, bool shift, bool ctrl)
+    {
+        AppSnapshot before = controller.GetSnapshot();
+        bool handled = controller.HandleTableShortcut(keyName, shift, ctrl);
+        if (!handled)
+            return false;
+
+        AppSnapshot after = controller.GetSnapshot();
+        ApplySnapshot(after);
+        SyncWpfKeyboardFocusToSnapshot();
+
+        if (keyName is "+" or "-" or "0" &&
+            before.Focus.Area == FocusArea.Cell &&
+            after.Cells.TryGetValue((before.Focus.PrimaryId, before.Focus.SecondaryId), out CellSnapshot? afterCell))
+        {
+            string msg = afterCell.Locked
+                ? $"ロック中のため音量は変わりません（{afterCell.VolumePercent}%）"
+                : $"音量 {afterCell.VolumePercent}%";
+            RaiseLiveAnnouncement(msg, assertive: false);
+        }
+
+        return true;
+    }
+
+    private static bool IsDescendantOf(DependencyObject child, DependencyObject ancestor)
+    {
+        DependencyObject? cur = child;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, ancestor))
+                return true;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return false;
+    }
+
+    internal UIElement? ResolveFocusElementForSnapshot(AppSnapshot snap) => snap.Focus.Area switch
+    {
+        FocusArea.AddSourceButton => AddSourceButton,
+        FocusArea.AddDestinationButton => AddDestinationButton,
+        FocusArea.SourceHeader when sourceHeaders.TryGetValue(snap.Focus.PrimaryId, out SourceHeaderControl? sh) => sh,
+        FocusArea.DestinationHeader when destHeaders.TryGetValue(snap.Focus.PrimaryId, out DestinationHeaderControl? dh) => dh,
+        FocusArea.Cell when cellControls.TryGetValue((snap.Focus.PrimaryId, snap.Focus.SecondaryId), out TableCellControl? c) => c,
+        FocusArea.OverlayRefreshButton => OverlayRefreshButton,
+        FocusArea.OverlayCloseButton => OverlayCloseButton,
+        FocusArea.OverlayAutoReduceToggle => overlayAutoReduceButton,
+        FocusArea.OverlayCandidate when snap.Focus.CandidateKey is not null &&
+            overlayCandidateButtons.TryGetValue(snap.Focus.CandidateKey, out Button? candBtn) => candBtn,
+        FocusArea.StopSendingButton => StopSendButton,
+        FocusArea.StopAllButton => StopAllButton,
+        FocusArea.ReturnToStoppedButton => ErrorReturnToStoppedButton,
+        _ => null
+    };
+
+    private void SyncWpfKeyboardFocusToSnapshot()
+    {
+        AppSnapshot snap = controller.GetSnapshot();
+        UIElement? target = ResolveFocusElementForSnapshot(snap);
+        if (target is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
+            !ReferenceEquals(Keyboard.FocusedElement, target))
+        {
+            target.Focus();
+            if (target is FrameworkElement fe)
+                fe.BringIntoView();
+        }
+    }
+
+    // Internal test accessors
+    internal SourceHeaderControl? GetSourceHeaderForTests(int sourceId) => sourceHeaders.GetValueOrDefault(sourceId);
+    internal DestinationHeaderControl? GetDestHeaderForTests(int destId) => destHeaders.GetValueOrDefault(destId);
+    internal TableCellControl? GetCellForTests(int sourceId, int destId) => cellControls.GetValueOrDefault((sourceId, destId));
+}
