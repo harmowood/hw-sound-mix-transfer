@@ -9,5 +9,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="HwSoundMix.TestTone.Tests" />
     <ProjectReference Include="../HwSoundMix.TestTone/HwSoundMix.TestTone.csproj" />
+    <InternalsVisibleTo Include="HwSoundMix.Mixing.Tests" />
   </ItemGroup>
 </Project>
