@@ -62,15 +62,23 @@ jobs:
         run: |
           # 上流の simpleaudiosample とは別の名前で、このリポジトリのソースだけをビルドする。
           Copy-Item -LiteralPath ..\driver\virtual-mic -Destination .\audio\virtualmic -Recurse
-          .\Build-Samples.ps1 -RunMode NuGet -Samples audio.virtualmic -Configurations ${{ matrix.configuration }} -Platforms x64 -Verbose
-      - name: Check driver and INF outputs
+          # 上流の既定値 /samples は一部の INF 警告を抑制するため、追加オプションを /v に置き換える。
+          .\Build-Samples.ps1 -RunMode NuGet -Samples audio.virtualmic -Configurations ${{ matrix.configuration }} -Platforms x64 -InfOptions '/v' -Verbose
+      - name: Check x64 outputs and run InfVerif
         run: |
-          $outputs = Get-ChildItem .\audio\virtualmic -Recurse -File -Include *.sys,*.inf |
-            Where-Object FullName -Match '\\x64\\'
-          foreach ($ext in '.sys', '.inf') {
-            if (-not ($outputs | Where-Object Extension -EQ $ext)) { throw "Missing $ext" }
-          }
+          $outputs = Get-ChildItem .\audio\virtualmic -Recurse -File -Include HwSoundMixVirtualMic.sys,HwSoundMixVirtualMic.inf |
+            Where-Object FullName -Match '\\x64\\${{ matrix.configuration }}\\'
+          if (-not ($outputs | Where-Object Extension -EQ '.sys')) { throw 'Missing driver' }
+          $inf = $outputs | Where-Object Extension -EQ '.inf' | Select-Object -First 1
+          if (-not $inf) { throw 'Missing INF' }
           $outputs | Select-Object Name, Length
+          $tool = Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter InfVerif.exe |
+            Where-Object FullName -Match '\\(x64|x86)\\' | Sort-Object FullName | Select-Object -First 1
+          if (-not $tool) { throw 'InfVerif.exe not found in the restored WDK' }
+          $report = & $tool.FullName /w /v /provider Harmowood $inf.FullName 2>&1
+          $exitCode = $LASTEXITCODE
+          $report
+          if ($exitCode -ne 0 -or $report -match '\bwarning\s+\d+') { throw 'INF validation failed' }
       - name: Show build diagnostics
         if: failure()
         run: |
