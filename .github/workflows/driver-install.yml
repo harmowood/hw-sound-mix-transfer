@@ -1,0 +1,78 @@
+# 使い捨てのWindows環境でドライバーを導入し、録音と削除まで試す。普段使うPCには何も入れない。
+name: Driver install check
+
+on:
+  push:
+    branches: [claude/project-thread-1r3o54]
+    paths:
+      - .github/workflows/driver-install.yml
+      - tests/driver-install/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.target }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [simpleaudiosample, virtual-mic]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          path: wds
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.target == 'virtual-mic'
+        with:
+          ref: codex/m1-virtual-mic
+          path: mic
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+      - name: Build tools
+        run: |
+          foreach ($project in 'tests/driver-install/Recorder', 'src/HwSoundMix.TestTone.Cli', 'src/HwSoundMix.MicSend.Cli') {
+            dotnet publish $project -c Release -o tools
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Build driver
+        working-directory: wds
+        run: |
+          nuget restore .\packages.config -PackagesDirectory .\packages\
+          $sample = 'simpleaudiosample'
+          if ('${{ matrix.target }}' -eq 'virtual-mic') {
+            Copy-Item ..\mic\driver\virtual-mic .\audio\virtualmic -Recurse
+            $sample = 'virtualmic'
+          }
+          .\Build-Samples.ps1 -RunMode NuGet -Samples "audio.$sample" -Configurations Debug -Platforms x64 -Verbose
+          if (Test-Path _logs) { Get-ChildItem _logs -Recurse -Include *.err | ForEach-Object { Get-Content $_ } }
+      - name: Install, record and remove
+        run: |
+          $devcon = Get-ChildItem wds\packages, "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue |
+            Where-Object FullName -Match '\\x64\\' | Select-Object -First 1
+          if (-not $devcon) { throw 'devcon.exe not found' }
+          $options = if ('${{ matrix.target }}' -eq 'virtual-mic') {
+            @{ PackageRoot = 'wds\audio\virtualmic'; HardwareId = 'ROOT\HwSoundMixVirtualMic'; VirtualMic = $true }
+          } else {
+            @{ PackageRoot = 'wds\audio\simpleaudiosample'; HardwareId = 'ROOT\SimpleAudioSample' }
+          }
+          & .\tests\driver-install\Test-DriverInstall.ps1 @options -Devcon $devcon.FullName -Tools (Resolve-Path tools)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: recordings-${{ matrix.target }}
+          path: ${{ runner.temp }}/recordings/*.wav
+          retention-days: 7
+          if-no-files-found: ignore
