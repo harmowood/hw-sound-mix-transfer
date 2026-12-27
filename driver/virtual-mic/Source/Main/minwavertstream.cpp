@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MS-PL
 #include "definitions.h"
 #include <ks.h>
 #include "endpoints.h"
