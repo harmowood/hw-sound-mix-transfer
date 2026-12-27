@@ -85,6 +85,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 - [ ] A、B、本人のマイクの代わりに区別できる3音を使う。A向けはBと本人、B向けはAと本人、全体は3音すべて。選択外の第4音が混入しないことを確認する。設計は[送り先ごとのミックス](specs/m2-mixer.md)にまとめ、機器につながない部品と単体テストを実装した。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)、[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
 - [ ] 合成前のテストでは無効経路の寄与がゼロであることを検査。録音テストでは実測スペクトル、ピーク、漏れ、遅延、欠落を残す。許容値は測定方法と一緒に決める。[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
 - [ ] ミュート、音量変更、複数音源の同時ピーク、入力形式の違いでクリッピングや古いバッファの再生がないか確認する。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
+- [ ] 物理マイクと、選んだアプリの再生音を取り込み、待ち行列へ渡す。選んでいない音を取り込まず、機器やアプリが失われたら止める。設計は[音の取得](specs/m2-capture.md)。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
 
 ### M3　操作画面と復旧
 
