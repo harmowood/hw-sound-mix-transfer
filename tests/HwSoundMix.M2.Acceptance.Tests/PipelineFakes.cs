@@ -18,16 +18,27 @@ internal sealed class Input : ICaptureStream, IDisposable
     public AudioCapture Capture { get; }
     public long Allocated { get; private set; }
 
-    public Input()
+    private StreamError waitError;
+    public int FactoryCalls { get; private set; }
+    public int Opens { get; private set; }
+    public int Closes { get; private set; }
+    public Action? OnClose { get; set; }
+
+    public Input(bool start = true)
     {
         signals = [command, command];
-        Capture = new AudioCapture(() => this);
-        StartCapture();
+        Capture = new AudioCapture(() =>
+        {
+            FactoryCalls++;
+            return this;
+        });
+        if (start) StartCapture();
     }
 
     public void StartCapture()
     {
         lost = false;
+        waitError = default;
         Capture.Start();
         AwaitReady();
         Assert.AreEqual(CaptureState.Running, Capture.Status.State);
@@ -50,10 +61,18 @@ internal sealed class Input : ICaptureStream, IDisposable
         Assert.AreEqual(CaptureState.Lost, Capture.Status.State);
     }
 
+    public void FailWait(int hr)
+    {
+        waitError = StreamError.FromHResult(hr);
+        command.Set();
+        AwaitReady();
+    }
+
     private void AwaitReady() => Assert.IsTrue(ready.WaitOne(5000), "取得が応答しません");
 
     public StreamError Open(WaitHandle stopSignal, Func<bool> isStopRequested, TimeSpan openTimeout)
     {
+        Opens++;
         signals[0] = stopSignal;
         return default;
     }
@@ -65,6 +84,8 @@ internal sealed class Input : ICaptureStream, IDisposable
         ready.Set();
         if (WaitHandle.WaitAny(signals) == 0)
             return CaptureWaitResult.StopRequested;
+        error = waitError;
+        if (error.IsError) return CaptureWaitResult.Error;
         return lost ? CaptureWaitResult.ProcessExited : CaptureWaitResult.DataReady;
     }
 
@@ -82,7 +103,9 @@ internal sealed class Input : ICaptureStream, IDisposable
     public TimeoutProbeResult ProbeOnTimeout(out StreamError error) => throw new NotSupportedException();
     public void Close()
     {
-        if (lost) ready.Set();
+        Closes++;
+        OnClose?.Invoke();
+        if (lost || waitError.IsError) ready.Set();
     }
 
     public void Dispose()
@@ -139,5 +162,24 @@ internal sealed class Clock : IEngineTimer
     {
         idle.Dispose();
         advance.Dispose();
+    }
+}
+
+internal static class SignalChecks
+{
+    public static readonly float[] A = Tone(500);
+    public static readonly float[] B = Tone(700);
+    public static readonly float[] C = Tone(1100);
+    public static readonly float[] Silence = new float[MixFormat.BlockFrames];
+
+    public static float[] Tone(int hz) => Enumerable.Range(0, MixFormat.BlockFrames)
+        .Select(i => (float)(0.125 * Math.Sin(2 * Math.PI * hz * i / MixFormat.SampleRate))).ToArray();
+
+    public static void Expect(AudioQueue output, float[] expected)
+    {
+        var block = new float[MixFormat.BlockFrames];
+        Array.Fill(block, float.NaN);
+        output.Read(block);
+        CollectionAssert.AreEqual(expected, block);
     }
 }
