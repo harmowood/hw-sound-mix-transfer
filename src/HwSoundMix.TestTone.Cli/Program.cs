@@ -1,0 +1,161 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace HwSoundMix.TestTone.Cli;
+
+internal static class Program
+{
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
+
+    internal static int Run(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
+            return Generate(destination, overwrite, error);
+        if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json))
+            return Analyze(input, minTail, json, output, error);
+
+        error.WriteLine("hwtone generate --out <file> [--force]");
+        error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--json]");
+        return 2;
+    }
+
+    private static bool ParseGenerateOptions(ReadOnlySpan<string> args, out string path, out bool overwrite)
+    {
+        path = "";
+        overwrite = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--force" when !overwrite:
+                    overwrite = true;
+                    break;
+                case "--out" when path.Length == 0 && i + 1 < args.Length && IsFile(args[i + 1]):
+                    path = args[++i];
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return path.Length > 0;
+    }
+
+    private static bool ParseAnalyzeOptions(ReadOnlySpan<string> args, out string path, out double minTail, out bool json)
+    {
+        path = "";
+        minTail = 0;
+        json = false;
+        bool hasTail = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--json" when !json:
+                    json = true;
+                    break;
+                case "--min-tail" when !hasTail && i + 1 < args.Length:
+                    if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out minTail) ||
+                        !double.IsFinite(minTail) || minTail < 0)
+                        return false;
+                    hasTail = true;
+                    break;
+                case var file when path.Length == 0 && IsFile(file):
+                    path = file;
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return path.Length > 0;
+    }
+
+    private static bool IsFile(string argument) =>
+        argument.Length > 0 && !argument.StartsWith("--", StringComparison.Ordinal);
+
+    private static int Generate(string path, bool overwrite, TextWriter error)
+    {
+        try
+        {
+            using var stream = new FileStream(path, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
+            WaveFile.Write(stream, TestToneGenerator.Generate());
+            return 0;
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            error.WriteLine("Could not write WAV. An existing file requires --force.");
+            return 2;
+        }
+    }
+
+    private static int Analyze(string path, double minTail, bool json, TextWriter output, TextWriter error)
+    {
+        WaveInput wave;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            wave = WaveFile.Read(stream);
+        }
+        catch (WaveInputException ex)
+        {
+            return ReportError(ex.Code, json, output, error);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return ReportError("NOT_FOUND", json, output, error);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            return ReportError("BAD_WAV", json, output, error);
+        }
+
+        ChannelAnalysis[] channels = wave.Channels
+            .Select(channel => ToneAnalyzer.Analyze(channel, wave.SampleRate, minTail)).ToArray();
+        bool passed = channels.All(channel => channel.Codes.Count == 0);
+        string result = passed ? "pass" : "fail";
+        if (json)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new { schema = 1, result, wave.SampleRate, channels }, JsonOptions));
+        }
+        else
+        {
+            output.WriteLine(result);
+            for (int i = 0; i < channels.Length; i++)
+            {
+                ChannelAnalysis channel = channels[i];
+                output.WriteLine($"Channel {i + 1}: {(channel.Codes.Count == 0 ? "pass" : string.Join(", ", channel.Codes))}");
+                output.WriteLine($"  level {Format(channel.LevelDbfs, "F1", "dBFS")}, quiet {Format(channel.QuietDb, "F1", "dB")}, " +
+                    $"gap {Format(channel.GapMs, "F0", "ms")}, tail {Format(channel.TailSec, "F3", "s")}");
+                foreach (ToneSegment segment in channel.Segments)
+                {
+                    output.WriteLine($"  tone at {segment.StartMs} ms: {segment.LengthMs} ms, " +
+                        $"{Format(segment.FrequencyHz, "F2", "Hz")}, residual {Format(segment.ResidualDb, "F1", "dB")}");
+                }
+            }
+        }
+        return passed ? 0 : 1;
+    }
+
+    private static string Format(double? value, string format, string unit) =>
+        value is double number ? $"{number.ToString(format, CultureInfo.InvariantCulture)} {unit}" : "n/a";
+
+    private static int ReportError(string code, bool json, TextWriter output, TextWriter error)
+    {
+        if (json)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                schema = 1, result = "error", sampleRate = (int?)null, channels = Array.Empty<ChannelAnalysis>(), error = code
+            }, JsonOptions));
+        }
+        else
+        {
+            error.WriteLine(code);
+        }
+        return 2;
+    }
+
+    private static bool IsFileError(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+}
