@@ -11,24 +11,40 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter output, TextWriter error)
     {
-        if (args is ["generate", "--out", var destination])
-            return Generate(destination, false, error);
-        if (args is ["generate", "--out", var overwriteDestination, "--force"])
-            return Generate(overwriteDestination, true, error);
-
-        if (args.Length >= 2 && args[0] == "analyze" && !args[1].StartsWith("--", StringComparison.Ordinal))
-        {
-            if (ParseAnalyzeOptions(args.AsSpan(2), out double minTail, out bool json))
-                return Analyze(args[1], minTail, json, output, error);
-        }
+        if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
+            return Generate(destination, overwrite, error);
+        if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json))
+            return Analyze(input, minTail, json, output, error);
 
         error.WriteLine("hwtone generate --out <file> [--force]");
         error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--json]");
         return 2;
     }
 
-    private static bool ParseAnalyzeOptions(ReadOnlySpan<string> args, out double minTail, out bool json)
+    private static bool ParseGenerateOptions(ReadOnlySpan<string> args, out string path, out bool overwrite)
     {
+        path = "";
+        overwrite = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--force" when !overwrite:
+                    overwrite = true;
+                    break;
+                case "--out" when path.Length == 0 && i + 1 < args.Length && !IsOption(args[i + 1]):
+                    path = args[++i];
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return path.Length > 0;
+    }
+
+    private static bool ParseAnalyzeOptions(ReadOnlySpan<string> args, out string path, out double minTail, out bool json)
+    {
+        path = "";
         minTail = 0;
         json = false;
         bool hasTail = false;
@@ -45,12 +61,17 @@ internal static class Program
                         return false;
                     hasTail = true;
                     break;
+                case var file when path.Length == 0 && !IsOption(file):
+                    path = file;
+                    break;
                 default:
                     return false;
             }
         }
-        return true;
+        return path.Length > 0;
     }
+
+    private static bool IsOption(string argument) => argument.StartsWith("--", StringComparison.Ordinal);
 
     private static int Generate(string path, bool overwrite, TextWriter error)
     {
@@ -101,12 +122,22 @@ internal static class Program
             output.WriteLine(result);
             for (int i = 0; i < channels.Length; i++)
             {
-                IReadOnlyList<string> codes = channels[i].Codes;
-                output.WriteLine($"Channel {i + 1}: {(codes.Count == 0 ? "pass" : string.Join(", ", codes))}");
+                ChannelAnalysis channel = channels[i];
+                output.WriteLine($"Channel {i + 1}: {(channel.Codes.Count == 0 ? "pass" : string.Join(", ", channel.Codes))}");
+                output.WriteLine($"  level {Format(channel.LevelDbfs, "F1", "dBFS")}, quiet {Format(channel.QuietDb, "F1", "dB")}, " +
+                    $"gap {Format(channel.GapMs, "F0", "ms")}, tail {Format(channel.TailSec, "F3", "s")}");
+                foreach (ToneSegment segment in channel.Segments)
+                {
+                    output.WriteLine($"  tone at {segment.StartMs} ms: {segment.LengthMs} ms, " +
+                        $"{Format(segment.FrequencyHz, "F2", "Hz")}, residual {Format(segment.ResidualDb, "F1", "dB")}");
+                }
             }
         }
         return passed ? 0 : 1;
     }
+
+    private static string Format(double? value, string format, string unit) =>
+        value is double number ? $"{number.ToString(format, CultureInfo.InvariantCulture)} {unit}" : "n/a";
 
     private static int ReportError(string code, bool json, TextWriter output, TextWriter error)
     {
