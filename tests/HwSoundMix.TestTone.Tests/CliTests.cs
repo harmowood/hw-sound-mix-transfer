@@ -141,6 +141,40 @@ public sealed class CliTests
     public void RejectsInvalidTail(string seconds) =>
         Assert.AreEqual(2, Run("analyze", WavePath, "--min-tail", seconds).ExitCode);
 
+    [TestMethod]
+    public void AcceptsOptionsInAnyOrder()
+    {
+        Assert.AreEqual(0, Run("generate", "--force", "--out", WavePath).ExitCode);
+        Assert.AreEqual(0, Run("analyze", "--json", "--min-tail", "0", WavePath).ExitCode);
+    }
+
+    [TestMethod]
+    [DataRow("generate")]
+    [DataRow("generate", "--out")]
+    [DataRow("generate", "--out", "--force")]
+    [DataRow("generate", "--out", "a.wav", "--out", "b.wav")]
+    [DataRow("analyze")]
+    [DataRow("analyze", "a.wav", "b.wav")]
+    [DataRow("analyze", "a.wav", "--min-tail")]
+    [DataRow("analyze", "a.wav", "--unknown")]
+    [DataRow("unknown")]
+    public void RejectsInvalidArguments(params string[] args)
+    {
+        var result = Run(args);
+        Assert.AreEqual(2, result.ExitCode);
+        Assert.Contains("hwtone analyze", result.Error);
+    }
+
+    [TestMethod]
+    public void PrintsMeasurementsWithoutJson()
+    {
+        Assert.AreEqual(0, Run("generate", "--out", WavePath).ExitCode);
+        string output = Run("analyze", WavePath).Output;
+        Assert.Contains("440.00 Hz", output);
+        Assert.Contains("880.00 Hz", output);
+        Assert.Contains("gap 1007 ms", output);
+    }
+
     private void AssertInputError(string code)
     {
         var result = Run("analyze", WavePath, "--json");
