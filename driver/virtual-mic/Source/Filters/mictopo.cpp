@@ -4,11 +4,11 @@ Copyright (c) Microsoft Corporation All Rights Reserved
 
 Module Name:
 
-    micarraytopo.cpp
+    mictopo.cpp
 
 Abstract:
 
-    Implementation of topology miniport for the mic array.
+    Implementation of topology miniport for the microphone.
 
 --*/
 
@@ -18,23 +18,12 @@ Abstract:
 #include "endpoints.h"
 #include "common.h"
 #include "kshelper.h"
-#include "micarraytopo.h"
-#include "micarray1toptable.h"
-
-constexpr float MICARRAY_SENSITIVITY = -46.5f;
-constexpr float MICARRAY_SENSITIVITY2 = -23.5f;
-constexpr float MICARRAY_SNR = 66.0f;
-
-constexpr inline LONG FloatToFixedPoint16_16(float fl)
-{
-    return (static_cast<LONG>((fl) * (65536.0f)));
-}
-
+#include "mictopo.h"
 #pragma code_seg("PAGE")
 
 //=============================================================================
 NTSTATUS
-CreateMicArrayMiniportTopology
+CreateHwMicMiniportTopology
 (
     _Out_           PUNKNOWN* Unknown,
     _In_            REFCLSID,
@@ -80,9 +69,9 @@ Return Value:
     UNREFERENCED_PARAMETER(UnknownAdapter);
     UNREFERENCED_PARAMETER(DeviceContext);
 
-    CMicArrayMiniportTopology* obj =
+    CHwMicMiniportTopology* obj =
         new (PoolFlags, MINTOPORT_POOLTAG)
-        CMicArrayMiniportTopology(UnknownOuter,
+        CHwMicMiniportTopology(UnknownOuter,
             MiniportPair->TopoDescriptor,
             MiniportPair->DeviceMaxChannels,
             MiniportPair->DeviceType);
@@ -96,10 +85,10 @@ Return Value:
     *Unknown = reinterpret_cast<IUnknown*>(obj);
 
     return STATUS_SUCCESS;
-} // CreateMicArrayMiniportTopology
+} // CreateHwMicMiniportTopology
 
 //=============================================================================
-CMicArrayMiniportTopology::~CMicArrayMiniportTopology
+CHwMicMiniportTopology::~CHwMicMiniportTopology
 (
     void
 )
@@ -119,12 +108,12 @@ Return Value:
 {
     PAGED_CODE();
 
-    DPF_ENTER(("[CMicArrayMiniportTopology::~CMicArrayMiniportTopology]"));
-} // ~CMicArrayMiniportTopology
+    DPF_ENTER(("[CHwMicMiniportTopology::~CHwMicMiniportTopology]"));
+} // ~CHwMicMiniportTopology
 
 //=============================================================================
 NTSTATUS
-CMicArrayMiniportTopology::DataRangeIntersection
+CHwMicMiniportTopology::DataRangeIntersection
 (
     _In_        ULONG                   PinId,
     _In_        PKSDATARANGE            ClientDataRange,
@@ -183,7 +172,7 @@ Return Value:
 
 //=============================================================================
 STDMETHODIMP
-CMicArrayMiniportTopology::GetDescription
+CHwMicMiniportTopology::GetDescription
 (
     _Out_ PPCFILTER_DESCRIPTOR* OutFilterDescriptor
 )
@@ -215,7 +204,7 @@ Return Value:
 
 //=============================================================================
 STDMETHODIMP
-CMicArrayMiniportTopology::Init
+CHwMicMiniportTopology::Init
 (
     _In_ PUNKNOWN                 UnknownAdapter,
     _In_ PRESOURCELIST            ResourceList,
@@ -252,7 +241,7 @@ Return Value:
     ASSERT(UnknownAdapter);
     ASSERT(Port_);
 
-    DPF_ENTER(("[CMicArrayMiniportTopology::Init]"));
+    DPF_ENTER(("[CHwMicMiniportTopology::Init]"));
 
     NTSTATUS                    ntStatus;
 
@@ -268,7 +257,7 @@ Return Value:
 
 //=============================================================================
 STDMETHODIMP
-CMicArrayMiniportTopology::NonDelegatingQueryInterface
+CHwMicMiniportTopology::NonDelegatingQueryInterface
 (
     _In_         REFIID                  Interface,
     _COM_Outptr_ PVOID* Object
@@ -324,212 +313,7 @@ Return Value:
 
 //=============================================================================
 NTSTATUS
-CMicArrayMiniportTopology::PropertyHandlerMicArrayGeometry
-(
-    _In_ PPCPROPERTY_REQUEST      PropertyRequest
-)
-/*++
-
-Routine Description:
-
-  Handles ( KSPROPSETID_Audio, KSPROPERTY_AUDIO_MIC_ARRAY_GEOMETRY )
-
-Arguments:
-
-  PropertyRequest -
-
-Return Value:
-
-  NT status code.
-
---*/
-{
-    PAGED_CODE();
-
-    ASSERT(PropertyRequest);
-
-    DPF_ENTER(("[PropertyHandlerMicArrayGeometry]"));
-
-    NTSTATUS    ntStatus = STATUS_INVALID_DEVICE_REQUEST;
-    ULONG       nPinId = (ULONG)-1;
-
-    if (PropertyRequest->InstanceSize >= sizeof(ULONG))
-    {
-        nPinId = *(PULONG(PropertyRequest->Instance));
-
-        if (nPinId == KSPIN_TOPO_MIC_ELEMENTS)
-        {
-            if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
-            {
-                ntStatus =
-                    PropertyHandler_BasicSupport
-                    (
-                        PropertyRequest,
-                        KSPROPERTY_TYPE_BASICSUPPORT | KSPROPERTY_TYPE_GET,
-                        VT_ILLEGAL
-                    );
-            }
-            else
-            {
-                ULONG cElements = 2;
-                ULONG cbNeeded = FIELD_OFFSET(KSAUDIO_MIC_ARRAY_GEOMETRY, KsMicCoord) +
-                    cElements * sizeof(KSAUDIO_MICROPHONE_COORDINATES);
-
-                if (PropertyRequest->ValueSize == 0)
-                {
-                    PropertyRequest->ValueSize = cbNeeded;
-                    ntStatus = STATUS_BUFFER_OVERFLOW;
-                }
-                else if (PropertyRequest->ValueSize < cbNeeded)
-                {
-                    ntStatus = STATUS_BUFFER_TOO_SMALL;
-                }
-                else
-                {
-                    if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
-                    {
-                        PKSAUDIO_MIC_ARRAY_GEOMETRY pMAG = (PKSAUDIO_MIC_ARRAY_GEOMETRY)PropertyRequest->Value;
-                        const SHORT MicArray_45_Degrees = 7854;  // 10000 * pi / 4
-
-                        // fill in mic array geometry fields
-                        pMAG->usVersion = 0x0100;           // Version of Mic array specification (0x0100)
-                        pMAG->usMicArrayType = (USHORT)KSMICARRAY_MICARRAYTYPE_LINEAR;        // Type of Mic Array
-                        pMAG->wVerticalAngleBegin = -MicArray_45_Degrees; // Work Volume Vertical Angle Begin
-                        pMAG->wVerticalAngleEnd = MicArray_45_Degrees; // Work Volume Vertical Angle End
-                        pMAG->wHorizontalAngleBegin = 0;    // Work Volume HorizontalAngle Begin
-                        pMAG->wHorizontalAngleEnd = 0;    // Work Volume HorizontalAngle End
-                        pMAG->usFrequencyBandLo = 100;      // Low end of Freq Range
-                        pMAG->usFrequencyBandHi = 8000;     // High end of Freq Range
-
-                        pMAG->usNumberOfMicrophones = 2;    // Count of microphone coordinate structures to follow.
-
-                        pMAG->KsMicCoord[0].usType = (USHORT)KSMICARRAY_MICTYPE_CARDIOID;
-                        pMAG->KsMicCoord[0].wXCoord = 0;
-                        pMAG->KsMicCoord[0].wYCoord = 100;
-                        pMAG->KsMicCoord[0].wZCoord = 0;
-                        pMAG->KsMicCoord[0].wVerticalAngle = 0;
-                        pMAG->KsMicCoord[0].wHorizontalAngle = 0;
-
-                        pMAG->KsMicCoord[1].usType = (USHORT)KSMICARRAY_MICTYPE_CARDIOID;
-                        pMAG->KsMicCoord[1].wXCoord = 0;
-                        pMAG->KsMicCoord[1].wYCoord = -100;
-                        pMAG->KsMicCoord[1].wZCoord = 0;
-                        pMAG->KsMicCoord[1].wVerticalAngle = 0;
-                        pMAG->KsMicCoord[1].wHorizontalAngle = 0;
-                        ntStatus = STATUS_SUCCESS;
-                    }
-                }
-            }
-        }
-    }
-
-    return ntStatus;
-}
-
-//=============================================================================
-NTSTATUS
-CMicArrayMiniportTopology::PropertyHandlerMicProperties
-(
-    _In_ PPCPROPERTY_REQUEST      PropertyRequest
-)
-/*++
-
-Routine Description:
-
-Handles ( KSPROPSETID_Audio, KSPROPERTY_AUDIO_MIC_SNR )
-Handles ( KSPROPSETID_Audio, KSPROPERTY_AUDIO_MIC_SENSITIVITY2 )
-
-Arguments:
-
-PropertyRequest -
-
-Return Value:
-
-NT status code.
-
---*/
-{
-    PAGED_CODE();
-
-    ASSERT(PropertyRequest);
-
-    DPF_ENTER(("[PropertyHandlerMicProperties]"));
-
-    NTSTATUS    ntStatus = STATUS_INVALID_DEVICE_REQUEST;
-    ULONG       nPinId = (ULONG)-1;
-    KFLOATING_SAVE saveData;
-    NTSTATUS fstatus;
-
-    if (PropertyRequest->InstanceSize >= sizeof(ULONG))
-    {
-        nPinId = *(PULONG(PropertyRequest->Instance));
-
-        if (nPinId == KSPIN_TOPO_MIC_ELEMENTS)
-        {
-            if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
-            {
-                ntStatus =
-                    PropertyHandler_BasicSupport
-                    (
-                        PropertyRequest,
-                        KSPROPERTY_TYPE_BASICSUPPORT | KSPROPERTY_TYPE_GET,
-                        VT_ILLEGAL
-                    );
-            }
-            else
-            {
-                ntStatus =
-                    ValidatePropertyParams
-                    (
-                        PropertyRequest,
-                        sizeof(LONG),
-                        0
-                    );
-
-                if (NT_SUCCESS(ntStatus))
-                {
-                    if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
-                    {
-                        if (PropertyRequest->PropertyItem->Id == KSPROPERTY_AUDIO_MIC_SNR)
-                        {
-                            LONG* micSNR = (LONG*)PropertyRequest->Value;
-                            fstatus = KeSaveFloatingPointState(&saveData);
-                            if (NT_SUCCESS(fstatus))
-                            {
-                                // Return microphone SNR information.
-                                *micSNR = FloatToFixedPoint16_16(MICARRAY_SNR); // convert float dB to fixed point arithmetic
-                                KeRestoreFloatingPointState(&saveData);
-                            }
-                            ntStatus = STATUS_SUCCESS;
-                        }
-                        else if (PropertyRequest->PropertyItem->Id == KSPROPERTY_AUDIO_MIC_SENSITIVITY2)
-                        {
-                            LONG* micSensitivity2 = (LONG*)PropertyRequest->Value;
-                            fstatus = KeSaveFloatingPointState(&saveData);
-                            if (NT_SUCCESS(fstatus))
-                            {
-                                // Return microphone SNR information.
-                                *micSensitivity2 = FloatToFixedPoint16_16(MICARRAY_SENSITIVITY2); // convert float dB to fixed point arithmetic
-                                KeRestoreFloatingPointState(&saveData);
-                            }
-                            ntStatus = STATUS_SUCCESS;
-                        }
-                    }
-                    else
-                    {
-                        ntStatus = STATUS_INVALID_DEVICE_REQUEST;
-                    }
-                }
-            }
-        }
-    }
-
-    return ntStatus;
-}
-
-//=============================================================================
-NTSTATUS
-CMicArrayMiniportTopology::PropertyHandlerJackDescription
+CHwMicMiniportTopology::PropertyHandlerJackDescription
 (
     _In_ PPCPROPERTY_REQUEST      PropertyRequest
 )
@@ -562,7 +346,7 @@ Return Value:
     {
         nPinId = *(PULONG(PropertyRequest->Instance));
 
-        if (nPinId == KSPIN_TOPO_MIC_ELEMENTS)
+        if (nPinId == KSPIN_TOPO_MIC)
         {
             if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
             {
@@ -597,7 +381,7 @@ Return Value:
                         pMI->Size = cbNeeded;
                         pMI->Count = 1;
 
-                        pDesc->ChannelMapping = 0;                // Don't specify channel mask for array mic
+                        pDesc->ChannelMapping = KSAUDIO_SPEAKER_MONO;
                         pDesc->Color = 0x00000000;       // Black.  This is an integrated device
                         pDesc->ConnectionType = eConnTypeUnknown; // Integrated.
                         pDesc->GenLocation = eGenLocPrimaryBox;
@@ -617,7 +401,7 @@ Return Value:
 
 //=============================================================================
 NTSTATUS
-CMicArrayMiniportTopology::PropertyHandlerJackDescription2
+CHwMicMiniportTopology::PropertyHandlerJackDescription2
 (
     _In_ PPCPROPERTY_REQUEST      PropertyRequest
 )
@@ -650,7 +434,7 @@ Return Value:
     {
         nPinId = *(PULONG(PropertyRequest->Instance));
 
-        if (nPinId == KSPIN_TOPO_MIC_ELEMENTS)
+        if (nPinId == KSPIN_TOPO_MIC)
         {
             if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
             {
@@ -688,7 +472,7 @@ Return Value:
                         RtlZeroMemory(pDesc, sizeof(KSJACK_DESCRIPTION2));
 
                         //
-                        // Specifies the lower 16 bits of the DWORD parameter. This parameter indicates whether 
+                        // Specifies the lower 16 bits of the DWORD parameter. This parameter indicates whether
                         // the jack is currently active, streaming, idle, or hardware not ready.
                         //
                         pDesc->DeviceStateInfo = 0;
@@ -696,18 +480,18 @@ Return Value:
                         //
                         // From MSDN:
                         // "If an audio device lacks jack presence detection, the IsConnected member of
-                        // the KSJACK_DESCRIPTION structure must always be set to TRUE. To remove the 
-                        // ambiguity that results from this dual meaning of the TRUE value for IsConnected, 
-                        // a client application can call IKsJackDescription2::GetJackDescription2 to read 
+                        // the KSJACK_DESCRIPTION structure must always be set to TRUE. To remove the
+                        // ambiguity that results from this dual meaning of the TRUE value for IsConnected,
+                        // a client application can call IKsJackDescription2::GetJackDescription2 to read
                         // the JackCapabilities flag of the KSJACK_DESCRIPTION2 structure. If this flag has
-                        // the JACKDESC2_PRESENCE_DETECT_CAPABILITY bit set, it indicates that the endpoint 
-                        // does in fact support jack presence detection. In that case, the return value of 
+                        // the JACKDESC2_PRESENCE_DETECT_CAPABILITY bit set, it indicates that the endpoint
+                        // does in fact support jack presence detection. In that case, the return value of
                         // the IsConnected member can be interpreted to accurately reflect the insertion status
                         // of the jack."
                         //
                         // Bit definitions:
                         // 0x00000001 - JACKDESC2_PRESENCE_DETECT_CAPABILITY
-                        // 0x00000002 - JACKDESC2_DYNAMIC_FORMAT_CHANGE_CAPABILITY 
+                        // 0x00000002 - JACKDESC2_DYNAMIC_FORMAT_CHANGE_CAPABILITY
                         //
                         pDesc->JackCapabilities = 0;
 
@@ -723,7 +507,7 @@ Return Value:
 
 //=============================================================================
 NTSTATUS
-PropertyHandler_MicArrayTopoFilter
+PropertyHandler_HwMicTopoFilter
 (
     _In_ PPCPROPERTY_REQUEST      PropertyRequest
 )
@@ -747,30 +531,15 @@ Return Value:
 
     ASSERT(PropertyRequest);
 
-    DPF_ENTER(("[PropertyHandler_MicArrayTopoFilter]"));
+    DPF_ENTER(("[PropertyHandler_HwMicTopoFilter]"));
 
-    // PropertryRequest structure is filled by portcls. 
+    // PropertryRequest structure is filled by portcls.
     // MajorTarget is a pointer to miniport object for miniports.
     //
     NTSTATUS            ntStatus = STATUS_INVALID_DEVICE_REQUEST;
-    PCMicArrayMiniportTopology  pMiniport = (PCMicArrayMiniportTopology)PropertyRequest->MajorTarget;
+    PCHwMicMiniportTopology  pMiniport = (PCHwMicMiniportTopology)PropertyRequest->MajorTarget;
 
-    if (IsEqualGUIDAligned(*PropertyRequest->PropertyItem->Set, KSPROPSETID_Audio))
-    {
-        if (PropertyRequest->PropertyItem->Id == KSPROPERTY_AUDIO_MIC_ARRAY_GEOMETRY)
-        {
-            ntStatus = pMiniport->PropertyHandlerMicArrayGeometry(PropertyRequest);
-        }
-        else if (PropertyRequest->PropertyItem->Id == KSPROPERTY_AUDIO_MIC_SENSITIVITY2)
-        {
-            ntStatus = pMiniport->PropertyHandlerMicProperties(PropertyRequest);
-        }
-        else if (PropertyRequest->PropertyItem->Id == KSPROPERTY_AUDIO_MIC_SNR)
-        {
-            ntStatus = pMiniport->PropertyHandlerMicProperties(PropertyRequest);
-        }
-    }
-    else if (IsEqualGUIDAligned(*PropertyRequest->PropertyItem->Set, KSPROPSETID_Jack))
+    if (IsEqualGUIDAligned(*PropertyRequest->PropertyItem->Set, KSPROPSETID_Jack))
     {
         if (PropertyRequest->PropertyItem->Id == KSPROPERTY_JACK_DESCRIPTION)
         {
@@ -784,41 +553,5 @@ Return Value:
 
     return ntStatus;
 } // PropertyHandler_TopoFilter
-
-//=============================================================================
-NTSTATUS
-PropertyHandler_MicArrayTopology
-(
-    _In_ PPCPROPERTY_REQUEST      PropertyRequest
-)
-/*++
-
-Routine Description:
-
-  Redirects property request to miniport object
-
-Arguments:
-
-  PropertyRequest -
-
-Return Value:
-
-  NT status code.
-
---*/
-{
-    PAGED_CODE();
-
-    ASSERT(PropertyRequest);
-
-    DPF_ENTER(("[PropertyHandler_MicArrayTopology]"));
-
-    // PropertryRequest structure is filled by portcls. 
-    // MajorTarget is a pointer to miniport object for miniports.
-    //
-    PCMicArrayMiniportTopology pMiniport = (PCMicArrayMiniportTopology)PropertyRequest->MajorTarget;
-
-    return pMiniport->PropertyHandlerGeneric(PropertyRequest);
-} // PropertyHandler_MicArrayTopology
 
 #pragma code_seg()

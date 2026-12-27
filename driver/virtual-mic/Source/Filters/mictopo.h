@@ -5,16 +5,16 @@ Copyright (c) Microsoft Corporation All Rights Reserved
 
 Module Name:
 
-    micarraytopo.h
+    mictopo.h
 
 Abstract:
 
-    Declaration of mic array topology miniport.
+    Declaration of microphone topology miniport.
 
 --*/
 
-#ifndef _SIMPLEAUDIOSAMPLE_MICARRAYTOPO_H_
-#define _SIMPLEAUDIOSAMPLE_MICARRAYTOPO_H_
+#ifndef _SIMPLEAUDIOSAMPLE_HWMICTOPO_H_
+#define _SIMPLEAUDIOSAMPLE_HWMICTOPO_H_
 
 #include "basetopo.h"
 
@@ -23,18 +23,18 @@ Abstract:
 //=============================================================================
 
 ///////////////////////////////////////////////////////////////////////////////
-// CMicArrayMiniportTopology 
-//   
+// CHwMicMiniportTopology
+//
 
 #pragma code_seg()
-class CMicArrayMiniportTopology :
+class CHwMicMiniportTopology :
     public CMiniportTopologySimpleAudioSample,
     public IMiniportTopology,
     public CUnknown
 {
 public:
     DECLARE_STD_UNKNOWN();
-    CMicArrayMiniportTopology
+    CHwMicMiniportTopology
     (
         _In_opt_    PUNKNOWN                UnknownOuter,
         _In_        PCFILTER_DESCRIPTOR* FilterDesc,
@@ -45,22 +45,12 @@ public:
         CMiniportTopologySimpleAudioSample(FilterDesc, DeviceMaxChannels),
         m_DeviceType(DeviceType)
     {
-        ASSERT(m_DeviceType == eMicArrayDevice1);
+        ASSERT(m_DeviceType == eHwMicDevice);
     }
 
-    ~CMicArrayMiniportTopology();
+    ~CHwMicMiniportTopology();
 
     IMP_IMiniportTopology;
-
-    NTSTATUS            PropertyHandlerMicArrayGeometry
-    (
-        _In_ PPCPROPERTY_REQUEST  PropertyRequest
-    );
-
-    NTSTATUS            PropertyHandlerMicProperties
-    (
-        _In_ PPCPROPERTY_REQUEST  PropertyRequest
-    );
 
     NTSTATUS            PropertyHandlerJackDescription
     (
@@ -77,11 +67,11 @@ protected:
 
 };
 
-typedef CMicArrayMiniportTopology* PCMicArrayMiniportTopology;
+typedef CHwMicMiniportTopology* PCHwMicMiniportTopology;
 
 
 NTSTATUS
-CreateMicArrayMiniportTopology(
+CreateHwMicMiniportTopology(
     _Out_           PUNKNOWN* Unknown,
     _In_            REFCLSID,
     _In_opt_        PUNKNOWN                                UnknownOuter,
@@ -91,7 +81,6 @@ CreateMicArrayMiniportTopology(
     _In_            PENDPOINT_MINIPAIR                      MiniportPair
 );
 
-NTSTATUS PropertyHandler_MicArrayTopoFilter(_In_ PPCPROPERTY_REQUEST PropertyRequest);
-NTSTATUS PropertyHandler_MicArrayTopology(_In_ PPCPROPERTY_REQUEST PropertyRequest);
+NTSTATUS PropertyHandler_HwMicTopoFilter(_In_ PPCPROPERTY_REQUEST PropertyRequest);
 
-#endif // _SIMPLEAUDIOSAMPLE_MICARRAYTOPO_H_
+#endif // _SIMPLEAUDIOSAMPLE_HWMICTOPO_H_
