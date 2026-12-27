@@ -125,6 +125,68 @@ internal static class ProcessTree
         return apps;
     }
 
+    public static ProcessRelation GetRelation(
+        ProcessKey first,
+        ProcessKey second,
+        IReadOnlyDictionary<int, ProcessNode> processes)
+    {
+        if (first == second)
+            return ProcessRelation.Unrelated;
+
+        bool? firstDescendsFromSecond = TryIsDescendant(first, second, processes);
+        if (firstDescendsFromSecond == true)
+            return ProcessRelation.Related;
+
+        bool? secondDescendsFromFirst = TryIsDescendant(second, first, processes);
+        if (secondDescendsFromFirst == true)
+            return ProcessRelation.Related;
+
+        if (firstDescendsFromSecond is null || secondDescendsFromFirst is null)
+            return ProcessRelation.Unknown;
+
+        return ProcessRelation.Unrelated;
+    }
+
+    private static bool? TryIsDescendant(
+        ProcessKey child,
+        ProcessKey ancestor,
+        IReadOnlyDictionary<int, ProcessNode> processes)
+    {
+        if (ancestor.StartTime > child.StartTime)
+            return false;
+
+        if (!processes.TryGetValue(child.ProcessId, out ProcessNode current))
+            return null;
+        if (!current.IsAlive || current.StartTime != child.StartTime)
+            return null;
+
+        var visited = new HashSet<ProcessKey> { child };
+
+        while (true)
+        {
+            if (current.StartTime < ancestor.StartTime)
+                return false;
+
+            int parentPid = current.ParentProcessId;
+            if (parentPid < 0)
+                return null;
+            if (parentPid == 0)
+                return false;
+            if (!processes.TryGetValue(parentPid, out ProcessNode parent))
+                return null;
+            if (!parent.IsAlive || parent.StartTime > current.StartTime)
+                return null;
+
+            var parentKey = new ProcessKey(parent.ProcessId, parent.StartTime);
+            if (parentKey == ancestor)
+                return true;
+            if (!visited.Add(parentKey))
+                return null;
+
+            current = parent;
+        }
+    }
+
     internal static string ExtractFileName(string? path)
     {
         if (string.IsNullOrEmpty(path))

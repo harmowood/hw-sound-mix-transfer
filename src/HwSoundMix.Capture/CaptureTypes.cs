@@ -6,6 +6,13 @@ public readonly record struct ProcessKey(int ProcessId, long StartTime);
 
 public sealed record PlayingApp(ProcessKey Key, string Name);
 
+public enum ProcessRelation
+{
+    Unknown,
+    Unrelated,
+    Related
+}
+
 public enum CaptureState
 {
     Stopped,
