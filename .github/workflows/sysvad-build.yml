@@ -1,44 +1,17 @@
-# M0の試行用。GitHubのWindows環境で、テスト音プログラムの2候補とSysVADのビルドを確かめる。
+# WDKの環境確認用。MicrosoftのSysVADサンプルを、ソースを取り込まずにビルドする。
 # ドライバーの導入は行わない。
-name: M0 Windows trial
+name: SysVAD build check
 
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/charming-pasteur-r06cj0]
-    paths: [.github/workflows/m0-windows-trial.yml]
 
 permissions:
   contents: read
 
 jobs:
-  test-tone:
-    strategy:
-      fail-fast: false
-      matrix:
-        branch: [m0/test-tone-codex, m0/test-tone-antigravity]
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.branch }}
-          persist-credentials: false
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
-        with:
-          global-json-file: global.json
-      - run: dotnet --version
-      - run: dotnet test
-      - name: Generate and analyze
-        run: |
-          dotnet run --project src/HwSoundMix.TestTone.Cli -- generate --out tone.wav
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze tone.wav --json
-          exit $LASTEXITCODE
-
   sysvad:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +23,7 @@ jobs:
         run: nuget restore .\packages.config -PackagesDirectory .\packages\
       - name: Build SysVAD (Debug, x64)
         run: .\Build-Samples.ps1 -Samples audio.sysvad -Configurations Debug -Platforms x64 -Verbose
-      - name: Show build log
+      - name: Show errors and warnings
         if: always()
         run: Get-ChildItem _logs -Include *.err,*.wrn,*.csv -Recurse | ForEach-Object { "== $($_.Name)"; Get-Content $_ }
       - name: List outputs

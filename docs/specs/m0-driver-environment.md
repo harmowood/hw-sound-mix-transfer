@@ -30,7 +30,22 @@ Visual Studio 2026用のこの構成には、C++のデスクトップ開発とWi
 - x64/x86、ARM64、ARM64EC用のビルドツールとSpectre対策ライブラリ
 - Spectre対策版のATLとMFC
 
-構成ファイルは更新されることがある。実行前に内容を読み、実際に入った版を記録する。SysVADのサンプルページはVisual Studio 2019用の部品を挙げているが [6]、現在のソースは上の構成と同じリポジトリにある。Visual Studio 2026でビルドできるかは未確認。
+構成ファイルは更新されることがある。実行前に内容を読み、実際に入った版を記録する。SysVADのサンプルページはVisual Studio 2019用の部品を挙げているが [6]、現在のソースは上の構成と同じリポジトリにある。この構成を入れたPCでのビルドは未確認。
+
+## GitHub Actionsでのビルド
+
+C#のテストとドライバーのビルドには、GitHubのWindows環境を使う。自分のPCにVisual StudioやWDKを入れなくてもビルドできる。ドライバーの導入、OSの再起動、録音の試験には使わない。
+
+2026-12-27に、SysVAD（コミット bc62075）のDebug・x64が警告とエラーなしでビルドできた [10]。
+
+| 項目 | 使った版 |
+| --- | --- |
+| 実行環境 | `windows-2025-vs2026`、イメージ 20261213.340.1 |
+| Visual Studio | Enterprise 2026 18.13.0 |
+| WDK、Windows SDK | 10.0.28000.3231（NuGetパッケージ） |
+
+- ビルドにはサンプル付属の `Build-Samples.ps1` を使う。MSBuildを直接呼ぶと、`stampinf.exe` が見つからず失敗した。サブモジュールの `wil` も必要。
+- 再確認するときは、GitHubのActions画面で `SysVAD build check` を手動で実行する。
 
 ## テスト環境の条件
 
@@ -64,7 +79,7 @@ Visual Studio 2026用のこの構成には、C++のデスクトップ開発とWi
 ## 未確認事項
 
 - 実際に入るWindows SDKのQFE値。
-- SysVADをVisual Studio 2026とWDK 28000でビルドできるか。
+- 自分のPCに入れたVisual Studio 2026 CommunityとWDKで、SysVADをビルドできるか。
 - 仮想マシンで録音デバイスの試験が十分にできるか。できても実機での確認は別に行う。
 
 ## 出典
@@ -78,3 +93,4 @@ Visual Studio 2026用のこの構成には、C++のデスクトップ開発とWi
 7. [TESTSIGNING boot configuration option](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option)（2025-04-23更新）
 8. [Installing a test certificate on a test computer](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-test-certificate-on-a-test-computer)（2025-03-25更新）
 9. [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)（2025-11-12更新）
+10. [SysVADの試行ビルド](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52076570837)（2026-12-27実行。ログは一定期間後に消える）
