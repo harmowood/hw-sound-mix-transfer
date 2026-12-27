@@ -56,6 +56,20 @@ public sealed class AudioQueue
         }
     }
 
+    public void Flush()
+    {
+        lock (gate)
+        {
+            if (!running)
+                return;
+
+            head = 0;
+            count = 0;
+            buffering = true;
+            initialBuffering = true;
+        }
+    }
+
     public void Write(int session, ReadOnlySpan<float> samples)
     {
         lock (gate)

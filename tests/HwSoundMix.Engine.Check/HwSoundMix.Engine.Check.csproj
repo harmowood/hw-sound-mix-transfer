@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../HwSoundMix.Capture.Check/TonePlayer.cs" Link="TonePlayer.cs" />
+    <ProjectReference Include="../../src/HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
+    <ProjectReference Include="../../src/HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
+    <ProjectReference Include="../../src/HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+  </ItemGroup>
+</Project>

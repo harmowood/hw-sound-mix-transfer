@@ -144,6 +144,28 @@ public sealed class Mixer
         }
     }
 
+    public void ResetSource(int source)
+    {
+        if ((uint)source >= (uint)sources)
+            throw new ArgumentOutOfRangeException(nameof(source));
+
+        Array.Clear(lastGain, source * outputs, outputs);
+    }
+
+    public void ResetOutput(int output)
+    {
+        if ((uint)output >= (uint)outputs)
+            throw new ArgumentOutOfRangeException(nameof(output));
+
+        for (int s = 0; s < sources; s++)
+            lastGain[s * outputs + output] = 0f;
+
+        Array.Clear(held, output * MixFormat.BlockFrames, MixFormat.BlockFrames);
+        prevPeak[output] = 0f;
+        Volatile.Write(ref prevB[output], 1f);
+        Interlocked.Exchange(ref clippedFrames[output], 0);
+    }
+
     public OutputStats GetStats(int output)
     {
         if ((uint)output >= (uint)outputs)

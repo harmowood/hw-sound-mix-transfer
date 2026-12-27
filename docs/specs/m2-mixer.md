@@ -75,6 +75,8 @@ public sealed class Mixer
     public void Apply(MixSettings settings);        // どのスレッドからでもよい
     public void Process(ReadOnlySpan<float> inputs, Span<float> outputs);
     public void Reset();                            // Process と同時に呼ばない
+    public void ResetSource(int source);            // その音源の全経路の from を0に戻す。Process と同時に呼ばない
+    public void ResetOutput(int output);            // その出力について Reset と同じ内容を戻す。Process と同時に呼ばない
     public OutputStats GetStats(int output);        // どのスレッドからでもよい
 }
 
@@ -84,6 +86,7 @@ public sealed class AudioQueue                      // すべてのメンバー�
 {
     public int Start();                             // 空にして動かし、新しい番号を返す
     public void Stop();
+    public void Flush();                            // 空にし、960フレームたまるまで無音を返す。番号と統計は変えない
     public void Write(int session, ReadOnlySpan<float> samples);
     public void Read(Span<float> block);            // 長さは480だけ。必ず全体を書く
     public QueueStats Stats { get; }
@@ -150,6 +153,7 @@ public static class SampleConverter
 | `Read`、残りが4,800を超える | 古い音を捨てて960まで減らし、捨てた数を数えてから渡す。止まった後に、大きな遅れが残り続けるのを防ぐ |
 | `Read`、残りが480未満 | ある分を渡し、残りは0にする。再び960たまるまで無音を返す |
 | `Stop` | 空にして停止する。`SilenceFrames` と `DroppedFrames` は次の `Start` まで残す |
+| `Flush` | 動作中なら空にし、`Start` の直後と同じように960フレームたまるまで無音を返す。番号と統計は変えず、捨てた数にも、補った無音にも数えない。停止中は何もしない |
 
 `SilenceFrames` は、足りずに補った分と、その後に960たまるのを待つ間の無音を数える。`Start` 直後に960たまるのを待つ間は数えない。
 
