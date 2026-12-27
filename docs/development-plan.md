@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　企画、技術選定、AIの役割分担の仮決めまで完了。実装・実機検証は未着手。最初の作業は M0 の環境確認と M1 のテスト音の仕様決め。
+**現在地（2026-12-27）**　企画、技術選定、AIの役割分担の仮決め、M0のテスト音プログラムの仕様まで完了。実装・実機検証は未着手。次の作業は M0 の環境確認と、[仕様](specs/m0-test-tone.md)に基づくテスト音プログラムの実装。
 
 ## 利用者と範囲
 
@@ -28,10 +28,10 @@
 
 | 段階 | 設計 | 実装 | 受け入れテスト | レビュー | 本人が行うこと | 次へ進む条件 |
 | --- | --- | --- | --- | --- | --- | --- |
-| M0 環境 | Claude Code | Codex | Antigravity | Claude Code | 検証環境の用意 | 記録した手順でビルドを再現できる |
+| M0 環境 | Claude Code | Codex（テスト音はAntigravityと比較） | Antigravity（テスト音はClaude Code） | Claude Code | 検証環境の用意 | 記録した手順でビルドを再現できる |
 | M1 仮想マイク | Claude Code | Codex | Antigravity | Claude Code | 導入の了承、録音、削除 | 録音・異常終了・復元の全項目に合格 |
 | M2 相互転送 | Claude Code | Codex | Antigravity | Claude Code | 録音と漏れの確認 | 選択外の音が混入しない |
-| M3 画面・復旧 | Claude Code | Codex | Antigravity | Antigravity（音声停止と復旧はClaude Code） | 操作の確認 | 緊急停止と機器喪失の試験に合格 |
+| M3 画面・復旧 | Claude Code | 画面はAntigravity、停止・復旧はCodex | 画面はCodex、停止・復旧はAntigravity | Claude Code | 操作の確認 | 緊急停止と機器喪失の試験に合格 |
 | M4 5アプリ・録音 | Claude Code | Codex | Antigravity | Claude Code | 参加者の同意、15分間の実測 | ずれ・音切れなどが決めた許容値内 |
 
 M1に合格するか、既存の仮想デバイスを使う案への切り替えを決めるまで、M3以降に着手しない。M2の合成処理はドライバーに依存しないため、M1と並行して進めてよい。
@@ -41,7 +41,7 @@ M1に合格するか、既存の仮想デバイスを使う案への切り替え
 - [ ] 検証用Windowsの版、CPUアーキテクチャ、Visual Studio、.NET SDK、Windows SDK、[WDK](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)の組み合わせを決め、実際に試したビルド手順を記録する。
 - [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。
 - [ ] [SysVAD](https://github.com/microsoft/Windows-driver-samples/tree/main/audio/sysvad)の参照範囲を決める。コードを取り込む前に[MS-PL](https://github.com/microsoft/Windows-driver-samples/blob/main/LICENSE)と各ファイルの表示を確認する。
-- [ ] テスト音の生成・判定プログラムをC#で作る。M1の440 Hz・無音・880 Hzを生成し、録音したWAVの順序・長さ・周波数を判定する。[AIの役割分担](ai-roles.md)の最初の比較課題にも使う。
+- [ ] [テスト音プログラムの仕様](specs/m0-test-tone.md)に従い、生成・判定プログラムをC#で作る。M1の440 Hz・無音・880 Hzを生成し、録音したWAVの順序・長さ・周波数、欠落、停止後の再送を判定する。
 
 ### M1　仮想マイク1本を通す
 
