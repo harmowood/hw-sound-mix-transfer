@@ -1,0 +1,58 @@
+# M0の試行用。GitHubのWindows環境で、テスト音プログラムの2候補とSysVADのビルドを確かめる。
+# ドライバーの導入は行わない。
+name: M0 Windows trial
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/charming-pasteur-r06cj0]
+    paths: [.github/workflows/m0-windows-trial.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test-tone:
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [m0/test-tone-codex, m0/test-tone-antigravity]
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.branch }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+      - run: dotnet --version
+      - run: dotnet test
+      - name: Generate and analyze
+        run: |
+          dotnet run --project src/HwSoundMix.TestTone.Cli -- generate --out tone.wav
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze tone.wav --json
+          exit $LASTEXITCODE
+
+  sysvad:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          persist-credentials: false
+      - name: Restore WDK and SDK
+        run: nuget restore .\packages.config -PackagesDirectory .\packages\
+      - name: Build SysVAD (Debug, x64)
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -property catalog_productDisplayVersion
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild audio\sysvad\sysvad.sln /m /p:Configuration=Debug /p:Platform=x64 /verbosity:minimal
+          exit $LASTEXITCODE
+      - name: List outputs
+        run: Get-ChildItem audio\sysvad -Recurse -Include *.sys,*.cat,*.inf,*.cer | Where-Object FullName -Match '\\x64\\' | Select-Object Name, Length
