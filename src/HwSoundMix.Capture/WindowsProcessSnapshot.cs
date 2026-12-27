@@ -6,7 +6,27 @@ internal static unsafe class WindowsProcessSnapshot
 {
     public static Dictionary<int, ProcessNode> BuildProcessMap(IEnumerable<int> seedPids)
     {
-        Dictionary<int, int> parentByPid = ReadParentMap();
+        _ = TryReadParentMap(out Dictionary<int, int> parentByPid);
+        return BuildProcessMapCore(seedPids, parentByPid, missingParentPid: 0);
+    }
+
+    public static bool TryBuildProcessMap(IEnumerable<int> seedPids, out Dictionary<int, ProcessNode> nodes)
+    {
+        if (!TryReadParentMap(out Dictionary<int, int> parentByPid))
+        {
+            nodes = new Dictionary<int, ProcessNode>();
+            return false;
+        }
+
+        nodes = BuildProcessMapCore(seedPids, parentByPid, missingParentPid: -1);
+        return true;
+    }
+
+    private static Dictionary<int, ProcessNode> BuildProcessMapCore(
+        IEnumerable<int> seedPids,
+        Dictionary<int, int> parentByPid,
+        int missingParentPid)
+    {
         var nodes = new Dictionary<int, ProcessNode>();
         var visited = new HashSet<int>();
         var queue = new Queue<int>();
@@ -38,7 +58,7 @@ internal static unsafe class WindowsProcessSnapshot
                     continue;
 
                 string? exePath = QueryImagePath(handle);
-                int parentPid = parentByPid.GetValueOrDefault(pid, 0);
+                int parentPid = parentByPid.TryGetValue(pid, out int ppid) ? ppid : missingParentPid;
                 nodes[pid] = new ProcessNode(pid, parentPid, startTime, exePath, alive);
 
                 if (parentPid > 0)
@@ -53,12 +73,12 @@ internal static unsafe class WindowsProcessSnapshot
         return nodes;
     }
 
-    private static Dictionary<int, int> ReadParentMap()
+    private static bool TryReadParentMap(out Dictionary<int, int> map)
     {
-        var map = new Dictionary<int, int>();
+        map = new Dictionary<int, int>();
         nint snapshot = Win32Native.CreateToolhelp32Snapshot(Win32Native.Th32CsSnapProcess, 0);
         if (snapshot == 0 || snapshot == -1)
-            return map;
+            return false;
 
         try
         {
@@ -80,7 +100,7 @@ internal static unsafe class WindowsProcessSnapshot
             Win32Native.CloseHandle(snapshot);
         }
 
-        return map;
+        return true;
     }
 
     private static string? QueryImagePath(nint processHandle)
