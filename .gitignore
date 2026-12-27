@@ -147,3 +147,6 @@ Testing/
 /recordings/
 /captures/
 /local-results/
+
+# Local drafts for requests to other AI tools
+/temp/
