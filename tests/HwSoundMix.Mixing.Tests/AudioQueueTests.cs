@@ -164,9 +164,9 @@ public sealed class AudioQueueTests
 
         var block = new float[Block];
         int lastSeen = 0;
-        int nonZeroCount = 0;
+        long receivedFrames = 0;
 
-        while (!writer.IsCompleted || queue.Stats.QueuedFrames >= Block)
+        void ReadAndVerify()
         {
             queue.Read(block);
             for (int i = 0; i < Block; i++)
@@ -177,12 +177,30 @@ public sealed class AudioQueueTests
                 int seq = (int)v;
                 Assert.IsGreaterThan(lastSeen, seq, $"Out-of-order sample: {seq} after {lastSeen}.");
                 lastSeen = seq;
-                nonZeroCount++;
+                receivedFrames++;
             }
         }
 
+        while (!writer.IsCompleted)
+            ReadAndVerify();
+
         writer.Wait();
-        Assert.IsGreaterThan(0, nonZeroCount);
+
+        // Drain any remaining readable blocks; stop immediately if re-buffering (< 960 queued) prevents progress.
+        while (true)
+        {
+            int beforeQueued = queue.Stats.QueuedFrames;
+            if (beforeQueued < Block)
+                break;
+
+            ReadAndVerify();
+            if (queue.Stats.QueuedFrames == beforeQueued)
+                break;
+        }
+
+        QueueStats stats = queue.Stats;
+        Assert.IsGreaterThan(0L, receivedFrames);
+        Assert.AreEqual((long)totalFrames, receivedFrames + stats.DroppedFrames + stats.QueuedFrames);
     }
 
     [TestMethod]
