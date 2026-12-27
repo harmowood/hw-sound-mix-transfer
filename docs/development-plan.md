@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。仮想マイクのドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）を実装し、同じ環境で[導入、テスト音の送信と録音、送信側の強制終了、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)を確かめた。再起動を伴う試験はできず、録音中の取り外しは判定できていない。Windows 11の実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。M2では機器を使わずに[相互転送の漏れと欠落](specs/m2-leak-test.md)を測定した。M1の残りは、検証環境での[受け入れテスト](specs/m1-acceptance-test.md)（[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-28）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。仮想マイクのドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）を実装し、同じ環境で[導入、テスト音の送信と録音、送信側の強制終了、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)を確かめた。再起動を伴う試験はできず、録音中の取り外しは判定できていない。Windows 11の実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。M2では機器を使わずに[相互転送の漏れと欠落](specs/m2-leak-test.md)を測定し、機器を使わない[取得から出力までの受け入れテスト](specs/m2-acceptance-test.md)に合格した。M3は[操作画面の設計](specs/m3-ui.md)だけを先に進めている。M1の残りは、検証環境での[受け入れテスト](specs/m1-acceptance-test.md)（[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
@@ -34,7 +34,7 @@
 | M3 画面・復旧 | Claude Code | 画面はAntigravity、停止・復旧はCodex | 画面はCodex、停止・復旧はAntigravity | Claude Code | 操作の確認 | 緊急停止と機器喪失の試験に合格 |
 | M4 5アプリ・録音 | Claude Code | Codex | Antigravity | Claude Code | 参加者の同意、15分間の実測 | ずれ・音切れなどが決めた許容値内 |
 
-M1に合格するか、既存の仮想デバイスを使う案への切り替えを決めるまで、M3以降に着手しない。M2の合成処理はドライバーに依存しないため、M1と並行して進めてよい。
+M1に合格するか、既存の仮想デバイスを使う案への切り替えを決めるまで、M3以降の実装に着手しない。設計は先に進めてよい。M2の合成処理はドライバーに依存しないため、M1と並行して進めてよい。
 
 ### M0　再現可能な開発環境
 
@@ -90,7 +90,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 
 ### M3　操作画面と復旧
 
-- [ ] WPFで音源一覧、送り先ごとの音量・ミュート、入力メーター、プリセットを実装。マウスとキーボードで操作を確認する。設計だけを先に進め、[操作画面の設計](specs/m3-ui.md)にまとめた。実装はM1の合格後。[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)
+- [ ] WPFで音源一覧、送り先ごとの音量・ミュート、入力メーター、プリセットを実装。マウスとキーボードで操作を確認する。設計だけを先に進め、[操作画面の設計](specs/m3-ui.md)にまとめた。実装はM1に合格するか、既存の仮想デバイスを使う案への切り替えを決めた後。[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)
 - [ ] 送信停止、モニター消音、録音停止を区別する。緊急停止ではすべての送信と録音を止める。元アプリの会話終了は利用者が操作する。[#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
 - [ ] 同名アプリの再起動、機器の抜去、設定破損時に別の機器へ自動転送しない。復旧後は利用者が再開する。[#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
 
