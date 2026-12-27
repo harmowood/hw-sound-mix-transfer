@@ -42,6 +42,8 @@ M1に合格するか、既存の仮想デバイスを使う案への切り替え
 - [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。
 - [ ] [SysVAD](https://github.com/microsoft/Windows-driver-samples/tree/main/audio/sysvad)の参照範囲を決める。コードを取り込む前に[MS-PL](https://github.com/microsoft/Windows-driver-samples/blob/main/LICENSE)と各ファイルの表示を確認する。
 - [ ] [テスト音プログラムの仕様](specs/m0-test-tone.md)に従い、生成・判定プログラムをC#で作る。M1の440 Hz・無音・880 Hzを生成し、録音したWAVの順序・長さ・周波数、欠落、停止後の再送を判定する。
+  - **再現環境・依存物（Linux 検証済み・Windows 未検証）**：.NET SDK `10.0.115`（`global.json` で `10.0.100` / `latestFeature` を指定、OS: Ubuntu 24.04.5 LTS x86_64）。本体は外部パッケージ依存なし。テストは `MSTest 4.0.1`（MIT License、`https://github.com/microsoft/testfx`）。
+  - **ビルド・テスト再現コマンド**：`dotnet build`、`dotnet test`、`dotnet run --project src/HwSoundMix.TestTone.Cli -- generate --out tone.wav`、`dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze tone.wav --json`。
 
 ### M1　仮想マイク1本を通す
 
