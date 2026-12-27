@@ -34,7 +34,7 @@
 | M3 画面・復旧 | Claude Code | 画面はAntigravity、停止・復旧はCodex | 画面はCodex、停止・復旧はAntigravity | Claude Code | 操作の確認 | 緊急停止と機器喪失の試験に合格 |
 | M4 5アプリ・録音 | Claude Code | Codex | Antigravity | Claude Code | 参加者の同意、15分間の実測 | ずれ・音切れなどが決めた許容値内 |
 
-M1に合格するか、既存の仮想デバイスを使う案への切り替えを決めるまで、M3以降の実装に着手しない。設計は先に進めてよい。M2の合成処理はドライバーに依存しないため、M1と並行して進めてよい。
+M1に合格するか、既存の仮想デバイスを使う案への切り替えを決めるまで、M3以降の実装に着手しない。設計は先に進めてよい。例外として、画面（[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)）の実装は先に進めてよい（2026-12-28 本人の決定）。合成音と仮の部品で作って検査し、実際のマイク、アプリ、仮想マイクでの確認は残す。M1の合格条件は変えない。M2の合成処理はドライバーに依存しないため、M1と並行して進めてよい。
 
 ### M0　再現可能な開発環境
 
@@ -90,7 +90,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 
 ### M3　操作画面と復旧
 
-- [ ] WPFで音源一覧、送り先ごとの音量・ミュート、入力メーター、プリセットを実装。マウスとキーボードで操作を確認する。設計だけを先に進め、[操作画面の設計](specs/m3-ui.md)にまとめた。実装はM1に合格するか、既存の仮想デバイスを使う案への切り替えを決めた後。[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)
+- [ ] WPFで音源一覧、送り先ごとの音量・ミュート、入力メーター、プリセットを実装。マウスとキーボードで操作を確認する。設計は[操作画面の設計](specs/m3-ui.md)にまとめた。実装はM1の合格を待たずに始めた。実際のマイク、アプリ、仮想マイクでの確認は未着手。[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)
 - [ ] 送信停止、モニター消音、録音停止を区別する。緊急停止ではすべての送信と録音を止める。元アプリの会話終了は利用者が操作する。[#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
 - [ ] 同名アプリの再起動、機器の抜去、設定破損時に別の機器へ自動転送しない。復旧後は利用者が再開する。[#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
 
