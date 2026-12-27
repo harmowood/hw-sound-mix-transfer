@@ -36,7 +36,7 @@ enum
 // topology pins.
 enum
 {
-    KSPIN_TOPO_MIC_ELEMENTS,
+    KSPIN_TOPO_MIC,
     KSPIN_TOPO_BRIDGE
 };
 

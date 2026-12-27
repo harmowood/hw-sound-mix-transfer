@@ -42,7 +42,7 @@ HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
 HKR,,Driver,,simpleaudiosample.sys
 
 ;
-; For demo only, please review these power management settings for your architecture. 
+; For demo only, please review these power management settings for your architecture.
 ;
 HKR,PowerSettings,SingleComponentMultiFxStates,3,1,0,0,0  ; Turn on multi Fx support.
 HKR,PowerSettings,ConservationIdleTime,3,3,0,0,0          ; 3 seconds for idle power management when on battery
@@ -59,20 +59,20 @@ HKR,Drivers\wave\wdmaud.drv,Description,,%SIMPLEAUDIOSAMPLE_SA.DeviceDesc%
 HKR,Drivers\mixer\wdmaud.drv,Description,,%SIMPLEAUDIOSAMPLE_SA.DeviceDesc%
 
 ;======================================================
-; capture interfaces: mic array (internal: front)
+; capture interfaces: microphone
 ;======================================================
-[SIMPLEAUDIOSAMPLE.I.WaveMicArray1]
-AddReg=SIMPLEAUDIOSAMPLE.I.WaveMicArray1.AddReg
-[SIMPLEAUDIOSAMPLE.I.WaveMicArray1.AddReg]
+[SIMPLEAUDIOSAMPLE.I.WaveHwMic]
+AddReg=SIMPLEAUDIOSAMPLE.I.WaveHwMic.AddReg
+[SIMPLEAUDIOSAMPLE.I.WaveHwMic.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%SIMPLEAUDIOSAMPLE.WaveMicArray1.szPname%
+HKR,,FriendlyName,,%SIMPLEAUDIOSAMPLE.WaveHwMic.szPname%
 
-[SIMPLEAUDIOSAMPLE.I.TopologyMicArray1]
-AddReg=SIMPLEAUDIOSAMPLE.I.TopologyMicArray1.AddReg
+[SIMPLEAUDIOSAMPLE.I.TopologyHwMic]
+AddReg=SIMPLEAUDIOSAMPLE.I.TopologyHwMic.AddReg
 
-[SIMPLEAUDIOSAMPLE.I.TopologyMicArray1.AddReg]
+[SIMPLEAUDIOSAMPLE.I.TopologyHwMic.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%SIMPLEAUDIOSAMPLE.TopologyMicArray1.szPname%
+HKR,,FriendlyName,,%SIMPLEAUDIOSAMPLE.TopologyHwMic.szPname%
 
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 
@@ -90,13 +90,13 @@ AddReg=SIMPLEAUDIOSAMPLE_SA.AddReg
 
 [SIMPLEAUDIOSAMPLE_SA.NT.Interfaces]
 ;
-; Interfaces for microphone array 1 (internal: front) capture endpoint.
+; Interfaces for microphone capture endpoint.
 ;
-AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray1%, SIMPLEAUDIOSAMPLE.I.WaveMicArray1
-AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray1%, SIMPLEAUDIOSAMPLE.I.WaveMicArray1
-AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray1%, SIMPLEAUDIOSAMPLE.I.WaveMicArray1
-AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray1%, SIMPLEAUDIOSAMPLE.I.TopologyMicArray1
-AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray1%, SIMPLEAUDIOSAMPLE.I.TopologyMicArray1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveHwMic%, SIMPLEAUDIOSAMPLE.I.WaveHwMic
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveHwMic%, SIMPLEAUDIOSAMPLE.I.WaveHwMic
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveHwMic%, SIMPLEAUDIOSAMPLE.I.WaveHwMic
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyHwMic%, SIMPLEAUDIOSAMPLE.I.TopologyHwMic
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyHwMic%, SIMPLEAUDIOSAMPLE.I.TopologyHwMic
 
 [SIMPLEAUDIOSAMPLE_SA.NT.Services]
 AddService=SimpleAudioSample,0x00000002,SimpleAudioSample_Service_Inst
@@ -134,8 +134,8 @@ KmdfLibraryVersion = $KMDFVERSION$
 ;Non-localizable
 
 
-KSNAME_WaveMicArray1="WaveMicArray1"
-KSNAME_TopologyMicArray1="TopologyMicArray1"
+KSNAME_WaveHwMic="WaveHwMic"
+KSNAME_TopologyHwMic="TopologyHwMic"
 
 Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
@@ -159,7 +159,5 @@ SimpleAudioSample.SvcDesc="Virtual Audio Device (WDM) - Simple Audio Sample Driv
 
 ;; friendly names
 
-SIMPLEAUDIOSAMPLE.WaveMicArray1.szPname="Simple Audio Sample Wave Microphone Array - Front"
-SIMPLEAUDIOSAMPLE.TopologyMicArray1.szPname="Simple Audio Sample Topology Microphone Array - Front"
-
-MicArray1CustomName= "Internal Microphone Array - Front"
+SIMPLEAUDIOSAMPLE.WaveHwMic.szPname="Simple Audio Sample Wave Microphone"
+SIMPLEAUDIOSAMPLE.TopologyHwMic.szPname="Simple Audio Sample Topology Microphone"

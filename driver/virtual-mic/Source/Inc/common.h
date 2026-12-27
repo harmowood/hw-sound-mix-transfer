@@ -122,7 +122,7 @@ Abstract:
 
 typedef enum
 {
-    eMicArrayDevice1,
+    eHwMicDevice,
     eMaxDeviceType,
 } eDeviceType;
 

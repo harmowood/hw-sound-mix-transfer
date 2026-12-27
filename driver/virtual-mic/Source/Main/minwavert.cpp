@@ -18,7 +18,7 @@ Abstract:
 #include "endpoints.h"
 #include "minwavert.h"
 #include "minwavertstream.h"
-#include "micarraywavtable.h"
+#include "micwavtable.h"
 
 #define EFFECTS_LIST_COUNT 2
 
@@ -135,87 +135,40 @@ CMiniportWaveRT::DataRangeIntersection
                 PVOID                       ResultantFormat,
     _Out_       PULONG                      ResultantFormatLength 
 )
-/*++
-
-Routine Description:
-
-  The DataRangeIntersection function determines the highest quality 
-  intersection of two data ranges.
-
-  This sample just sets the ResultantFormat to be the only supported
-  format for the MicArray endpoint.
-
-Arguments:
-
-  PinId -           Pin for which data intersection is being determined. 
-
-  ClientDataRange - Pointer to KSDATARANGE structure which contains the data 
-                    range submitted by client in the data range intersection 
-                    property request. 
-
-  MyDataRange -         Pin's data range to be compared with client's data 
-                        range. In this case we actually ignore our own data 
-                        range, because we know that we only support one range.
-
-  OutputBufferLength -  Size of the buffer pointed to by the resultant format 
-                        parameter. 
-
-  ResultantFormat -     Pointer to value where the resultant format should be 
-                        returned. 
-
-  ResultantFormatLength -   Actual length of the resultant format placed in 
-                            ResultantFormat. This should be less than or equal 
-                            to OutputBufferLength. 
-
-  Return Value:
-
-    NT status code.
-
---*/
 {
-    UNREFERENCED_PARAMETER(PinId);
-    UNREFERENCED_PARAMETER(MyDataRange);
-
-    ULONG                   requiredSize;
-
     PAGED_CODE();
-
-    if (!IsEqualGUIDAligned(ClientDataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
+    UNREFERENCED_PARAMETER(MyDataRange);
+    *ResultantFormatLength = 0;
+    if (!IsSystemCapturePin(PinId) ||
+        !IsEqualGUIDAligned(ClientDataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
     {
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    //If called for the mic array pin, set ResultantFormat to be the endpoint's only supported format.
-    //Otherwise, allow the class handler to set ResultantFormat.  
-    if ((this->m_DeviceType) == eMicArrayDevice1)
+    if (ClientDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
+        !IsEqualGUIDAligned(ClientDataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(ClientDataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM))
     {
-        requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
-
-        //
-        // Validate return buffer size, if the request is only for the
-        // size of the resultant structure, return it now before
-        // returning other types of errors.
-        //
-        if (!OutputBufferLength)
-        {
-            *ResultantFormatLength = requiredSize;
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        else if (OutputBufferLength < requiredSize)
-        {
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        //Set ResultantFormat to be the only supported format for the MicArray endpoint. 
-        PKSDATAFORMAT_WAVEFORMATEXTENSIBLE resultantFormat;
-        resultantFormat = (PKSDATAFORMAT_WAVEFORMATEXTENSIBLE)ResultantFormat;
-        *resultantFormat = *MicArrayPinSupportedDeviceFormats;
-        *ResultantFormatLength = requiredSize;
-
-        return STATUS_SUCCESS;
+        return STATUS_NO_MATCH;
     }
-    return STATUS_NO_MATCH;
 
+    const auto range = reinterpret_cast<PKSDATARANGE_AUDIO>(ClientDataRange);
+    const auto& format = HwMicPinSupportedDeviceFormats[0];
+    const auto& pcm = format.WaveFormatExt.Format;
+    if (range->MaximumChannels < pcm.nChannels ||
+        range->MinimumBitsPerSample > pcm.wBitsPerSample ||
+        range->MaximumBitsPerSample < pcm.wBitsPerSample ||
+        range->MinimumSampleFrequency > pcm.nSamplesPerSec ||
+        range->MaximumSampleFrequency < pcm.nSamplesPerSec)
+    {
+        return STATUS_NO_MATCH;
+    }
+
+    *ResultantFormatLength = sizeof(format);
+    if (!OutputBufferLength) return STATUS_BUFFER_OVERFLOW;
+    if (OutputBufferLength < sizeof(format)) return STATUS_BUFFER_TOO_SMALL;
+    RtlCopyMemory(ResultantFormat, &format, sizeof(format));
+    return STATUS_SUCCESS;
 } // DataRangeIntersection
 
 //=============================================================================
@@ -358,37 +311,23 @@ Return Value:
 
     NTSTATUS                    ntStatus = STATUS_SUCCESS;
     PCMiniportWaveRTStream      stream = NULL;
-    GUID                        signalProcessingMode = AUDIO_SIGNALPROCESSINGMODE_DEFAULT;
+    GUID signalProcessingMode = AUDIO_SIGNALPROCESSINGMODE_RAW;
     
     *OutStream = NULL;
 
-     //
-    // If the data format attributes were specified, extract them.
-    //
-    if ( DataFormat->Flags & KSDATAFORMAT_ATTRIBUTES )
+    ntStatus = ValidateStreamCreate(Pin, Capture);
+    if (!NT_SUCCESS(ntStatus)) return ntStatus;
+    ntStatus = IsFormatSupported(Pin, Capture, DataFormat);
+    if (!NT_SUCCESS(ntStatus)) return ntStatus;
+
+    // PortCls supplies the attribute list after the aligned, validated format.
+    // Legacy opens without a mode use the only advertised mode (RAW).
+    if (DataFormat->Flags & KSDATAFORMAT_ATTRIBUTES)
     {
-        // The attributes are aligned (QWORD alignment) after the data format
-        PKSMULTIPLE_ITEM attributes = (PKSMULTIPLE_ITEM) (((PBYTE)DataFormat) + ((DataFormat->FormatSize + FILE_QUAD_ALIGNMENT) & ~FILE_QUAD_ALIGNMENT));
+        const ULONG offset = (DataFormat->FormatSize + FILE_QUAD_ALIGNMENT) & ~FILE_QUAD_ALIGNMENT;
+        const auto attributes = reinterpret_cast<PKSMULTIPLE_ITEM>((PBYTE)DataFormat + offset);
         ntStatus = GetAttributesFromAttributeList(attributes, attributes->Size, &signalProcessingMode);
     }
-
-    // Check if we have enough streams.
-    //
-    if (NT_SUCCESS(ntStatus))
-    {
-        ntStatus = ValidateStreamCreate(Pin, Capture);
-    }
-
-    // Determine if the format is valid.
-    //
-    if (NT_SUCCESS(ntStatus))
-    {
-        ntStatus = IsFormatSupported(Pin, Capture, DataFormat);
-    }
-
-    // Instantiate a stream. Stream must be in
-    // NonPagedPool(Nx) because of file saving.
-    //
     if (NT_SUCCESS(ntStatus))
     {
         stream = new (POOL_FLAG_NON_PAGED, MINWAVERT_POOLTAG) 
@@ -787,92 +726,27 @@ CMiniportWaveRT::GetAttributesFromAttributeList
     _In_ size_t _Size,
     _Out_ GUID* _pSignalProcessingMode
 )
-/*++
-
-Routine Description:
-
-  Processes attributes list and return known attributes.
-
-Arguments:
-
-  _pAttributes - pointer to KSMULTIPLE_ITEM at head of an attributes list.
-
-  _Size - count of bytes in the buffer pointed to by _pAttributes. The routine
-    verifies sufficient buffer size while processing the attributes.
-
-  _pSignalProcessingMode - returns the signal processing mode extracted from
-    the attribute list, or AUDIO_SIGNALPROCESSINGMODE_DEFAULT if the attribute
-    is not present in the list.
-
-Return Value:
-
-  NT status code.
-
-Remarks
-
-    This function is currently written for a single supported attribute
-    (KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE). As additional attributes are defined in the future,
-    this function should be rewritten to be data driven through tables, etc.
-
---*/
 {
     PAGED_CODE();
     
     DPF_ENTER(("[CMiniportWaveRT::GetAttributesFromAttributeList]"));
 
-    size_t cbRemaining = _Size;
-
-    *_pSignalProcessingMode = AUDIO_SIGNALPROCESSINGMODE_DEFAULT;
-
-    if (cbRemaining < sizeof(KSMULTIPLE_ITEM))
+    if (_Size < sizeof(KSMULTIPLE_ITEM) || _pAttributes->Size != _Size ||
+        _pAttributes->Count != 1 ||
+        _Size != sizeof(KSMULTIPLE_ITEM) + sizeof(KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE))
     {
         return STATUS_INVALID_PARAMETER;
     }
-    cbRemaining -= sizeof(KSMULTIPLE_ITEM);
 
-    //
-    // Extract attributes.
-    //
-    PKSATTRIBUTE attributeHeader = (PKSATTRIBUTE)(_pAttributes + 1);
-
-    for (ULONG i = 0; i < _pAttributes->Count; i++)
+    const auto header = reinterpret_cast<const KSATTRIBUTE*>(_pAttributes + 1);
+    const auto attribute = reinterpret_cast<const KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE*>(header);
+    if (header->Size != sizeof(*attribute)) return STATUS_INVALID_PARAMETER;
+    if (header->Attribute != KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE ||
+        attribute->SignalProcessingMode != AUDIO_SIGNALPROCESSINGMODE_RAW)
     {
-        if (cbRemaining < sizeof(KSATTRIBUTE))
-        {
-            return STATUS_INVALID_PARAMETER;
-        }
-
-        if (attributeHeader->Attribute == KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE)
-        {
-            KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE* signalProcessingModeAttribute;
-
-            if (cbRemaining < sizeof(KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE))
-            {
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            if (attributeHeader->Size != sizeof(KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE))
-            {
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            signalProcessingModeAttribute = (KSATTRIBUTE_AUDIOSIGNALPROCESSING_MODE*)attributeHeader;
-
-            // Return mode to caller.
-            *_pSignalProcessingMode = signalProcessingModeAttribute->SignalProcessingMode;
-        }
-        else
-        {
-            return STATUS_NOT_SUPPORTED;
-        }
-
-        // Adjust pointer and buffer size to next attribute (QWORD aligned)
-        ULONG cbAttribute = ((attributeHeader->Size + FILE_QUAD_ALIGNMENT) & ~FILE_QUAD_ALIGNMENT);
-
-        attributeHeader = (PKSATTRIBUTE) (((PBYTE)attributeHeader) + cbAttribute);
-        cbRemaining -= cbAttribute;
+        return STATUS_NOT_SUPPORTED;
     }
-
+    *_pSignalProcessingMode = attribute->SignalProcessingMode;
     return STATUS_SUCCESS;
 }
 
@@ -894,9 +768,9 @@ CMiniportWaveRT::IsFormatSupported
     PKSDATAFORMAT_WAVEFORMATEXTENSIBLE  pPinFormats = NULL;
     ULONG                               cPinFormats = 0;
 
-    UNREFERENCED_PARAMETER(_bCapture);
-
-    if (_ulPin >= m_pMiniportPair->WaveDescriptor->PinCount)
+    if (!_bCapture || !IsSystemCapturePin(_ulPin)) return STATUS_INVALID_PARAMETER;
+    if (_pDataFormat->FormatSize < sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX) ||
+        _pDataFormat->FormatSize > sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -910,17 +784,19 @@ CMiniportWaveRT::IsFormatSupported
         if (!IsEqualGUIDAligned(pFormat->DataFormat.MajorFormat, _pDataFormat->MajorFormat)) { continue; }
         if (!IsEqualGUIDAligned(pFormat->DataFormat.SubFormat, _pDataFormat->SubFormat)) { continue; }
         if (!IsEqualGUIDAligned(pFormat->DataFormat.Specifier, _pDataFormat->Specifier)) { continue; }
-        if (pFormat->DataFormat.FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX)) { continue; }
+        if (_pDataFormat->SampleSize != 0 && _pDataFormat->SampleSize != 2) { continue; }
 
         // WAVEFORMATEX VALIDATION
         PWAVEFORMATEX pWaveFormat = reinterpret_cast<PWAVEFORMATEX>(_pDataFormat + 1);
         
         if (pWaveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)
         {
-            if (pWaveFormat->wFormatTag != EXTRACT_WAVEFORMATEX_ID(&(pFormat->WaveFormatExt.SubFormat))) { continue; }
+            if (pWaveFormat->wFormatTag != WAVE_FORMAT_PCM || pWaveFormat->cbSize != 0 ||
+                _pDataFormat->FormatSize > sizeof(KSDATAFORMAT_WAVEFORMATEX)) { continue; }
         }
         if (pWaveFormat->nChannels  != pFormat->WaveFormatExt.Format.nChannels) { continue; }
         if (pWaveFormat->nSamplesPerSec != pFormat->WaveFormatExt.Format.nSamplesPerSec) { continue; }
+        if (pWaveFormat->nAvgBytesPerSec != pFormat->WaveFormatExt.Format.nAvgBytesPerSec) { continue; }
         if (pWaveFormat->nBlockAlign != pFormat->WaveFormatExt.Format.nBlockAlign) { continue; }
         if (pWaveFormat->wBitsPerSample != pFormat->WaveFormatExt.Format.wBitsPerSample) { continue; }
         if (pWaveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)
@@ -930,7 +806,8 @@ CMiniportWaveRT::IsFormatSupported
         }
 
         // WAVEFORMATEXTENSIBLE VALIDATION
-        if (pWaveFormat->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) { continue; }
+        if (_pDataFormat->FormatSize != sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE) ||
+            pWaveFormat->cbSize != sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) { continue; }
 
         PWAVEFORMATEXTENSIBLE pWaveFormatExt = reinterpret_cast<PWAVEFORMATEXTENSIBLE>(pWaveFormat);
         if (pWaveFormatExt->Samples.wValidBitsPerSample != pFormat->WaveFormatExt.Samples.wValidBitsPerSample) { continue; }
@@ -993,7 +870,7 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
         return ntStatus;
     }
 
-    cbMinSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
+    cbMinSize = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX);
    
     // Handle KSPROPERTY_TYPE_BASICSUPPORT query
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -1021,7 +898,16 @@ CMiniportWaveRT::PropertyHandlerProposedFormat
     else if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
     {
         pKsFormat = (PKSDATAFORMAT)PropertyRequest->Value;
+        if (pKsFormat->FormatSize > PropertyRequest->ValueSize) return STATUS_INVALID_PARAMETER;
         ntStatus = IsFormatSupported(kspPin->PinId, TRUE, pKsFormat);
+        if (NT_SUCCESS(ntStatus) && (pKsFormat->Flags & KSDATAFORMAT_ATTRIBUTES))
+        {
+            const ULONG offset = (pKsFormat->FormatSize + FILE_QUAD_ALIGNMENT) & ~FILE_QUAD_ALIGNMENT;
+            if (offset > PropertyRequest->ValueSize) return STATUS_INVALID_PARAMETER;
+            const auto attributes = reinterpret_cast<PKSMULTIPLE_ITEM>((PBYTE)pKsFormat + offset);
+            GUID mode;
+            ntStatus = GetAttributesFromAttributeList(attributes, PropertyRequest->ValueSize - offset, &mode);
+        }
         if (!NT_SUCCESS(ntStatus))
         {
             return ntStatus;

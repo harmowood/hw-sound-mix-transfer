@@ -4,35 +4,25 @@ Copyright (c) Microsoft Corporation All Rights Reserved
 
 Module Name:
 
-    micarraywavtable.h
+    micwavtable.h
 
 Abstract:-
 
-    Declaration of wave miniport tables for the mic array.
+    Declaration of wave miniport tables for the microphone.
 
 --*/
 
-#ifndef _SIMPLEAUDIOSAMPLE_MICARRAYWAVTABLE_H_
-#define _SIMPLEAUDIOSAMPLE_MICARRAYWAVTABLE_H_
+#ifndef _SIMPLEAUDIOSAMPLE_HWMICWAVTABLE_H_
+#define _SIMPLEAUDIOSAMPLE_HWMICWAVTABLE_H_
 
-//
-// Mic array range.
-//
-#define MICARRAY_RAW_CHANNELS                   2       // Channels for raw mode
-#define MICARRAY_DEVICE_MAX_CHANNELS            2       // Max channels overall
-#define MICARRAY_32_BITS_PER_SAMPLE_PCM         32      // 32 Bits Per Sample
-#define MICARRAY_RAW_SAMPLE_RATE                48000   // Raw sample rate
-
-//
-// Max # of pin instances.
-//
-#define MICARRAY_MAX_INPUT_STREAMS              1
-
+#define HWMIC_DEVICE_MAX_CHANNELS 1
+#define HWMIC_BITS_PER_SAMPLE    16
+#define HWMIC_RAW_SAMPLE_RATE    48000
 //=============================================================================
 static
-KSDATAFORMAT_WAVEFORMATEXTENSIBLE MicArrayPinSupportedDeviceFormats[] =
+KSDATAFORMAT_WAVEFORMATEXTENSIBLE HwMicPinSupportedDeviceFormats[] =
 {
-    // 48 KHz 32-bit 2 channels
+    // 48 kHz, mono, signed 16-bit PCM
     {
         {
             sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE),
@@ -46,15 +36,15 @@ KSDATAFORMAT_WAVEFORMATEXTENSIBLE MicArrayPinSupportedDeviceFormats[] =
         {
             {
                 WAVE_FORMAT_EXTENSIBLE,
+                HWMIC_DEVICE_MAX_CHANNELS,
+                HWMIC_RAW_SAMPLE_RATE,
+                96000,
                 2,
-                48000,
-                384000,
-                8,
-                32,
+                HWMIC_BITS_PER_SAMPLE,
                 sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)
             },
-            32,
-            KSAUDIO_SPEAKER_STEREO,
+            HWMIC_BITS_PER_SAMPLE,
+            KSAUDIO_SPEAKER_MONO,
             STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM)
         }
     }
@@ -64,11 +54,11 @@ KSDATAFORMAT_WAVEFORMATEXTENSIBLE MicArrayPinSupportedDeviceFormats[] =
 // Supported modes (only on streaming pins).
 //
 static
-MODE_AND_DEFAULT_FORMAT MicArrayPinSupportedDeviceModes[] =
+MODE_AND_DEFAULT_FORMAT HwMicPinSupportedDeviceModes[] =
 {
     {
         STATIC_AUDIO_SIGNALPROCESSINGMODE_RAW,
-        &MicArrayPinSupportedDeviceFormats[0].DataFormat
+        &HwMicPinSupportedDeviceFormats[0].DataFormat
     }
 };
 
@@ -77,7 +67,7 @@ MODE_AND_DEFAULT_FORMAT MicArrayPinSupportedDeviceModes[] =
 // descriptor array.
 //
 static
-PIN_DEVICE_FORMATS_AND_MODES MicArrayPinDeviceFormatsAndModes[] =
+PIN_DEVICE_FORMATS_AND_MODES HwMicPinDeviceFormatsAndModes[] =
 {
     {
         BridgePin,
@@ -88,10 +78,10 @@ PIN_DEVICE_FORMATS_AND_MODES MicArrayPinDeviceFormatsAndModes[] =
     },
     {
         SystemCapturePin,
-        MicArrayPinSupportedDeviceFormats,
-        SIZEOF_ARRAY(MicArrayPinSupportedDeviceFormats),
-        MicArrayPinSupportedDeviceModes,
-        SIZEOF_ARRAY(MicArrayPinSupportedDeviceModes)
+        HwMicPinSupportedDeviceFormats,
+        SIZEOF_ARRAY(HwMicPinSupportedDeviceFormats),
+        HwMicPinSupportedDeviceModes,
+        SIZEOF_ARRAY(HwMicPinSupportedDeviceModes)
     }
 };
 
@@ -101,7 +91,7 @@ PIN_DEVICE_FORMATS_AND_MODES MicArrayPinDeviceFormatsAndModes[] =
 // See CMiniportWaveRT::DataRangeIntersection.
 //
 static
-KSDATARANGE_AUDIO MicArrayPinDataRangesRawStream[] =
+KSDATARANGE_AUDIO HwMicPinDataRangesRawStream[] =
 {
     {
         {
@@ -113,25 +103,25 @@ KSDATARANGE_AUDIO MicArrayPinDataRangesRawStream[] =
             STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
             STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)
         },
-        MICARRAY_RAW_CHANNELS,
-        MICARRAY_32_BITS_PER_SAMPLE_PCM,
-        MICARRAY_32_BITS_PER_SAMPLE_PCM,
-        MICARRAY_RAW_SAMPLE_RATE,
-        MICARRAY_RAW_SAMPLE_RATE
+        HWMIC_DEVICE_MAX_CHANNELS,
+        HWMIC_BITS_PER_SAMPLE,
+        HWMIC_BITS_PER_SAMPLE,
+        HWMIC_RAW_SAMPLE_RATE,
+        HWMIC_RAW_SAMPLE_RATE
     },
 };
 
 static
-PKSDATARANGE MicArrayPinDataRangePointersStream[] =
+PKSDATARANGE HwMicPinDataRangePointersStream[] =
 {
     // All supported device formats should be listed in the DataRange.
-    PKSDATARANGE(&MicArrayPinDataRangesRawStream[0]),
+    PKSDATARANGE(&HwMicPinDataRangesRawStream[0]),
     PKSDATARANGE(&PinDataRangeAttributeList),
 };
 
 //=============================================================================
 static
-KSDATARANGE MicArrayPinDataRangesBridge[] =
+KSDATARANGE HwMicPinDataRangesBridge[] =
 {
     {
         sizeof(KSDATARANGE),
@@ -145,14 +135,14 @@ KSDATARANGE MicArrayPinDataRangesBridge[] =
 };
 
 static
-PKSDATARANGE MicArrayPinDataRangePointersBridge[] =
+PKSDATARANGE HwMicPinDataRangePointersBridge[] =
 {
-    &MicArrayPinDataRangesBridge[0]
+    &HwMicPinDataRangesBridge[0]
 };
 
 //=============================================================================
 static
-PCPIN_DESCRIPTOR MicArrayWaveMiniportPins[] =
+PCPIN_DESCRIPTOR HwMicWaveMiniportPins[] =
 {
     // Wave In Bridge Pin (Capture - From Topology) KSPIN_WAVE_BRIDGE
     {
@@ -165,8 +155,8 @@ PCPIN_DESCRIPTOR MicArrayWaveMiniportPins[] =
             NULL,
             0,
             NULL,
-            SIZEOF_ARRAY(MicArrayPinDataRangePointersBridge),
-            MicArrayPinDataRangePointersBridge,
+            SIZEOF_ARRAY(HwMicPinDataRangePointersBridge),
+            HwMicPinDataRangePointersBridge,
             KSPIN_DATAFLOW_IN,
             KSPIN_COMMUNICATION_NONE,
             &KSCATEGORY_AUDIO,
@@ -176,8 +166,8 @@ PCPIN_DESCRIPTOR MicArrayWaveMiniportPins[] =
     },
     // Wave In Streaming Pin (Capture) KSPIN_WAVE_HOST
     {
-        MICARRAY_MAX_INPUT_STREAMS,
-        MICARRAY_MAX_INPUT_STREAMS,
+        MAX_INPUT_STREAMS,
+        MAX_INPUT_STREAMS,
         0,
         NULL,
         {
@@ -185,8 +175,8 @@ PCPIN_DESCRIPTOR MicArrayWaveMiniportPins[] =
             NULL,
             0,
             NULL,
-            SIZEOF_ARRAY(MicArrayPinDataRangePointersStream),
-            MicArrayPinDataRangePointersStream,
+            SIZEOF_ARRAY(HwMicPinDataRangePointersStream),
+            HwMicPinDataRangePointersStream,
             KSPIN_DATAFLOW_OUT,
             KSPIN_COMMUNICATION_SINK,
             &KSCATEGORY_AUDIO,
@@ -198,7 +188,7 @@ PCPIN_DESCRIPTOR MicArrayWaveMiniportPins[] =
 
 //=============================================================================
 static
-PCNODE_DESCRIPTOR MicArrayWaveMiniportNodes[] =
+PCNODE_DESCRIPTOR HwMicWaveMiniportNodes[] =
 {
     // KSNODE_WAVE_ADC
     {
@@ -211,7 +201,7 @@ PCNODE_DESCRIPTOR MicArrayWaveMiniportNodes[] =
 
 //=============================================================================
 static
-PCCONNECTION_DESCRIPTOR MicArrayWaveMiniportConnections[] =
+PCCONNECTION_DESCRIPTOR HwMicWaveMiniportConnections[] =
 {
     { PCFILTER_NODE,        KSPIN_WAVE_BRIDGE,      KSNODE_WAVE_ADC,     1 },
     { KSNODE_WAVE_ADC,      0,                      PCFILTER_NODE,       KSPIN_WAVEIN_HOST },
@@ -220,23 +210,8 @@ PCCONNECTION_DESCRIPTOR MicArrayWaveMiniportConnections[] =
 //=============================================================================
 
 static
-SIMPLEAUDIOSAMPLE_PROPERTY_ITEM PropertiesMicArrayWaveFilter[] =
+SIMPLEAUDIOSAMPLE_PROPERTY_ITEM PropertiesHwMicWaveFilter[] =
 {
-    {
-        {
-            &KSPROPSETID_General,
-            KSPROPERTY_GENERAL_COMPONENTID,
-            KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_BASICSUPPORT,
-            PropertyHandler_WaveFilter,
-        },
-        0,
-        0,
-        NULL,
-        NULL,
-        NULL,
-        NULL,
-        0
-    },
     {
         {
             &KSPROPSETID_Pin,
@@ -269,24 +244,24 @@ SIMPLEAUDIOSAMPLE_PROPERTY_ITEM PropertiesMicArrayWaveFilter[] =
     },
 };
 
-DEFINE_PCAUTOMATION_TABLE_PROP(AutomationMicArrayWaveFilter, PropertiesMicArrayWaveFilter);
+DEFINE_PCAUTOMATION_TABLE_PROP(AutomationHwMicWaveFilter, PropertiesHwMicWaveFilter);
 
 //=============================================================================
 static
-PCFILTER_DESCRIPTOR MicArrayWaveMiniportFilterDescriptor =
+PCFILTER_DESCRIPTOR HwMicWaveMiniportFilterDescriptor =
 {
     0,                                              // Version
-    &AutomationMicArrayWaveFilter,                  // AutomationTable
+    &AutomationHwMicWaveFilter,                  // AutomationTable
     sizeof(PCPIN_DESCRIPTOR),                       // PinSize
-    SIZEOF_ARRAY(MicArrayWaveMiniportPins),         // PinCount
-    MicArrayWaveMiniportPins,                       // Pins
+    SIZEOF_ARRAY(HwMicWaveMiniportPins),         // PinCount
+    HwMicWaveMiniportPins,                       // Pins
     sizeof(PCNODE_DESCRIPTOR),                      // NodeSize
-    SIZEOF_ARRAY(MicArrayWaveMiniportNodes),        // NodeCount
-    MicArrayWaveMiniportNodes,                      // Nodes
-    SIZEOF_ARRAY(MicArrayWaveMiniportConnections),  // ConnectionCount
-    MicArrayWaveMiniportConnections,                // Connections
+    SIZEOF_ARRAY(HwMicWaveMiniportNodes),        // NodeCount
+    HwMicWaveMiniportNodes,                      // Nodes
+    SIZEOF_ARRAY(HwMicWaveMiniportConnections),  // ConnectionCount
+    HwMicWaveMiniportConnections,                // Connections
     0,                                              // CategoryCount
-    NULL                                            // Categories  - use defaults (audio, render, capture)
+    NULL                                            // Categories  - use defaults (audio and capture)
 };
 
-#endif // _SIMPLEAUDIOSAMPLE_MICARRAYWAVTABLE_H_
+#endif // _SIMPLEAUDIOSAMPLE_HWMICWAVTABLE_H_

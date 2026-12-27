@@ -8,20 +8,20 @@ Module Name:
 
 Abstract:
 
-    Local audio endpoint filter definitions. 
+    Local audio endpoint filter definitions.
 --*/
 
 #ifndef _SIMPLEAUDIOSAMPLE_MINIPAIRS_H_
 #define _SIMPLEAUDIOSAMPLE_MINIPAIRS_H_
 
-#include "micarraytopo.h"
-#include "micarray1toptable.h"
-#include "micarraywavtable.h"
+#include "mictopo.h"
+#include "mictoptable.h"
+#include "micwavtable.h"
 
 
 NTSTATUS
 CreateMiniportWaveRTSimpleAudioSample
-( 
+(
     _Out_       PUNKNOWN *,
     _In_        REFCLSID,
     _In_opt_    PUNKNOWN,
@@ -36,7 +36,7 @@ CreateMiniportWaveRTSimpleAudioSample
 //
 
 /*********************************************************************
-* Topology/Wave bridge connection for mic array  1 (front)           *
+* Topology/Wave bridge connection for microphone           *
 *                                                                    *
 *              +------+    +------+                                  *
 *              | Topo |    | Wave |                                  *
@@ -46,7 +46,7 @@ CreateMiniportWaveRTSimpleAudioSample
 *              +------+    +------+                                  *
 *********************************************************************/
 static
-PHYSICALCONNECTIONTABLE MicArray1TopologyPhysicalConnections[] =
+PHYSICALCONNECTIONTABLE HwMicTopologyPhysicalConnections[] =
 {
     {
         KSPIN_TOPO_BRIDGE,          // TopologyOut
@@ -56,32 +56,32 @@ PHYSICALCONNECTIONTABLE MicArray1TopologyPhysicalConnections[] =
 };
 
 static
-ENDPOINT_MINIPAIR MicArray1Miniports =
+ENDPOINT_MINIPAIR HwMicMiniports =
 {
-    eMicArrayDevice1,
-    L"TopologyMicArray1",                   // make sure this or the template name matches with KSNAME_TopologyMicArray1 in the inf's [Strings] section 
+    eHwMicDevice,
+    L"TopologyHwMic",                   // make sure this or the template name matches with KSNAME_TopologyHwMic in the inf's [Strings] section
     NULL,                                   // optional template name
-    CreateMicArrayMiniportTopology,
-    &MicArray1TopoMiniportFilterDescriptor,
+    CreateHwMicMiniportTopology,
+    &HwMicTopoMiniportFilterDescriptor,
     0, NULL,                                // Interface properties
-    L"WaveMicArray1",                       // make sure this or the tempalte name matches with KSNAME_WaveMicArray1 in the inf's [Strings] section
+    L"WaveHwMic",                       // make sure this or the tempalte name matches with KSNAME_WaveHwMic in the inf's [Strings] section
     NULL,                                   // optional template name
     CreateMiniportWaveRTSimpleAudioSample,
-    &MicArrayWaveMiniportFilterDescriptor,
+    &HwMicWaveMiniportFilterDescriptor,
     0,                                      // Interface properties
     NULL,
-    MICARRAY_DEVICE_MAX_CHANNELS,
-    MicArrayPinDeviceFormatsAndModes,
-    SIZEOF_ARRAY(MicArrayPinDeviceFormatsAndModes),
-    MicArray1TopologyPhysicalConnections,
-    SIZEOF_ARRAY(MicArray1TopologyPhysicalConnections),
+    HWMIC_DEVICE_MAX_CHANNELS,
+    HwMicPinDeviceFormatsAndModes,
+    SIZEOF_ARRAY(HwMicPinDeviceFormatsAndModes),
+    HwMicTopologyPhysicalConnections,
+    SIZEOF_ARRAY(HwMicTopologyPhysicalConnections),
     ENDPOINT_NO_FLAGS,
 };
 
 static
 PENDPOINT_MINIPAIR  g_CaptureEndpoints[] =
 {
-    &MicArray1Miniports,
+    &HwMicMiniports,
 };
 
 #define g_cCaptureEndpoints (SIZEOF_ARRAY(g_CaptureEndpoints))
