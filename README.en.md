@@ -4,7 +4,7 @@
 
 A virtual audio mixer for Windows that lets you choose which apps hear which sounds. It is designed for calls, game streams, and panel recordings across multiple apps.
 
-> **Early development.** This repository currently contains design documents and a developer tool that generates and checks test tones. There is no mixer, virtual driver, or packaged executable yet.
+> **Early development.** This repository currently contains design documents, a developer tool for test tones, and source code for parts still in development (audio capture and mixing, and the virtual microphone driver). There is no mixer app, no driver that can be installed on an ordinary PC, and no packaged executable yet.
 
 ## Example setup
 
@@ -38,4 +38,4 @@ The first milestone is to record a test signal from a single custom virtual micr
 
 ## License
 
-Original code will be released under the [MIT License](LICENSE). If third-party code is introduced, its license and scope will be documented separately.
+The [Microsoft Public License (MS-PL)](driver/virtual-mic/LICENSE) covers all of `driver/virtual-mic/`, including Microsoft’s simpleaudiosample, our C++ components, and their tests. See the [source and change history](driver/virtual-mic/ORIGIN.md). Original code outside this directory is under the [MIT License](LICENSE).
