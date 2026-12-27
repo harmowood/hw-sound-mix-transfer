@@ -2,8 +2,6 @@
 name: Driver install check
 
 on:
-  push:
-    branches: [claude/project-thread-1r3o54]
   workflow_dispatch:
     inputs:
       target:
@@ -24,11 +22,11 @@ defaults:
 
 jobs:
   install:
-    name: ${{ inputs.target || 'simpleaudiosample' }}
+    name: ${{ inputs.target }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 20
     env:
-      TARGET: ${{ inputs.target || 'simpleaudiosample' }}
+      TARGET: ${{ inputs.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
