@@ -9,6 +9,8 @@ VMware Workstation Pro 26H2の仮想マシンに検証用のWindows 11を入れ�
 - **ホスト**　普段使うPC。Secure Boot、メモリ整合性、テスト署名の設定は変えない。
 - **ゲスト**　仮想マシンの中のWindows。テスト署名とドライバーの導入はこちらだけで行う。
 
+「管理者のPowerShell」は、スタートボタンを右クリックし、「ターミナル (管理者)」を選んで開く。
+
 ## 始める前に決めること
 
 - [ ] ホストで「Windows ハイパーバイザー プラットフォーム」を有効にし、再起動してよいか
@@ -26,16 +28,16 @@ VMware Workstation Pro 26H2の仮想マシンに検証用のWindows 11を入れ�
 
 1. 開いているファイルを保存し、大切なデータをバックアップする。
 2. 仮想マシンの置き場所を決める。空き容量は100 GB以上を目安にする。リポジトリの中には置かない。
-3. 管理者のPowerShellで、現在の状態を確認する。
+3. 管理者のPowerShellで現在の状態を確認し、表示された `State` を控える。元に戻すときに使う。
 
    ```powershell
    Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform
    ```
 
-4. `State` が `Disabled` なら有効にし、ホストを再起動する。画面で行う場合は、「Windows の機能の有効化または無効化」で「Windows ハイパーバイザー プラットフォーム」を選ぶ。
+4. `State` が `Disabled` なら有効にする。終わったら、自分でホストを再起動する。画面で行う場合は、「Windows の機能の有効化または無効化」で「Windows ハイパーバイザー プラットフォーム」を選ぶ。
 
    ```powershell
-   Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform
+   Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -NoRestart
    ```
 
 Hyper-Vが有効なホストでこの機能がないか古いと、Workstation Proは起動しない [3]。Hyper-Vの上で動くVBSが有効なPCも、この機能を使う方式で仮想マシンを動かす [4]。この方式では、仮想マシンの中でさらに仮想マシンを動かすことはできず、処理が遅くなる場合がある [5]。
@@ -51,9 +53,9 @@ Hyper-Vが有効なホストでこの機能がないか古いと、Workstation P
 
 1. 選んだWindows 11のISOを、Microsoftの公式ページから取得する。
 2. 「File」→「New Virtual Machine」→「Custom」を選ぶ [8]。
-3. ISOを指定し、ゲストOSは「Windows 11 x64」を選ぶ。
-4. 暗号化のパスワードを決め、パスワード管理ソフトなどに保存する。忘れると仮想マシンを使えなくなる [9]。Windows 11では仮想TPMが自動で追加される。作成後も、暗号化と仮想TPMは外さない [8]。
-5. ファームウェアは「UEFI」にし、Secure Bootは選ばない [8]。後のテスト署名で無効にする必要があるため。
+3. 「Install the guest operating system later」を選び、ゲストOSは「Windows 11 x64」にする。ISOを先に指定すると、自動インストールになって途中で止まることがあるため。
+4. 暗号化の範囲は、仮想TPMに必要な最小限のファイルだけを選ぶ。パスワードを決め、パスワード管理ソフトなどに保存する。忘れると仮想マシンを使えなくなる [9]。Windows 11では仮想TPMが自動で追加される。作成後も、暗号化と仮想TPMは外さない [8]。
+5. ファームウェアは「UEFI」にする [8]。後のテスト署名で無効にする必要があるため、Secure Bootは選ばない。
 6. 構成は次を目安にする。
 
    | 項目 | 目安 |
@@ -63,8 +65,10 @@ Hyper-Vが有効なホストでこの機能がないか古いと、Workstation P
    | ディスク | 80 GB |
    | ネットワーク | NAT |
 
-7. Windowsをインストールし、更新を済ませる。
-8. 「VM」メニューの「Install VMware Tools」で、VMware Toolsを入れる [10]。
+7. 「VM」→「Settings」→「Hardware」のCD/DVDドライブに、ISOを指定する。
+8. 仮想マシンを起動する。「Press any key to boot from CD or DVD」と出たら、画面の中をクリックしてすぐにキーを押す。
+9. Windowsをインストールし、更新を済ませる。
+10. 「VM」メニューの「Install VMware Tools」で、VMware Toolsを入れる [10]。
 
 Secure Bootの設定は、仮想マシンの電源を切ってから「VM」→「Settings」→「Options」→「Advanced」で確認する [11]。
 
@@ -84,6 +88,7 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 
 - `Confirm-SecureBootUEFI` は `False` になるはず。
 - `testsigning` の行がないか `No` なら、テスト署名は無効。
+- `VirtualizationBasedSecurityStatus` が `2` ならVBSが動作中。`SecurityServicesRunning` に `2` があれば、メモリ整合性が動作中 [18]。
 - BitLockerが有効なら、回復キーを本人が取り出せることを確認する。
 - 既定の録音デバイスは、「設定」→「システム」→「サウンド」で確認する。
 
@@ -96,14 +101,14 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 1. ゲストをシャットダウンする。
 2. 「VM」→「Snapshot」→「Take Snapshot」で、`01-clean` という名前のスナップショットを取る [13]。
 3. ゲストを起動し、デスクトップに `restore-test.txt` を作ってシャットダウンする。
-4. 「VM」→「Snapshot」で `01-clean` を選び、「Go To」で戻す [14]。
+4. 「VM」→「Snapshot」→「Snapshot Manager」で `01-clean` を選び、「Go To」で戻す [14]。
 5. ゲストを起動し、`restore-test.txt` がなく、録音デバイスの一覧が手順4の記録と同じことを確認する。
 
 ここまでできたら、Issue 6の完了条件「復元を一度試す」を満たす。スナップショットは同じディスクにあるため、バックアップの代わりにはならない。
 
 ## 6. テスト署名を有効にする
 
-**ゲストの中だけで行う。** 実行前に、VMwareの画面の中のPowerShellであることを確かめる。
+**ゲストの中だけで行う。** 実行前に、VMwareの画面の中のPowerShellであることを確かめる。手順4でBitLockerが有効だった場合は、回復キーを手元に用意する。再起動のときに求められることがある。
 
 1. 管理者のPowerShellで実行し、ゲストを再起動する。
 
@@ -118,8 +123,8 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 
 ## ファイルの受け渡しと音
 
-- ビルドしたドライバーは、読み取り専用の共有フォルダーで渡す。「VM」→「Settings」→「Options」→「Shared Folders」で、受け渡し専用のフォルダーを追加し、「Read-only」を選ぶ [15]。リポジトリやユーザーフォルダーの全体は共有しない。
-- 録音したWAVを取り出すときは、ドラッグアンドドロップを使う。
+- ビルドしたドライバーは、読み取り専用の共有フォルダーで渡す。「VM」→「Settings」→「Options」→「Shared Folders」で「Always enabled」を選び、受け渡し専用のフォルダーを追加し、「Read-only」を選ぶ [15]。ゲストでは、エクスプローラーのアドレス欄に `\\vmware-host\Shared Folders\` を入れて開く [19]。リポジトリやユーザーフォルダーの全体は共有しない。
+- 録音したWAVを取り出すときは、ドラッグアンドドロップを使う。ホストへ移すのは、録音したWAVと記録だけにする。
 - 仮想のサウンドカードは、ホストの録音機器につながることがある。使わないときは「VM」→「Settings」→「Hardware」→「Sound Card」で「Connected」を外す [16]。試験には合成したテスト音だけを使う。
 - 仮想マシンでは、導入、削除、異常終了、再起動、音の順序を確かめる。音切れと遅延の合否は、実機で測って決める。
 
@@ -128,6 +133,7 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 | 症状 | 対応 |
 | --- | --- |
 | VMwareや仮想マシンが起動しない | 手順1の機能が有効で、再起動済みかを確認する。ホストのVBSやメモリ整合性は無効にしない |
+| WindowsのインストールでPCの要件を満たさないと出る | ゲストの電源を切り、Secure Bootを有効にしてインストールする。手順6の前に無効へ戻す |
 | `bcdedit` がSecure Bootのため拒否される | ゲストの電源を切り、仮想マシンの設定でSecure Bootを外す |
 | ゲストが固まる、起動しない | 電源を切り、`02-testsigning` か `01-clean` に戻す |
 | スナップショットに戻せない | 仮想マシンを作り直す。ホストには影響しない |
@@ -136,12 +142,12 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 
 ## ホストを元に戻す
 
-1. 必要なWAVと記録を取り出し、VMwareで仮想マシンを削除する。
-2. インストーラーをもう一度実行し、「Remove」を選んでVMware Workstation Proを削除する [17]。
-3. 手順1で自分が有効にした場合だけ、次を管理者のPowerShellで実行し、ホストを再起動する。以前から有効だった場合や、ほかのソフトが使っている場合は変えない。
+1. 必要なWAVと記録を取り出し、ゲストの電源を切る。「VM」→「Manage」→「Delete from Disk」で仮想マシンを削除する [20]。一覧から外すだけでは、ファイルがディスクに残る。
+2. インストーラーをもう一度実行し、「Remove」を選んでVMware Workstation Proを削除する [17]。手元になければ、Windowsの「設定」→「アプリ」→「インストールされているアプリ」から削除する。
+3. 手順1で控えた `State` が `Disabled` だった場合だけ、次を管理者のPowerShellで実行し、ホストを再起動する。その後に入れたほかのソフトが使っている場合は変えない。
 
    ```powershell
-   Disable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform
+   Disable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -NoRestart
    ```
 
 ## 未確認事項
@@ -150,6 +156,7 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object Status, Friendly
 - Broadcomのサポートポータルでの画面の流れと、アカウント登録で求められる項目。
 - VMwareの仮想マシンでSysVADやsimpleaudiosampleが動くか。実例は見つかっていない。
 - 暗号化した仮想マシンでのスナップショットの制約。
+- Secure Bootを選ばない構成で、Windows 11 26H2をインストールできるか。
 
 ## 出典
 
@@ -172,6 +179,9 @@ VMwareの資料は、特に書かない限り2026-12-16更新。
 15. [Enable a Shared Folder for a Virtual Machine][shared]
 16. [Configuring Sound Card Settings][sound]
 17. [Uninstall Workstation Pro from a Windows Host][uninstall]
+18. [Enable memory integrity](https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity)
+19. [View Shared Folders in a Windows Guest][shared-view]
+20. [Delete a Virtual Machine][delete]
 
 [vbs-compat]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/running-workstation-on-a-hyper-v-enabled-host/host-vbs-mode-compatibility-with-windows-version.html
 [vbs-mode]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/running-workstation-on-a-hyper-v-enabled-host/host-vbs-mode-on-workstation.html
@@ -187,3 +197,5 @@ VMwareの資料は、特に書かない限り2026-12-16更新。
 [shared]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/using-virtual-machines-in-workstation-pro-user-guide/transferring-files-and-text-in-workstation/using-shared-folders/enable-a-shared-folder-for-a-virtual-machine.html
 [sound]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/configuring-virtual-machine-hardware-settings/configuring-sound-card-settings.html
 [uninstall]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/installing-and-using-workstation-pro/uninstalling-workstation-pro/uninstall-workstation-pro-from-a-windows-host.html
+[shared-view]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/using-virtual-machines-in-workstation-pro-user-guide/transferring-files-and-text-in-workstation/using-shared-folders/view-shared-folders-in-a-windows-guest.html
+[delete]: https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/26H2/using-vmware-workstation-pro/using-virtual-machines-in-workstation-pro-user-guide/delete-a-virtual-machine.html
