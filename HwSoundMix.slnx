@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/HwSoundMix.TestTone/HwSoundMix.TestTone.csproj" />
+  <Project Path="src/HwSoundMix.TestTone.Cli/HwSoundMix.TestTone.Cli.csproj" />
+  <Project Path="tests/HwSoundMix.TestTone.Tests/HwSoundMix.TestTone.Tests.csproj" />
+</Solution>
