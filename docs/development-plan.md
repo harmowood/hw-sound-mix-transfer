@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。ドライバーの実装と実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。次の作業は、ドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）の実装。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADとsimpleaudiosampleのビルドも確認した。同じ環境で、未変更のsimpleaudiosampleと作成中の仮想マイクの[導入、録音、削除](specs/m0-driver-environment.md#github-actionsでの導入と録音)もできた。再起動を伴う試験はできない。ドライバーは実装中で、実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は、VMware Workstation Proの仮想マシンを使う方針で[導入手順](specs/m0-vm-setup.md)まで用意した。導入は本人の判断で先送りし、導入せずにできるM1の実装を先に進める。[受け渡し仕様](specs/m1-mic-interface.md)と、テスト音の送信プログラム（[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)）を追加した。次の作業は、ドライバー（[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)）の実装。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
