@@ -86,6 +86,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 - [ ] 無効経路の寄与がゼロであることを検査し、合成出力のWAVでスペクトル、ピーク、漏れ、遅延、欠落を測った。[測定方法、実測値と許容値の案](specs/m2-leak-test.md)をまとめた。本人による実機録音と漏れの確認、許容値の確定が残る。[#14](https://github.com/harmowood/hw-sound-mix-transfer/issues/14)
 - [ ] ミュート、音量変更、複数音源の同時ピーク、入力形式の違いでクリッピングや古いバッファの再生がないか確認する。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
 - [ ] 物理マイクと、選んだアプリの再生音を取り込み、待ち行列へ渡す。選んでいない音を取り込まず、機器やアプリが失われたら止める。設計は[音の取得](specs/m2-capture.md)にまとめ、部品と単体テストを実装し、合成音で確認した。実際のマイクとアプリでの確認は未着手。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
+- [ ] 取得した音を10 msごとに合成し、送り先ごとの出力へ渡す。1つの音源や出力が止まっても、ほかの経路を止めない。設計は[取得、合成、送り出しをつなぐ](specs/m2-engine.md)。[#36](https://github.com/harmowood/hw-sound-mix-transfer/issues/36)
 
 ### M3　操作画面と復旧
 
