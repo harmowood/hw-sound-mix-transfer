@@ -70,6 +70,8 @@ public sealed class CaptureAcceptanceTests
         if (hr == 0) target.Lose();
         else target.FailWait(hr);
 
+        Assert.AreEqual(1, target.Closes, "Stop を待たずに閉じる");
+
         // 失われた取得に対して Start は呼ばない。別の取得だけを進める。
         var terminal = new CaptureStatus(state, hr, 960, 0);
         for (int i = 0; i < 10; i++)
