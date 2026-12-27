@@ -32,7 +32,7 @@ internal static class Program
                 case "--force" when !overwrite:
                     overwrite = true;
                     break;
-                case "--out" when path.Length == 0 && i + 1 < args.Length && !IsOption(args[i + 1]):
+                case "--out" when path.Length == 0 && i + 1 < args.Length && IsFile(args[i + 1]):
                     path = args[++i];
                     break;
                 default:
@@ -61,7 +61,7 @@ internal static class Program
                         return false;
                     hasTail = true;
                     break;
-                case var file when path.Length == 0 && !IsOption(file):
+                case var file when path.Length == 0 && IsFile(file):
                     path = file;
                     break;
                 default:
@@ -71,7 +71,8 @@ internal static class Program
         return path.Length > 0;
     }
 
-    private static bool IsOption(string argument) => argument.StartsWith("--", StringComparison.Ordinal);
+    private static bool IsFile(string argument) =>
+        argument.Length > 0 && !argument.StartsWith("--", StringComparison.Ordinal);
 
     private static int Generate(string path, bool overwrite, TextWriter error)
     {

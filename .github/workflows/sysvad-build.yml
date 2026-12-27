@@ -25,6 +25,6 @@ jobs:
         run: .\Build-Samples.ps1 -Samples audio.sysvad -Configurations Debug -Platforms x64 -Verbose
       - name: Show errors and warnings
         if: always()
-        run: Get-ChildItem _logs -Include *.err,*.wrn,*.csv -Recurse | ForEach-Object { "== $($_.Name)"; Get-Content $_ }
+        run: if (Test-Path _logs) { Get-ChildItem _logs -Include *.err,*.wrn,*.csv -Recurse | ForEach-Object { "== $($_.Name)"; Get-Content $_ } }
       - name: List outputs
         run: Get-ChildItem audio\sysvad -Recurse -Include *.sys,*.cat,*.inf,*.cer | Where-Object FullName -Match '\\x64\\' | Select-Object Name, Length
