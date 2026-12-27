@@ -109,7 +109,7 @@ dotnet build
 2. **録音アプリの設定**
    - 入力デバイスに仮想マイク（表示名：未定）を選ぶ。
    - 保存形式を **WAV（非圧縮PCM）** にする。MP3・M4Aなどの圧縮形式は使わない。
-   - 録音形式を選べる場合は **48,000 Hz、モノラル（1チャンネル）、16ビットPCM** にする（44,100 Hzやステレオでも `hwtone analyze` は判定できるが、条件17の「全サンプルが0」の判定や変換誤差の防止のため 48,000 Hz・モノラル・16ビットを推奨）。
+   - 録音形式を選べる場合は **48,000 Hz、モノラル（1チャンネル）、16ビットPCM** にする（44,100 Hzやステレオでも `hwtone analyze` は判定できるが、変換誤差の防止のため 48,000 Hz・モノラル・16ビットを推奨）。
    - アプリ側の雑音抑制、ノイズゲート、自動音量調整（AGC）、エフェクトをすべて **オフ** にする。
    - 保存先は `recordings/` フォルダーにする。
 
@@ -128,30 +128,14 @@ $LASTEXITCODE
 
 ### 5. 全サンプルが0かを確認する手順（条件17用）
 
-`hwtone analyze` は −55 dBFS未満をまとめて `NO_SIGNAL` と判定するため、条件17の「全サンプルが0」を厳密に確認するには、16ビットPCMのWAVに対して次のPowerShellコマンドも併用する（`recordings/case17.wav` がRIFF/WAVEの16ビットPCMであること）。
+`hwtone analyze` は −55 dBFS未満をまとめて `NO_SIGNAL` と判定する。また、16ビットで録音すると、Windowsが加える雑音で、無音でも±1の値が入る（[実測](m0-driver-environment.md#github-actionsでの導入と録音)）。「全サンプルが0」は、32ビット浮動小数点で受け取る録音プログラム `hwrec` で確かめる。録音デバイスの名前は31文字までで切れるため、`list` の表示をそのまま指定する。
 
 ```powershell
-$bytes = [System.IO.File]::ReadAllBytes((Resolve-Path "recordings/case17.wav"))
-$pos = 12
-$maxAbs = -1
-while ($pos + 8 -le $bytes.Length) {
-  $id = [System.Text.Encoding]::ASCII.GetString($bytes, $pos, 4)
-  $size = [BitConverter]::ToUInt32($bytes, $pos + 4)
-  $pos += 8
-  if ($id -eq "data") {
-    $maxAbs = 0
-    for ($i = 0; $i + 1 -lt $size -and ($pos + $i + 1) -lt $bytes.Length; $i += 2) {
-      $v = [Math]::Abs([int][BitConverter]::ToInt16($bytes, $pos + $i))
-      if ($v -gt $maxAbs) { $maxAbs = $v }
-    }
-    break
-  }
-  $pos += $size + ($size % 2)
-}
-"maxAbs=$maxAbs"
+dotnet run --no-build --project tests/driver-install/Recorder -- list
+dotnet run --no-build --project tests/driver-install/Recorder -- record "<listに出た名前>" 6 recordings/case17.wav
 ```
 
-- `maxAbs=0` であれば、データ部の全サンプルが正確に0。
+- 出力の最後の行が `"result":"ok"` で `"maxAbs":0` なら、受け取った全サンプルが正確に0。
 
 ## 受け入れテスト手順（確認条件16〜26）
 
@@ -197,16 +181,14 @@ while ($pos + 8 -le $bytes.Length) {
 - **目的**：送信プログラムが接続していないとき、仮想マイクが完全な無音（全サンプルが0）を返すことを確認する。
 - **準備**：
   - `hwmicsend` が動いていないこと。
-  - 録音アプリの入力に仮想マイク（表示名：未定）が設定されていること（推奨：48,000 Hz・モノラル・16ビットPCM）。
+  - 仮想マイクを録音しているアプリがないこと。
 - **操作**：
-  1. `hwmicsend` を起動せずに、録音アプリで5秒以上録音する。
-  2. 録音を停止し、`recordings/case17.wav` として保存する。
-  3. 判定コマンドを実行する：
+  1. `hwmicsend` を起動せずに、「共通の準備」の「5. 全サンプルが0かを確認する手順」で6秒録音し、`maxAbs` を確認する。
+  2. 判定コマンドを実行する：
      ```powershell
      dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- analyze recordings/case17.wav --json
      $LASTEXITCODE
      ```
-  4. 「共通の準備」の「5. 全サンプルが0かを確認する手順」を実行し、`maxAbs` を確認する。
 - **期待値**：
   - 全サンプルが0（`maxAbs=0`）。
   - `hwtone analyze`：`"codes": ["NO_SIGNAL"]`（終了コード `1`）。
@@ -331,7 +313,7 @@ while ($pos + 8 -le $bytes.Length) {
   3. 送信が始まってから2秒ほどで、1回目の録音を停止する。
   4. `hwmicsend` の終了コードとJSON出力を確認する。
   5. `hwmicsend` を再起動しないまま、録音アプリで2回目の録音を5秒ほど行い、`recordings/case21_2.wav` として保存する。
-  6. `recordings/case21_2.wav` に前の音が入っていないことを確認する（`hwtone analyze` で `NO_SIGNAL` になること、および試聴または条件17の `maxAbs` 確認で無音であること）：
+  6. `recordings/case21_2.wav` に前の音が入っていないことを確認する（`hwtone analyze` で `NO_SIGNAL` になること、および試聴で無音であること。録音を `hwrec` で行った場合は `maxAbs` が0であること）：
      ```powershell
      dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- analyze recordings/case21_2.wav --json
      $LASTEXITCODE
