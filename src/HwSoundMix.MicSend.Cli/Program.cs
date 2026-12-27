@@ -12,7 +12,7 @@ internal static class Program
         void Cancel(object? sender, ConsoleCancelEventArgs e)
         {
             e.Cancel = true;
-            stop.Cancel();
+            RequestStop(stop);
         }
 
         Console.CancelKeyPress += Cancel;
@@ -26,10 +26,22 @@ internal static class Program
         }
     }
 
+    internal static void RequestStop(CancellationTokenSource stop)
+    {
+        try
+        {
+            stop.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 解除前に呼ばれたハンドラーが、送信終了後に実行された。
+        }
+    }
+
     internal static int Run(string[] args, MicSender sender, TextWriter output, CancellationToken token = default)
     {
-        var result = Execute(args, sender, token);
-        if (args.Contains("--json"))
+        var result = Execute(args, sender, token, out bool json);
+        if (json)
         {
             output.WriteLine(JsonSerializer.Serialize(new
             {
@@ -53,27 +65,32 @@ internal static class Program
         return result.ExitCode;
     }
 
-    private static SendResult Execute(string[] args, MicSender sender, CancellationToken token)
+    private static SendResult Execute(string[] args, MicSender sender, CancellationToken token, out bool json)
     {
         var seen = new HashSet<string>();
+        bool valid = true;
         int delay = 3, wait = 60, repeat = 1;
         for (int i = 0; i < args.Length; i++)
         {
             string option = args[i];
             if (!seen.Add(option))
-                return new(2, "USAGE");
+                valid = false;
             if (option == "--json")
                 continue;
-            if (++i == args.Length || !int.TryParse(args[i], NumberStyles.None, CultureInfo.InvariantCulture, out int value))
-                return new(2, "USAGE");
+            if (option is not ("--delay" or "--wait" or "--repeat") || ++i == args.Length ||
+                !int.TryParse(args[i], NumberStyles.None, CultureInfo.InvariantCulture, out int value))
+            {
+                valid = false;
+                continue;
+            }
             switch (option)
             {
                 case "--delay": delay = value; break;
                 case "--wait": wait = value; break;
                 case "--repeat": repeat = value; break;
-                default: return new(2, "USAGE");
             }
         }
-        return sender.Send(delay, wait, repeat, token);
+        json = seen.Contains("--json");
+        return valid ? sender.Send(delay, wait, repeat, token) : new(2, "USAGE");
     }
 }

@@ -7,6 +7,29 @@ namespace HwSoundMix.MicLink.Tests;
 public sealed class CliTests
 {
     [TestMethod]
+    public void CancelHandlerCanFinishAfterShutdown()
+    {
+        var stop = new CancellationTokenSource();
+        Program.RequestStop(stop);
+        Assert.IsTrue(stop.IsCancellationRequested);
+        stop.Dispose();
+        Program.RequestStop(stop);
+    }
+
+    [TestMethod]
+    [DataRow("--delay --json", false)]
+    [DataRow("--repeat --json", false)]
+    [DataRow("--wait --json", false)]
+    [DataRow("--delay bad --json", true)]
+    [DataRow("--json --wait --json", true)]
+    public void OnlyOptionPositionsSelectJson(string args, bool json)
+    {
+        using var output = new StringWriter();
+        Assert.AreEqual(2, Program.Run(args.Split(' '), new FakeMic().Sender, output));
+        Assert.StartsWith(json ? "{" : "USAGE:", output.ToString());
+    }
+
+    [TestMethod]
     public void JsonSuccessIsOneObjectWithDefaults()
     {
         var mic = new FakeMic();

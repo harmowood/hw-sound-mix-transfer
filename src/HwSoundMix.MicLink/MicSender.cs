@@ -81,9 +81,10 @@ public sealed class MicSender
         private const int PollMs = 10;
         private const int TimeoutMs = 1_000;
         private uint generation;
+        private int total;
         private MicStatus baseline;
         private long? stalledSince;
-        private ulong consumed;
+        private MicStatus previous;
 
         public int Sent { get; private set; }
         public ulong Silence { get; private set; }
@@ -98,8 +99,7 @@ public sealed class MicSender
                 if (clock.NowMs >= deadline)
                     return "WAIT_TIMEOUT";
                 status = Poll(link);
-                if (clock.NowMs > deadline)
-                    return "WAIT_TIMEOUT";
+                ValidateCounters(status);
             }
 
             generation = status.Generation;
@@ -107,6 +107,7 @@ public sealed class MicSender
             while (clock.NowMs < start)
             {
                 status = Poll(link);
+                ValidateCounters(status);
                 if (!SameCapture(status))
                     return "INTERRUPTED";
             }
@@ -114,7 +115,7 @@ public sealed class MicSender
             // 周期の境界をまたぐ補充も1回のWRITEで済むよう、無音の後に次の先頭を置く。
             short[] tone = TestToneGenerator.Generate();
             int period = tone.Length + TestToneGenerator.SampleRate;
-            int total = period * repeat - TestToneGenerator.SampleRate;
+            total = period * repeat - TestToneGenerator.SampleRate;
             if (repeat > 1)
             {
                 Array.Resize(ref tone, period + MicProtocol.MaxFrames);
@@ -150,15 +151,24 @@ public sealed class MicSender
 
         private bool SameCapture(MicStatus status) => status.Capturing && status.Generation == generation;
 
-        private string? Observe(MicStatus status, bool draining = false)
+        private void ValidateCounters(MicStatus status)
         {
+            if (status.Consumed < previous.Consumed || status.Consumed > (ulong)(Sent + status.Accepted) ||
+                status.Silence < previous.Silence || status.Overrun < previous.Overrun)
+                throw new InvalidDataException("PROTOCOL");
+            previous = status;
+        }
+
+        private string? Observe(MicStatus status)
+        {
+            bool advanced = status.Consumed > previous.Consumed;
+            ValidateCounters(status);
+            bool draining = Sent == total;
             if (Sent == 0 && status.Accepted > 0)
                 baseline = status;
             Sent += status.Accepted;
             if (Sent > 0)
             {
-                if (status.Silence < baseline.Silence || status.Overrun < baseline.Overrun)
-                    return "PROTOCOL";
                 if (!draining)
                     Silence = status.Silence - baseline.Silence;
                 Overrun = status.Overrun - baseline.Overrun;
@@ -172,16 +182,15 @@ public sealed class MicSender
             if (Overrun > 0)
                 return "OVERRUN";
 
-            if (!draining)
+            if (Sent < total)
             {
                 long now = clock.NowMs;
                 if (status.Queued == 0)
                     stalledSince = null;
-                else if (stalledSince is null || status.Consumed > consumed)
+                else if (stalledSince is null || advanced)
                     stalledSince = now;
                 else if (now - stalledSince >= TimeoutMs)
                     return "STALLED";
-                consumed = status.Consumed;
             }
             return null;
         }
@@ -194,10 +203,8 @@ public sealed class MicSender
                 if (clock.NowMs >= deadline)
                     return "DRAIN_TIMEOUT";
                 status = Poll(link);
-                if (Observe(status, draining: true) is string error)
+                if (Observe(status) is string error)
                     return error;
-                if (clock.NowMs > deadline)
-                    return "DRAIN_TIMEOUT";
             }
             return null;
         }
