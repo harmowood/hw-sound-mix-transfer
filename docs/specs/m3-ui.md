@@ -273,8 +273,10 @@
 | `src/HwSoundMix.App.Core/` | 画面の状態、音声の部品への反映、プリセット。WPFを使わない | `net10.0` |
 | `src/HwSoundMix.App/` | WPFの画面 | `net10.0-windows` |
 | `tests/HwSoundMix.App.Core.Tests/` | 下の自動テスト。機器を使わない | `net10.0` |
+| `tests/HwSoundMix.App.Tests/` | WPF画面の自動テスト（描画、操作、読み上げ）。機器を使わない | `net10.0-windows` |
+| `HwSoundMix.Linux.slnf` | WPF画面と画面テストを除いたLinux向けのソリューション一覧 | Linux（CI含む） |
 
-`HwSoundMix.App` はWindowsだけでビルドする。CIのLinuxでは、これを除いた一覧でビルドとテストを行う。
+`HwSoundMix.App` と `HwSoundMix.App.Tests` はWindowsだけでビルドする。CIのLinuxでは、`HwSoundMix.Linux.slnf` でビルドとテストを行う。
 
 取得、出力、一覧、ファイル、時計は `App.Core` の内部のインターフェースを通して使い、テストでは偽物に替える。合成は実物の `MixEngine` を偽の時計で動かす。偽の時計を渡す部分は `HwSoundMix.Engine` の内部にあるため、テスト用のプロジェクトに見せる設定（`InternalsVisibleTo`）を加える。
 
