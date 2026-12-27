@@ -65,7 +65,7 @@ Source/Utilities/savedata.h
 - `eb43987` で [制御デバイス](Source/Main/Control.cpp)と [Fast I/O の振り分け](Source/Main/FastIo.cpp)を追加した。[adapter.cpp](Source/Main/adapter.cpp) でフィルター登録後に受付を始め、所有する FDO の停止・削除でだけ無効化する。Fast I/O で制御デバイス宛てのときは、BOOLEAN は FALSE、NTSTATUS は STATUS_INVALID_DEVICE_REQUEST を返し、void は何もしない。
 - `18de71b` で [WaveRT ストリーム](Source/Main/minwavertstream.cpp)に [録音処理](core/Capture.cpp)を組み込んだ。位置、待ち行列の順にロックし、RUN 終了時は両方を放してからタイマーの取り消しとコールバックの完了を待つ。通知番号はフレーム数から求め、[GetReadPacket](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiportwavertinputstream-getreadpacket) に区間の先頭サンプルの時刻を返す。高い IRQL で処理する量を制限するため、WaveRT の循環バッファーは最大2秒（192,000 バイト）とした。送信待ち行列の容量は仕様どおり200 ms。
 - [PortCls の再構成時の動作](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implement-pnp-rebalance-for-portcls-audio-drivers)では、停止したストリームのハンドルが残る場合がある。自動再開は行わず、ストリーム作成時の世代を保持する。停止前のストリームはバッファーの再確保も RUN も拒否する。新しく開いたストリームで録音を開始する。このドライバーは再構成への対応を追加登録していない。
-- [導入・削除・復元手順](INSTALL.md)を追加した。CI は上流のビルド結果 CSV で各構成の初回成功も確認する。前半での[使い捨て環境の検証](../../docs/specs/m0-driver-environment.md#github-actionsでの導入と録音)と、後半の確認結果を区別する。
+- [導入・削除・復元手順](INSTALL.md)を追加した。CI は上流のビルド結果 CSV で各構成の初回成功も確認する。前半での[使い捨て環境の検証](../../docs/specs/m0-driver-environment.md#github-actionsでの導入と録音)と、後半の確認結果を区別する。後半の `f67781f` は、同じ環境でテスト音の送信と録音（条件16〜21）に合格した。条件22は未判定、23、25、26と Windows 11 は未確認。
 - `f67781f` で、カーネル用のビルドではユーザー用の `stdint.h` を読まず、必要な整数型を [Microphone.h](core/Microphone.h) で定義するようにした。WDK のヘッダーと衝突してビルドが失敗したため。
 
 ## 部品だけの検査
