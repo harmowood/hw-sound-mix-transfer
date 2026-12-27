@@ -2,6 +2,9 @@
 name: Driver install check
 
 on:
+  push:
+    branches: [claude/project-thread-1r3o54]
+    paths: [tests/driver-install/**, .github/workflows/driver-install.yml]
   workflow_dispatch:
     inputs:
       target:
@@ -16,13 +19,21 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   install:
-    name: ${{ inputs.target }}
+    name: ${{ inputs.target || matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target && format('["{0}"]', inputs.target) || '["virtual-mic","simpleaudiosample"]') }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 20
     env:
-      TARGET: ${{ inputs.target }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.TARGET == 'virtual-mic'
         with:
-          ref: ${{ inputs.driver_ref }}
+          ref: ${{ inputs.driver_ref || 'codex/m1-virtual-mic' }}
           path: mic
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
@@ -53,6 +64,7 @@ jobs:
         working-directory: wds
         run: |
           nuget restore .\packages.config -PackagesDirectory .\packages\
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $sample = 'simpleaudiosample'
           if ($env:TARGET -eq 'virtual-mic') {
             Copy-Item ..\mic\driver\virtual-mic .\audio\virtualmic -Recurse
@@ -60,6 +72,8 @@ jobs:
           }
           .\Build-Samples.ps1 -RunMode NuGet -Samples "audio.$sample" -Configurations Debug -Platforms x64 -Verbose
           if (Test-Path _logs) { Get-ChildItem _logs -Recurse -Include *.err | ForEach-Object { Get-Content $_ } }
+          # Build-Samples.ps1は、ビルドの失敗を終了コードで返さない。
+          if (-not (Test-Path ".\audio\$sample\x64\Debug\package\*.sys")) { throw 'ドライバーをビルドできなかった' }
       - name: Install, record and remove
         run: |
           $devcon = Get-ChildItem wds\packages, "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue |
