@@ -66,9 +66,19 @@ dotnet run --project src/HwSoundMix.TestTone.Cli -- analyze recordings/tone.wav 
 
 - [ ] C#の小さな送信プログラムとC++側で、サンプル形式、バッファ長、無音時と切断時の挙動を合意する。[受け渡し仕様](specs/m1-mic-interface.md)に、48 kHz、モノラル、16ビットPCMとしてまとめた。[#8](https://github.com/harmowood/hw-sound-mix-transfer/issues/8)
 - [ ] 例として440 Hzの音1秒、無音1秒、880 Hzの音1秒を低い音量で送る。Windowsの録音アプリで順序・長さ・周波数を確認し、停止後に古い音が繰り返されないことを検証する。[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9)、[#10](https://github.com/harmowood/hw-sound-mix-transfer/issues/10)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
-- [ ] 送信側の異常終了、再接続、OS再起動、ドライバー削除を試す。元の機器で録音できるところまでを完了条件にする。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
+- [ ] 送信側の異常終了、再接続、OS再起動、ドライバー削除を試す。元の機器で録音できるところまでを完了条件にする。手順は[M1の受け入れテスト](specs/m1-acceptance-test.md)にまとめた（未実施）。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)
 
 仮想マイクの表示だけでは合格にしない。M1で失敗したら、送信・ドライバー・録音先のどこで途切れたかを記録し、既存デバイスを使う案と比較する。
+
+#### M1送信プログラムの再現手順
+
+M0と同じ.NET SDKで、リポジトリのルートから実行する。ドライバーのないWindowsとWindows以外では、最後のコマンドが `NO_DEVICE`（終了コード3）を返す。
+
+```text
+dotnet build
+dotnet test
+dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 60 --repeat 1 --json
+```
 
 ### M2　2アプリの相互転送
 
