@@ -1,0 +1,1197 @@
+using HwSoundMix.Capture;
+using HwSoundMix.Mixing;
+
+namespace HwSoundMix.App.Core;
+
+public sealed partial class AppController
+{
+    public void OpenAddSourceOverlay() => OpenOverlayCore(OverlayKind.AddSource, null);
+    public void OpenReselectSourceOverlay(int sourceId) => OpenOverlayCore(OverlayKind.ReselectSource, sourceId);
+    public void OpenAddDestinationOverlay() => OpenOverlayCore(OverlayKind.AddDestination, null);
+    public void OpenReselectDestinationOverlay(int destId) => OpenOverlayCore(OverlayKind.ReselectDestination, destId);
+
+    public void OpenSettingsOverlay()
+    {
+        lock (stateLock)
+        {
+            if (disposed || mode == AppMode.Error)
+                return;
+
+            if (overlayKind == OverlayKind.None)
+                preOverlayFocus = focus;
+
+            overlayKind = OverlayKind.Settings;
+            overlayTargetId = null;
+            overlayLoading = false;
+            overlayCandidates = [];
+            overlayLastAddedId = null;
+            focus = new FocusTarget(FocusArea.OverlayAutoReduceToggle);
+        }
+    }
+
+    public void CloseOverlay()
+    {
+        lock (stateLock)
+        {
+            if (overlayKind == OverlayKind.None)
+                return;
+
+            if (overlayLastAddedId is int addedId)
+            {
+                bool isSrc = overlayLastAddedIsSource;
+                CloseOverlayLocked(restorePreFocus: false);
+                focus = isSrc
+                    ? new FocusTarget(FocusArea.SourceHeader, addedId)
+                    : new FocusTarget(FocusArea.DestinationHeader, addedId);
+            }
+            else
+            {
+                CloseOverlayLocked(restorePreFocus: true);
+            }
+        }
+    }
+
+    public void RefreshOverlay()
+    {
+        OverlayKind kind;
+        int? targetId;
+        long gen;
+        string? focusedCandidateKey;
+
+        lock (stateLock)
+        {
+            if (disposed || overlayKind is OverlayKind.None or OverlayKind.Settings)
+                return;
+
+            kind = overlayKind;
+            targetId = overlayTargetId;
+            focusedCandidateKey = focus.Area == FocusArea.OverlayCandidate ? focus.CandidateKey : null;
+            overlayLoading = true;
+            catalogRequestGen++;
+            gen = catalogRequestGen;
+        }
+
+        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, focusedCandidateKey));
+        lock (stateLock)
+            activeCatalogTask = task;
+    }
+
+    public ActionResult SelectOverlayCandidate(string candidateKey)
+    {
+        OverlayKind kind;
+        int? targetId;
+        OverlayCandidateSnapshot? candidate;
+        int candidateIndex;
+
+        lock (stateLock)
+        {
+            if (overlayKind is OverlayKind.None or OverlayKind.Settings)
+                return new ActionResult(false, "画面が開いていません。");
+
+            candidateIndex = overlayCandidates.FindIndex(c => c.CandidateKey == candidateKey);
+            if (candidateIndex < 0)
+                return new ActionResult(false, "候補が見つかりません。");
+
+            candidate = overlayCandidates[candidateIndex];
+            if (!candidate.CanSelect)
+                return new ActionResult(false, candidate.DisabledReason);
+
+            kind = overlayKind;
+            targetId = overlayTargetId;
+        }
+
+        ActionResult result = kind switch
+        {
+            OverlayKind.AddSource when candidate.IsMicrophone =>
+                AddMicrophoneSource(new Microphone(candidate.DeviceId!, candidate.DisplayName)),
+            OverlayKind.AddSource when candidate.IsApp =>
+                AddAppSource(new PlayingApp(candidate.AppKey!.Value, candidate.AppExeName!)),
+            OverlayKind.ReselectSource when targetId.HasValue && candidate.IsMicrophone =>
+                ReselectSourceToMicrophone(targetId.Value, new Microphone(candidate.DeviceId!, candidate.DisplayName)),
+            OverlayKind.ReselectSource when targetId.HasValue && candidate.IsApp =>
+                ReselectSourceToApp(targetId.Value, new PlayingApp(candidate.AppKey!.Value, candidate.AppExeName!)),
+            OverlayKind.AddDestination =>
+                AddDestination(new OutputDeviceInfo(
+                    candidate.DeviceId!,
+                    candidate.DisplayName,
+                    candidate.IsVirtualMic ? DestinationKind.VirtualMic : DestinationKind.Ear,
+                    candidate.IsPlaceholder)),
+            OverlayKind.ReselectDestination when targetId.HasValue =>
+                ReselectDestination(targetId.Value, new OutputDeviceInfo(
+                    candidate.DeviceId!,
+                    candidate.DisplayName,
+                    candidate.IsVirtualMic ? DestinationKind.VirtualMic : DestinationKind.Ear,
+                    candidate.IsPlaceholder)),
+            _ => new ActionResult(false, "操作できません。")
+        };
+
+        if (result.Succeeded && kind is OverlayKind.AddSource or OverlayKind.AddDestination)
+        {
+            lock (stateLock)
+            {
+                if (overlayKind == kind)
+                    MoveOverlayFocusAfterAddLocked(candidateIndex);
+            }
+        }
+
+        return result;
+    }
+
+    public void MoveOverlayTab(bool reverse = false)
+    {
+        lock (stateLock)
+        {
+            if (overlayKind == OverlayKind.None)
+                return;
+
+            List<FocusTarget> ring = BuildOverlayTabRingLocked();
+            if (ring.Count == 0)
+                return;
+
+            int idx = ring.IndexOf(focus);
+            if (idx < 0)
+            {
+                focus = reverse ? ring[^1] : ring[0];
+                return;
+            }
+
+            int next = reverse
+                ? (idx - 1 + ring.Count) % ring.Count
+                : (idx + 1) % ring.Count;
+            focus = ring[next];
+        }
+    }
+
+    public void MoveTableFocus(ArrowDirection direction)
+    {
+        lock (stateLock)
+        {
+            if (overlayKind != OverlayKind.None || mode == AppMode.Error)
+                return;
+
+            switch (focus.Area)
+            {
+                case FocusArea.AddSourceButton:
+                    if (direction == ArrowDirection.Right)
+                        focus = new FocusTarget(FocusArea.AddDestinationButton);
+                    else if (direction == ArrowDirection.Down && sources.Count > 0)
+                        focus = new FocusTarget(FocusArea.SourceHeader, sources[0].Id);
+                    break;
+
+                case FocusArea.AddDestinationButton:
+                    if (direction == ArrowDirection.Left)
+                        focus = new FocusTarget(FocusArea.AddSourceButton);
+                    else if (direction == ArrowDirection.Right && destinations.Count > 0)
+                        focus = new FocusTarget(FocusArea.DestinationHeader, destinations[0].Id);
+                    else if (direction == ArrowDirection.Down && sources.Count > 0)
+                        focus = new FocusTarget(FocusArea.SourceHeader, sources[0].Id);
+                    break;
+
+                case FocusArea.SourceHeader:
+                {
+                    int row = sources.FindIndex(s => s.Id == focus.PrimaryId);
+                    if (row < 0)
+                    {
+                        focus = new FocusTarget(FocusArea.AddSourceButton);
+                        return;
+                    }
+
+                    if (direction == ArrowDirection.Up)
+                        focus = row == 0
+                            ? new FocusTarget(FocusArea.AddSourceButton)
+                            : new FocusTarget(FocusArea.SourceHeader, sources[row - 1].Id);
+                    else if (direction == ArrowDirection.Down && row + 1 < sources.Count)
+                        focus = new FocusTarget(FocusArea.SourceHeader, sources[row + 1].Id);
+                    else if (direction == ArrowDirection.Right && destinations.Count > 0)
+                        focus = new FocusTarget(FocusArea.Cell, sources[row].Id, destinations[0].Id);
+                    break;
+                }
+
+                case FocusArea.DestinationHeader:
+                {
+                    int col = destinations.FindIndex(d => d.Id == focus.PrimaryId);
+                    if (col < 0)
+                    {
+                        focus = new FocusTarget(FocusArea.AddDestinationButton);
+                        return;
+                    }
+
+                    if (direction == ArrowDirection.Left)
+                        focus = col == 0
+                            ? new FocusTarget(FocusArea.AddDestinationButton)
+                            : new FocusTarget(FocusArea.DestinationHeader, destinations[col - 1].Id);
+                    else if (direction == ArrowDirection.Right && col + 1 < destinations.Count)
+                        focus = new FocusTarget(FocusArea.DestinationHeader, destinations[col + 1].Id);
+                    else if (direction == ArrowDirection.Down && sources.Count > 0)
+                        focus = new FocusTarget(FocusArea.Cell, sources[0].Id, destinations[col].Id);
+                    break;
+                }
+
+                case FocusArea.Cell:
+                {
+                    int row = sources.FindIndex(s => s.Id == focus.PrimaryId);
+                    int col = destinations.FindIndex(d => d.Id == focus.SecondaryId);
+                    if (row < 0 || col < 0)
+                    {
+                        focus = sources.Count > 0
+                            ? new FocusTarget(FocusArea.SourceHeader, sources[0].Id)
+                            : new FocusTarget(FocusArea.AddSourceButton);
+                        return;
+                    }
+
+                    if (direction == ArrowDirection.Up)
+                        focus = row == 0
+                            ? new FocusTarget(FocusArea.DestinationHeader, destinations[col].Id)
+                            : new FocusTarget(FocusArea.Cell, sources[row - 1].Id, destinations[col].Id);
+                    else if (direction == ArrowDirection.Down && row + 1 < sources.Count)
+                        focus = new FocusTarget(FocusArea.Cell, sources[row + 1].Id, destinations[col].Id);
+                    else if (direction == ArrowDirection.Left)
+                        focus = col == 0
+                            ? new FocusTarget(FocusArea.SourceHeader, sources[row].Id)
+                            : new FocusTarget(FocusArea.Cell, sources[row].Id, destinations[col - 1].Id);
+                    else if (direction == ArrowDirection.Right && col + 1 < destinations.Count)
+                        focus = new FocusTarget(FocusArea.Cell, sources[row].Id, destinations[col + 1].Id);
+                    break;
+                }
+
+                default:
+                    focus = sources.Count > 0
+                        ? new FocusTarget(FocusArea.SourceHeader, sources[0].Id)
+                        : new FocusTarget(FocusArea.AddSourceButton);
+                    break;
+            }
+        }
+    }
+
+    public void SetFocus(FocusTarget target)
+    {
+        lock (stateLock)
+            focus = target;
+    }
+
+    public bool HandleTableShortcut(string key, bool shift = false, bool ctrl = false)
+    {
+        if (ctrl && shift && string.Equals(key, "S", StringComparison.OrdinalIgnoreCase))
+        {
+            StopAll();
+            return true;
+        }
+
+        FocusTarget currentFocus;
+        OverlayKind currentOverlay;
+        lock (stateLock)
+        {
+            currentFocus = focus;
+            currentOverlay = overlayKind;
+        }
+
+        if (currentOverlay != OverlayKind.None)
+        {
+            if (string.Equals(key, "Escape", StringComparison.OrdinalIgnoreCase))
+            {
+                CloseOverlay();
+                return true;
+            }
+
+            if (currentOverlay == OverlayKind.Settings &&
+                currentFocus.Area == FocusArea.OverlayAutoReduceToggle &&
+                string.Equals(key, "Space", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (stateLock)
+                    autoReduce = !autoReduce;
+                lock (stateLock)
+                    SignalReconcileLocked();
+                return true;
+            }
+
+            // Table shortcuts are disabled while an overlay is open!
+            return false;
+        }
+
+        if (ctrl && !shift && string.Equals(key, "Z", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = Undo();
+            return true;
+        }
+
+        if (string.Equals(key, "Space", StringComparison.OrdinalIgnoreCase) ||
+            (!ctrl && !shift && string.Equals(key, "M", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (currentFocus.Area == FocusArea.Cell)
+            {
+                ToggleCellMute(currentFocus.PrimaryId, currentFocus.SecondaryId);
+                return true;
+            }
+            if (currentFocus.Area == FocusArea.SourceHeader)
+            {
+                ToggleRowMute(currentFocus.PrimaryId);
+                return true;
+            }
+            if (currentFocus.Area == FocusArea.DestinationHeader)
+            {
+                ToggleColumnMute(currentFocus.PrimaryId);
+                return true;
+            }
+            return false;
+        }
+
+        if (!ctrl && !shift && string.Equals(key, "K", StringComparison.OrdinalIgnoreCase))
+        {
+            if (currentFocus.Area == FocusArea.Cell)
+            {
+                ToggleCellLock(currentFocus.PrimaryId, currentFocus.SecondaryId);
+                return true;
+            }
+            return false;
+        }
+
+        if (!ctrl && (key == "+" || key == "-"))
+        {
+            if (currentFocus.Area == FocusArea.Cell)
+            {
+                AdjustCellVolume(currentFocus.PrimaryId, currentFocus.SecondaryId, key == "+" ? 5 : -5);
+                return true;
+            }
+            return false;
+        }
+
+        if (!ctrl && key == "0")
+        {
+            if (currentFocus.Area == FocusArea.Cell)
+            {
+                ResetCellVolume(currentFocus.PrimaryId, currentFocus.SecondaryId);
+                return true;
+            }
+            return false;
+        }
+
+        if (!ctrl && string.Equals(key, "L", StringComparison.OrdinalIgnoreCase))
+        {
+            if (currentFocus.Area == FocusArea.Cell)
+            {
+                if (shift)
+                    _ = ToggleListenDestination(currentFocus.SecondaryId);
+                else
+                    _ = ToggleListenCell(currentFocus.PrimaryId, currentFocus.SecondaryId);
+                return true;
+            }
+            if (!shift && currentFocus.Area == FocusArea.DestinationHeader)
+            {
+                _ = ToggleListenDestination(currentFocus.PrimaryId);
+                return true;
+            }
+            return false;
+        }
+
+        if (!ctrl && !shift && string.Equals(key, "Delete", StringComparison.OrdinalIgnoreCase))
+        {
+            if (currentFocus.Area == FocusArea.SourceHeader)
+            {
+                RemoveSource(currentFocus.PrimaryId);
+                return true;
+            }
+            if (currentFocus.Area == FocusArea.DestinationHeader)
+            {
+                RemoveDestination(currentFocus.PrimaryId);
+                return true;
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    private void OpenOverlayCore(OverlayKind kind, int? targetId)
+    {
+        long gen;
+        lock (stateLock)
+        {
+            if (disposed || mode == AppMode.Error)
+                return;
+
+            if (overlayKind == OverlayKind.None)
+                preOverlayFocus = focus;
+
+            overlayKind = kind;
+            overlayTargetId = targetId;
+            overlayLoading = true;
+            overlayCandidates = [];
+            overlayLastAddedId = null;
+            focus = new FocusTarget(FocusArea.OverlayCloseButton);
+            catalogRequestGen++;
+            gen = catalogRequestGen;
+        }
+
+        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, previousCandidateKey: null));
+        lock (stateLock)
+            activeCatalogTask = task;
+    }
+
+    private void FetchOverlayCandidates(OverlayKind kind, int? targetId, long gen, string? previousCandidateKey)
+    {
+        try
+        {
+            if (kind is OverlayKind.AddSource or OverlayKind.ReselectSource)
+            {
+                IReadOnlyList<Microphone> mics = [];
+                IReadOnlyList<PlayingApp> apps = [];
+                bool supportsApps = sourceCatalog.SupportsApps;
+
+                try { mics = sourceCatalog.GetMicrophones(); } catch { }
+                if (supportsApps)
+                {
+                    try { apps = sourceCatalog.GetApps(); } catch { }
+                }
+
+                lock (stateLock)
+                {
+                    if (disposed || catalogRequestGen != gen || overlayKind != kind)
+                        return;
+
+                    overlayCandidates = BuildSourceCandidatesLocked(mics, apps);
+                    overlayLoading = false;
+                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
+                }
+            }
+            else if (kind is OverlayKind.AddDestination or OverlayKind.ReselectDestination)
+            {
+                IReadOnlyList<OutputDeviceInfo> vmics = [];
+                IReadOnlyList<OutputDeviceInfo> playbacks = [];
+
+                try { vmics = destinationCatalog.GetVirtualMics(); } catch { }
+                try { playbacks = destinationCatalog.GetPlaybackDevices(); } catch { }
+
+                lock (stateLock)
+                {
+                    if (disposed || catalogRequestGen != gen || overlayKind != kind)
+                        return;
+
+                    DestinationKind? filterKind = null;
+                    if (kind == OverlayKind.ReselectDestination && targetId.HasValue)
+                        filterKind = destinations.FirstOrDefault(d => d.Id == targetId.Value)?.Kind;
+
+                    overlayCandidates = BuildDestinationCandidatesLocked(vmics, playbacks, filterKind);
+                    overlayLoading = false;
+                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
+                }
+            }
+        }
+        catch
+        {
+            lock (stateLock)
+            {
+                if (catalogRequestGen == gen)
+                {
+                    overlayLoading = false;
+                    focus = new FocusTarget(FocusArea.OverlayCloseButton);
+                }
+            }
+        }
+    }
+
+    private List<OverlayCandidateSnapshot> BuildSourceCandidatesLocked(
+        IReadOnlyList<Microphone> mics,
+        IReadOnlyList<PlayingApp> apps)
+    {
+        var list = new List<OverlayCandidateSnapshot>();
+        bool atLimit = overlayKind == OverlayKind.AddSource && sources.Count >= MixFormat.MaxSources;
+
+        foreach (Microphone mic in mics)
+        {
+            SourceEntry? added = sources.FirstOrDefault(s =>
+                s.Target.Kind == SourceKind.Microphone &&
+                string.Equals(s.Target.MicrophoneId, mic.Id, StringComparison.OrdinalIgnoreCase));
+
+            bool canSelect = added is null && !atLimit;
+            string? reason = added is not null
+                ? $"「{added.Name}」として使用中"
+                : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
+
+            list.Add(new OverlayCandidateSnapshot(
+                CandidateKey: $"mic:{mic.Id}",
+                DisplayName: mic.Name,
+                DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                IsMicrophone: true,
+                IsApp: false,
+                IsVirtualMic: false,
+                IsPlaybackDevice: false,
+                IsPlaceholder: false,
+                DeviceId: mic.Id,
+                AppKey: null,
+                AppExeName: null,
+                IsAlreadyAdded: added is not null,
+                AddedTableName: added?.Name,
+                CanSelect: canSelect,
+                DisabledReason: reason));
+        }
+
+        Dictionary<string, int> nameCounts = apps
+            .GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (PlayingApp app in apps)
+        {
+            SourceEntry? added = sources.FirstOrDefault(s =>
+                s.Target.Kind == SourceKind.App &&
+                s.Target.AppKey == app.Key);
+
+            string? launchText = FormatLaunchTime(app.Key.StartTime, showSeconds: nameCounts.GetValueOrDefault(app.Name) > 1);
+            string? detail = added is not null
+                ? $"{launchText}・「{added.Name}」として使用中"
+                : launchText;
+
+            bool canSelect = added is null && !atLimit;
+            string? reason = added is not null
+                ? $"「{added.Name}」として使用中"
+                : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
+
+            list.Add(new OverlayCandidateSnapshot(
+                CandidateKey: $"app:{app.Key.ProcessId}:{app.Key.StartTime}",
+                DisplayName: app.Name,
+                DetailText: detail,
+                IsMicrophone: false,
+                IsApp: true,
+                IsVirtualMic: false,
+                IsPlaybackDevice: false,
+                IsPlaceholder: false,
+                DeviceId: null,
+                AppKey: app.Key,
+                AppExeName: app.Name,
+                IsAlreadyAdded: added is not null,
+                AddedTableName: added?.Name,
+                CanSelect: canSelect,
+                DisabledReason: reason));
+        }
+
+        return list;
+    }
+
+    private List<OverlayCandidateSnapshot> BuildDestinationCandidatesLocked(
+        IReadOnlyList<OutputDeviceInfo> vmics,
+        IReadOnlyList<OutputDeviceInfo> playbacks,
+        DestinationKind? filterKind)
+    {
+        var list = new List<OverlayCandidateSnapshot>();
+        bool atLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
+        bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
+
+        if (filterKind is null or DestinationKind.VirtualMic)
+        {
+            foreach (OutputDeviceInfo v in vmics)
+            {
+                DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    d.Kind == DestinationKind.VirtualMic &&
+                    string.Equals(d.Target.DeviceId, v.Id, StringComparison.OrdinalIgnoreCase));
+
+                bool canSelect = added is null && !atLimit;
+                string? reason = added is not null
+                    ? $"「{added.Name}」として使用中"
+                    : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
+
+                list.Add(new OverlayCandidateSnapshot(
+                    CandidateKey: $"vmic:{v.Id}",
+                    DisplayName: v.Name,
+                    DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                    IsMicrophone: false,
+                    IsApp: false,
+                    IsVirtualMic: true,
+                    IsPlaybackDevice: false,
+                    IsPlaceholder: v.IsPlaceholder,
+                    DeviceId: v.Id,
+                    AppKey: null,
+                    AppExeName: null,
+                    IsAlreadyAdded: added is not null,
+                    AddedTableName: added?.Name,
+                    CanSelect: canSelect,
+                    DisabledReason: reason));
+            }
+        }
+
+        if (filterKind is null or DestinationKind.Ear)
+        {
+            foreach (OutputDeviceInfo p in playbacks)
+            {
+                DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    d.Kind == DestinationKind.Ear &&
+                    string.Equals(d.Target.DeviceId, p.Id, StringComparison.OrdinalIgnoreCase));
+
+                bool canSelect = added is null && !atLimit && !earExists;
+                string? reason = added is not null
+                    ? $"「{added.Name}」として使用中"
+                    : earExists ? "「自分の耳」は1列だけ追加できます。"
+                    : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
+
+                list.Add(new OverlayCandidateSnapshot(
+                    CandidateKey: $"ear:{p.Id}",
+                    DisplayName: p.Name,
+                    DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                    IsMicrophone: false,
+                    IsApp: false,
+                    IsVirtualMic: false,
+                    IsPlaybackDevice: true,
+                    IsPlaceholder: p.IsPlaceholder,
+                    DeviceId: p.Id,
+                    AppKey: null,
+                    AppExeName: null,
+                    IsAlreadyAdded: added is not null,
+                    AddedTableName: added?.Name,
+                    CanSelect: canSelect,
+                    DisabledReason: reason));
+            }
+        }
+
+        return list;
+    }
+
+    private void RefreshOverlayCandidateStatesLocked()
+    {
+        if (overlayKind is OverlayKind.None or OverlayKind.Settings || overlayCandidates.Count == 0)
+            return;
+
+        bool srcLimit = overlayKind == OverlayKind.AddSource && sources.Count >= MixFormat.MaxSources;
+        bool dstLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
+        bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
+
+        for (int i = 0; i < overlayCandidates.Count; i++)
+        {
+            OverlayCandidateSnapshot c = overlayCandidates[i];
+            if (c.IsMicrophone)
+            {
+                SourceEntry? added = sources.FirstOrDefault(s =>
+                    s.Target.Kind == SourceKind.Microphone &&
+                    string.Equals(s.Target.MicrophoneId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
+                bool canSelect = added is null && !srcLimit;
+                overlayCandidates[i] = c with
+                {
+                    IsAlreadyAdded = added is not null,
+                    AddedTableName = added?.Name,
+                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    CanSelect = canSelect,
+                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
+                };
+            }
+            else if (c.IsApp)
+            {
+                SourceEntry? added = sources.FirstOrDefault(s =>
+                    s.Target.Kind == SourceKind.App &&
+                    s.Target.AppKey == c.AppKey);
+                bool canSelect = added is null && !srcLimit;
+                overlayCandidates[i] = c with
+                {
+                    IsAlreadyAdded = added is not null,
+                    AddedTableName = added?.Name,
+                    CanSelect = canSelect,
+                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
+                };
+            }
+            else if (c.IsVirtualMic)
+            {
+                DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    d.Kind == DestinationKind.VirtualMic &&
+                    string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
+                bool canSelect = added is null && !dstLimit;
+                overlayCandidates[i] = c with
+                {
+                    IsAlreadyAdded = added is not null,
+                    AddedTableName = added?.Name,
+                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    CanSelect = canSelect,
+                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
+                };
+            }
+            else if (c.IsPlaybackDevice)
+            {
+                DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    d.Kind == DestinationKind.Ear &&
+                    string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
+                bool canSelect = added is null && !dstLimit && !earExists;
+                overlayCandidates[i] = c with
+                {
+                    IsAlreadyAdded = added is not null,
+                    AddedTableName = added?.Name,
+                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    CanSelect = canSelect,
+                    DisabledReason = added is not null
+                        ? $"「{added.Name}」として使用中"
+                        : earExists ? "「自分の耳」は1列だけ追加できます。"
+                        : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
+                };
+            }
+        }
+    }
+
+    private void MoveOverlayFocusAfterAddLocked(int previousIndex)
+    {
+        // Next selectable -> previous selectable -> Close button (m3-ui.md L86)
+        for (int i = previousIndex + 1; i < overlayCandidates.Count; i++)
+        {
+            if (overlayCandidates[i].CanSelect)
+            {
+                focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: overlayCandidates[i].CandidateKey);
+                return;
+            }
+        }
+
+        for (int i = previousIndex - 1; i >= 0; i--)
+        {
+            if (overlayCandidates[i].CanSelect)
+            {
+                focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: overlayCandidates[i].CandidateKey);
+                return;
+            }
+        }
+
+        focus = new FocusTarget(FocusArea.OverlayCloseButton);
+    }
+
+    private void UpdateOverlayFocusAfterRefreshLocked(string? previousCandidateKey)
+    {
+        if (previousCandidateKey is not null)
+        {
+            int idx = overlayCandidates.FindIndex(c => c.CandidateKey == previousCandidateKey);
+            if (idx >= 0 && overlayCandidates[idx].CanSelect)
+            {
+                focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: previousCandidateKey);
+                return;
+            }
+        }
+
+        OverlayCandidateSnapshot? first = overlayCandidates.FirstOrDefault(c => c.CanSelect);
+        focus = first is not null
+            ? new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: first.CandidateKey)
+            : new FocusTarget(FocusArea.OverlayCloseButton);
+    }
+
+    private List<FocusTarget> BuildOverlayTabRingLocked()
+    {
+        var ring = new List<FocusTarget>();
+        if (overlayKind == OverlayKind.Settings)
+        {
+            ring.Add(new FocusTarget(FocusArea.OverlayAutoReduceToggle));
+            ring.Add(new FocusTarget(FocusArea.OverlayCloseButton));
+        }
+        else if (overlayKind != OverlayKind.None)
+        {
+            ring.Add(new FocusTarget(FocusArea.OverlayRefreshButton));
+            foreach (OverlayCandidateSnapshot c in overlayCandidates)
+            {
+                if (c.CanSelect)
+                    ring.Add(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: c.CandidateKey));
+            }
+            ring.Add(new FocusTarget(FocusArea.OverlayCloseButton));
+        }
+
+        if (mode == AppMode.Sending)
+            ring.Add(new FocusTarget(FocusArea.StopSendingButton));
+        ring.Add(new FocusTarget(FocusArea.StopAllButton));
+        return ring;
+    }
+
+    private void CloseOverlayLocked(bool restorePreFocus)
+    {
+        overlayKind = OverlayKind.None;
+        overlayTargetId = null;
+        overlayLoading = false;
+        overlayCandidates = [];
+        overlayLastAddedId = null;
+        if (restorePreFocus)
+            focus = preOverlayFocus;
+    }
+
+    private void CloseOverlayForErrorLocked()
+    {
+        CloseOverlayLocked(restorePreFocus: false);
+        focus = new FocusTarget(FocusArea.ReturnToStoppedButton);
+    }
+
+    private void StartParentChildCheckAsync()
+    {
+        List<(int Id, ProcessKey Key)> appSources;
+        long gen;
+        lock (stateLock)
+        {
+            if (disposed)
+                return;
+
+            relationRequestGen++;
+            gen = relationRequestGen;
+            appSources = sources
+                .Where(s => s.Target.Kind == SourceKind.App && s.Target.AppKey.HasValue)
+                .Select(s => (s.Id, s.Target.AppKey!.Value))
+                .ToList();
+
+            if (appSources.Count < 2)
+            {
+                foreach (SourceEntry s in sources)
+                    s.HasParentChildWarning = false;
+                return;
+            }
+        }
+
+        Task task = Task.Run(() =>
+        {
+            var warned = new HashSet<int>();
+            for (int i = 0; i < appSources.Count; i++)
+            {
+                for (int j = i + 1; j < appSources.Count; j++)
+                {
+                    try
+                    {
+                        if (sourceCatalog.GetProcessRelation(appSources[i].Key, appSources[j].Key) == ProcessRelation.Related)
+                        {
+                            warned.Add(appSources[i].Id);
+                            warned.Add(appSources[j].Id);
+                        }
+                    }
+                    catch
+                    {
+                        // Unknown -> no warning.
+                    }
+                }
+            }
+
+            lock (stateLock)
+            {
+                if (disposed || relationRequestGen != gen)
+                    return;
+
+                foreach (SourceEntry s in sources)
+                    s.HasParentChildWarning = warned.Contains(s.Id);
+            }
+        });
+
+        lock (stateLock)
+            activeRelationTask = task;
+    }
+
+    private bool IsDuplicateSourceLocked(SourceTarget target)
+    {
+        if (!target.IsAssigned)
+            return false;
+
+        return target.Kind == SourceKind.Microphone
+            ? sources.Any(s => s.Target.Kind == SourceKind.Microphone && string.Equals(s.Target.MicrophoneId, target.MicrophoneId, StringComparison.OrdinalIgnoreCase))
+            : sources.Any(s => s.Target.Kind == SourceKind.App && s.Target.AppKey == target.AppKey);
+    }
+
+    private bool IsDuplicateDestinationLocked(DestinationTarget target)
+    {
+        if (target.Kind == DestinationKind.Ear)
+            return destinations.Any(d => d.Kind == DestinationKind.Ear);
+
+        return target.IsAssigned && destinations.Any(d =>
+            d.Kind == DestinationKind.VirtualMic &&
+            string.Equals(d.Target.DeviceId, target.DeviceId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private bool CanListenCellLocked(int sourceId, int destId, out string? reason)
+    {
+        if (!CanUseEarForListeningLocked(out reason))
+            return false;
+
+        SourceEntry? src = sources.FirstOrDefault(s => s.Id == sourceId);
+        if (src is null || !src.Target.IsAssigned || src.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+        {
+            reason = "音源が選ばれていないか、失われています。";
+            return false;
+        }
+
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null)
+        {
+            reason = "送り先が見つかりません。";
+            return false;
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private bool CanListenDestinationLocked(int destId, out string? reason)
+    {
+        if (!CanUseEarForListeningLocked(out reason))
+            return false;
+
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null || dest.Kind == DestinationKind.Ear)
+        {
+            reason = "この送り先ではリスニングを使えません。";
+            return false;
+        }
+
+        if (dest.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+        {
+            reason = "送り先が失われています。";
+            return false;
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private bool CanUseEarForListeningLocked(out string? reason)
+    {
+        if (mode is AppMode.Stopped or AppMode.Error)
+        {
+            reason = "停止中はリスニングを使えません。";
+            return false;
+        }
+
+        DestinationEntry? ear = destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
+        if (ear is null || !ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+        {
+            reason = "先に「自分の耳」の機器を選んでください。";
+            return false;
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private AppSnapshot BuildSnapshotLocked()
+    {
+        string statusText = isStopping
+            ? "停止しています"
+            : isStoppingSend
+                ? "送信を停止しています"
+                : isStarting
+                    ? "開始しています"
+                    : mode switch
+                    {
+                        AppMode.Stopped => "停止中",
+                        AppMode.Checking => "確認中（相手へは送っていません）",
+                        AppMode.Sending => "送信中",
+                        AppMode.Error => "エラー",
+                        _ => "停止中"
+                    };
+
+        Dictionary<string, int> appNameCounts = sources
+            .Where(s => s.Target.Kind == SourceKind.App && !string.IsNullOrEmpty(s.Target.AppExeName))
+            .GroupBy(s => s.Target.AppExeName!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        var sourceSnaps = new List<SourceSnapshot>(sources.Count);
+        foreach (SourceEntry s in sources)
+        {
+            string? rowStatus = BuildSourceStatusText(s);
+            bool needsReselect = !s.Target.IsAssigned || s.RuntimeState is CaptureState.Lost or CaptureState.Failed;
+            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Error || needsReselect
+                ? MeterSnapshot.Empty
+                : sourceMeters.GetValueOrDefault(s.Id)?.Snapshot ?? MeterSnapshot.Empty;
+
+            string? launchText = s.Target.Kind == SourceKind.App && s.Target.AppKey is { } key &&
+                s.Target.AppExeName is not null && appNameCounts.GetValueOrDefault(s.Target.AppExeName) > 1
+                ? FormatLaunchTime(key.StartTime, showSeconds: true)
+                : null;
+
+            sourceSnaps.Add(new SourceSnapshot(
+                s.Id,
+                s.Name,
+                s.Target.Kind,
+                s.Target,
+                s.RowMuted,
+                s.RuntimeState,
+                s.ErrorCode,
+                rowStatus,
+                meter,
+                s.HasParentChildWarning,
+                needsReselect,
+                launchText));
+        }
+
+        var destSnaps = new List<DestinationSnapshot>(destinations.Count);
+        bool anyPlaceholder = false;
+        foreach (DestinationEntry d in destinations)
+        {
+            if (d.Target.IsPlaceholder)
+                anyPlaceholder = true;
+
+            string? colStatus = BuildDestStatusText(d);
+            bool needsReselect = !d.Target.IsAssigned || d.RuntimeState is CaptureState.Lost or CaptureState.Failed;
+            bool registered = runtimeOutputs.TryGetValue(d.Id, out RuntimeOutput? rt) && rt.EngineOutputId.HasValue;
+            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Error || needsReselect || !registered
+                ? MeterSnapshot.Empty
+                : destMeters.GetValueOrDefault(d.Id)?.Snapshot ?? MeterSnapshot.Empty;
+
+            string? listenReason = null;
+            bool canListen = d.Kind != DestinationKind.Ear && CanListenDestinationLocked(d.Id, out listenReason);
+            if (d.Kind == DestinationKind.Ear)
+                listenReason = null;
+
+            destSnaps.Add(new DestinationSnapshot(
+                d.Id,
+                d.Name,
+                d.Kind,
+                d.Target,
+                d.ColumnMuted,
+                d.TargetAppSourceId,
+                d.RuntimeState,
+                d.ErrorCode,
+                colStatus,
+                meter,
+                d.Target.IsPlaceholder,
+                needsReselect,
+                canListen,
+                d.Kind == DestinationKind.Ear ? null : (canListen ? null : listenReason)));
+        }
+
+        var cellSnaps = new Dictionary<(int, int), CellSnapshot>(cells.Count);
+        foreach (SourceEntry s in sources)
+        {
+            foreach (DestinationEntry d in destinations)
+            {
+                CellSettings cs = cells[(s.Id, d.Id)];
+                bool effMuted = cs.Muted || s.RowMuted || d.ColumnMuted;
+                string? extMute = (s.RowMuted, d.ColumnMuted) switch
+                {
+                    (true, true) => "行と列でミュート中",
+                    (true, false) => "行でミュート中",
+                    (false, true) => "列でミュート中",
+                    _ => null
+                };
+
+                bool isListeningCell = listening.Kind == ListeningKind.Cell &&
+                    listening.SourceId == s.Id &&
+                    listening.DestinationId == d.Id;
+                bool selfLoopback = d.TargetAppSourceId == s.Id && !cs.Muted;
+                bool canListen = CanListenCellLocked(s.Id, d.Id, out string? listenReason);
+
+                cellSnaps[(s.Id, d.Id)] = new CellSnapshot(
+                    s.Id,
+                    d.Id,
+                    cs.VolumePercent,
+                    cs.Muted,
+                    cs.Locked,
+                    s.RowMuted,
+                    d.ColumnMuted,
+                    effMuted,
+                    extMute,
+                    isListeningCell,
+                    selfLoopback,
+                    canListen,
+                    canListen ? null : listenReason);
+            }
+        }
+
+        string? listeningText = null;
+        if (listening.Kind == ListeningKind.Cell)
+        {
+            SourceEntry? s = sources.FirstOrDefault(x => x.Id == listening.SourceId);
+            DestinationEntry? d = destinations.FirstOrDefault(x => x.Id == listening.DestinationId);
+            if (s is not null && d is not null)
+                listeningText = $"{s.Name}だけを、{d.Name}の音量で聴いています。";
+        }
+        else if (listening.Kind == ListeningKind.Destination)
+        {
+            DestinationEntry? d = destinations.FirstOrDefault(x => x.Id == listening.DestinationId);
+            if (d is not null)
+                listeningText = $"{d.Name}届く音を聴いています。";
+        }
+
+        bool overlayOpen = overlayKind != OverlayKind.None;
+        bool canAddSource = !overlayOpen && mode != AppMode.Error && sources.Count < MixFormat.MaxSources;
+        string? addSrcReason = sources.Count >= MixFormat.MaxSources ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
+        bool canAddDest = !overlayOpen && mode != AppMode.Error && destinations.Count < MixFormat.MaxOutputs;
+        string? addDstReason = destinations.Count >= MixFormat.MaxOutputs ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
+
+        bool canUndo = undoRecord is not null &&
+            (undoRecord.IsSource
+                ? sources.Count < MixFormat.MaxSources && !IsDuplicateSourceLocked(undoRecord.Source!.Target)
+                : destinations.Count < MixFormat.MaxOutputs && !IsDuplicateDestinationLocked(undoRecord.Destination!.Target));
+
+        bool supportsApps = sourceCatalog.SupportsApps;
+        string? limitMsg = overlayKind == OverlayKind.AddSource && sources.Count >= MixFormat.MaxSources
+            ? $"音源は最大{MixFormat.MaxSources}個までです。"
+            : overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs
+                ? $"送り先は最大{MixFormat.MaxOutputs}個までです。"
+                : null;
+
+        var overlaySnap = overlayKind == OverlayKind.None
+            ? OverlaySnapshot.Closed
+            : new OverlaySnapshot(
+                overlayKind,
+                overlayTargetId,
+                overlayLoading,
+                supportsApps,
+                supportsApps ? null : "アプリの音を選ぶにはWindows 11が必要です",
+                limitMsg,
+                [.. overlayCandidates]);
+
+        return new AppSnapshot(
+            mode,
+            isStarting,
+            isStopping,
+            isStoppingSend,
+            statusText,
+            errorMessage,
+            errorCode,
+            needsAudioCheckWarning,
+            autoReduce,
+            anyPlaceholder,
+            anyPlaceholder ? "仮の送り先を使用中（実際には音は送られません）" : null,
+            sourceSnaps,
+            destSnaps,
+            cellSnaps,
+            listening,
+            listeningText,
+            headphoneWarningPending,
+            canUndo,
+            canUndo ? undoRecord?.Description : null,
+            canAddSource,
+            addSrcReason,
+            canAddDest,
+            addDstReason,
+            CanStartCheck: !overlayOpen && mode == AppMode.Stopped,
+            CanStartSend: !overlayOpen && mode is AppMode.Stopped or AppMode.Checking,
+            CanStopSend: mode == AppMode.Sending,
+            CanStopAll: mode != AppMode.Error,
+            CanUsePresetControls: !overlayOpen && mode != AppMode.Error,
+            CanOpenSettings: !overlayOpen && mode != AppMode.Error,
+            presetName,
+            [.. presetNames],
+            notice,
+            overlaySnap,
+            focus);
+    }
+
+    private static string? BuildSourceStatusText(SourceEntry s)
+    {
+        if (!s.Target.IsAssigned)
+            return s.Target.Kind == SourceKind.App ? "アプリを選んでください" : "機器を選んでください";
+
+        return s.RuntimeState switch
+        {
+            CaptureState.Starting => "開始しています",
+            CaptureState.Lost => s.Target.Kind == SourceKind.App ? "終了しました" : "機器がありません",
+            CaptureState.Failed => "取得できません",
+            _ => null
+        };
+    }
+
+    private static string? BuildDestStatusText(DestinationEntry d)
+    {
+        if (!d.Target.IsAssigned)
+            return "機器を選んでください";
+
+        return d.RuntimeState switch
+        {
+            CaptureState.Starting => "開始しています",
+            CaptureState.Lost => "機器がありません",
+            CaptureState.Failed => "出力できません",
+            _ => null
+        };
+    }
+
+    private static string FormatLaunchTime(long fileTime, bool showSeconds)
+    {
+        try
+        {
+            DateTime dt = DateTime.FromFileTime(fileTime);
+            return showSeconds ? $"{dt:HH:mm:ss}に起動" : $"{dt:HH:mm}に起動";
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return $"起動時刻 {fileTime}";
+        }
+    }
+}
