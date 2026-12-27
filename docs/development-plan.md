@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [English](../README.en.md) · [作業手順](../AGENTS.md) · [AIの役割分担](ai-roles.md)
 
-**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADのビルドも確認した。ドライバーの実装と実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。次の作業は、検証環境の用意（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
+**現在地（2026-12-27）**　M0のテスト音プログラムを実装し、WindowsとLinuxで検証した。GitHub ActionsのWindows環境で、SysVADのビルドも確認した。ドライバーの実装と実機での検証は未着手。仮想マイクの土台には、公式サンプルのsimpleaudiosampleを取り込むと決めた。検証環境にはVMware Workstation Proの仮想マシンを使う方針とし、[導入手順](specs/m0-vm-setup.md)を用意した。次の作業は、手順に沿った導入と復元の確認（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）。作業ごとの担当と進捗は[Issue](https://github.com/harmowood/hw-sound-mix-transfer/issues)で管理する。
 
 ## 利用者と範囲
 
@@ -39,7 +39,7 @@ M1に合格するか、既存の仮想デバイスを使う案への切り替え
 ### M0　再現可能な開発環境
 
 - [ ] 検証用Windowsの版、CPUアーキテクチャ、Visual Studio、.NET SDK、Windows SDK、[WDK](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)の組み合わせを決め、実際に試したビルド手順を記録する。採用候補、公式の条件、GitHub Actionsでのビルド結果は[M0 ドライバー開発環境](specs/m0-driver-environment.md)にまとめた。検証用Windowsの版は未定。[#5](https://github.com/harmowood/hw-sound-mix-transfer/issues/5)、[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)
-- [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。記録項目と戻す順序は[同じ資料](specs/m0-driver-environment.md)に従う。[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)
+- [ ] 開発用PCと復元可能なドライバーテスト環境を分ける。テスト前の録音デバイス一覧と復元方法を記録する。仮想マシンの作り方は[VMware検証環境の導入手順](specs/m0-vm-setup.md)、記録項目とドライバーを戻す順序は[M0 ドライバー開発環境](specs/m0-driver-environment.md)に従う。[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)
 - [x] 仮想マイクの土台にするコードとライセンスの条件を決める。[simpleaudiosampleを取り込み、SysVADは参考にとどめる](specs/m0-driver-source.md)。ドライバーのフォルダーは[MS-PL](https://github.com/microsoft/Windows-driver-samples/blob/main/LICENSE)にする。[#7](https://github.com/harmowood/hw-sound-mix-transfer/issues/7)
 - [x] [テスト音プログラムの仕様](specs/m0-test-tone.md)に従い、生成・判定プログラムをC#で作る。M1の440 Hz・無音・880 Hzを生成し、録音したWAVの順序・長さ・周波数、欠落、停止後の再送を判定する。[#4](https://github.com/harmowood/hw-sound-mix-transfer/issues/4)
 
