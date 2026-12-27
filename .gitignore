@@ -66,3 +66,84 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Visual Studio / Rider user state
+.vs/
+.idea/
+*.user
+*.suo
+*.rsuser
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.VC.opendb
+*.sdf
+*.ipch
+*.aps
+*.DotSettings.user
+
+# .NET, WPF, MSBuild and NuGet
+[Bb]in/
+[Oo]bj/
+[Aa]rtifacts/
+[Pp]ublish/
+*.binlog
+*.nupkg
+*.snupkg
+*.pubxml.user
+*_wpftmp.csproj
+*.csproj.nuget.*
+/packages/
+.nuget/packages/
+
+# Native and WDK configurations (keep source .inf, .inx, .rc and .vcxproj)
+[Dd]ebug/
+[Rr]elease/
+[Rr]elWithDebInfo/
+/x64/
+/x86/
+/ARM64/
+/Win32/
+*.tlog/
+*.lastbuildstate
+*.idb
+*.iobj
+*.ipdb
+*.exp
+*.res
+*.sys
+*.cat
+*.wpp
+*.tmh
+*.cab
+*.msi
+*.msix
+*.msixbundle
+
+# Tests, traces and crash dumps
+[Tt]est[Rr]esults/
+*.trx
+*.coverage
+*.coveragexml
+*.dmp
+*.etl
+*.evtx
+
+# Local configuration, certificates and private keys
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pvk
+*.key
+*.snk
+*.pem
+*.cer
+*.p7b
+*.p7s
+
+# Local recordings and measurements (keep intentional fixtures elsewhere)
+/recordings/
+/captures/
+/local-results/
