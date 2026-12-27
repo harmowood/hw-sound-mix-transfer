@@ -7,6 +7,7 @@
   <Project Path="src/HwSoundMix.TestTone.Cli/HwSoundMix.TestTone.Cli.csproj" />
   <Project Path="tests/HwSoundMix.Capture.Check/HwSoundMix.Capture.Check.csproj" />
   <Project Path="tests/HwSoundMix.Capture.Tests/HwSoundMix.Capture.Tests.csproj" />
+  <Project Path="tests/driver-install/Recorder/Recorder.csproj" />
   <Project Path="tests/HwSoundMix.MicLink.Tests/HwSoundMix.MicLink.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Mixing.Tests/HwSoundMix.Mixing.Tests.csproj" />
   <Project Path="tests/HwSoundMix.TestTone.Tests/HwSoundMix.TestTone.Tests.csproj" />
