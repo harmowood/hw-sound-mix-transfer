@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MS-PL
 #pragma once
 
+#ifdef _KERNEL_MODE
+// The WDK kernel CRT has no stdint.h. The Visual Studio one conflicts with it.
+typedef short int16_t;
+typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+#ifndef UINT32_MAX
+#define UINT32_MAX 0xffffffffu
+#endif
+static_assert(sizeof(int16_t) == 2 && sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8, "integer widths");
+#else
 #include <stdint.h>
+#endif
 
 namespace hwmic {
 
