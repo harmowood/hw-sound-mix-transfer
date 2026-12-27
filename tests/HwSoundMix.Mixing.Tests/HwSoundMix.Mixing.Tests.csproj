@@ -9,5 +9,6 @@
     <PackageReference Include="MSTest.TestAdapter" Version="4.5.3" />
     <PackageReference Include="MSTest.TestFramework" Version="4.5.3" />
     <ProjectReference Include="../../src/HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+    <ProjectReference Include="../../src/HwSoundMix.TestTone.Cli/HwSoundMix.TestTone.Cli.csproj" />
   </ItemGroup>
 </Project>
