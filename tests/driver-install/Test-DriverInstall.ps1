@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $HardwareId,
     [Parameter(Mandatory)] [string] $Devcon,
     [Parameter(Mandatory)] [string] $Tools,        # hwrec、hwtone、hwmicsendのあるフォルダー
-    [switch] $VirtualMic                           # 受け入れテストの条件16〜22も行う
+    [switch] $VirtualMic                           # 送信プログラムを使う条件も行う
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +20,8 @@ function Add-Result([string] $Name, [bool] $Passed, [string] $Detail) {
     Write-Host "$(if ($Passed) { '[OK]' } else { '[NG]' }) $Name : $Detail"
 }
 function Get-Endpoints { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object FriendlyName | Sort-Object) }
+function Get-PackageName { @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq $inf.Name } | ForEach-Object Driver) }
+function Get-DriverState { (Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like "*$($sys.Name)" }).State }
 function Get-TestDevice { Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains $HardwareId } }
 function Get-RecordingNames { @(& "$Tools\hwrec.exe" list | Where-Object { $_ }) }
 
@@ -40,6 +42,73 @@ function Wait-Tool($Process, [int] $TimeoutSeconds = 90) {
 function Start-Recording([string] $Name, [int] $Seconds) { Start-Tool 'hwrec.exe' @('record', $script:micName, "$Seconds", "$recordings\$Name.wav") }
 function Test-Tone([string] $Name) { Wait-Tool (Start-Tool 'hwtone.exe' @('analyze', "$recordings\$Name.wav", '--min-tail', '2.5', '--json')) }
 function Start-Sender([int] $Delay, [int] $Repeat) { Start-Tool 'hwmicsend.exe' @('--delay', "$Delay", '--wait', '30', '--repeat', "$Repeat", '--json') }
+
+# 導入し、読み込みと録音デバイスの表示まで確かめる。
+function Install-Driver([string] $Label) {
+    & $Devcon install $inf.FullName $HardwareId | Out-Host
+    $devconCode = $LASTEXITCODE
+    Start-Sleep 5
+    $script:device = Get-TestDevice | Select-Object -First 1
+    $problem = if ($device) { (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data }
+    Add-Result $Label ($devconCode -eq 0 -and $device.Status -eq 'OK') "devcon $devconCode, 状態 $($device.Status), 問題コード $problem"
+    $state = Get-DriverState
+    Add-Result "$($Label): 読み込み" ($state -eq 'Running') "$($sys.Name) $state"
+    if ($device.Status -ne 'OK') {
+        Get-Content "$env:windir\INF\setupapi.dev.log" -Tail 120 | Out-Host
+        Get-WinEvent -LogName Microsoft-Windows-CodeIntegrity/Operational -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List Id, Message | Out-Host
+    }
+    $script:micName = Wait-Microphone
+    Write-Host "音声デバイス: $((Get-Endpoints) -join ' / ')"
+    Add-Result "$($Label): 録音デバイスの表示" ([bool]$micName) $micName
+    if (-not $micName) { throw '録音デバイスが現れないため、録音の試験へ進めない' }
+}
+function Wait-Microphone {
+    for ($i = 0; $i -lt 20; $i++) {
+        $name = Get-RecordingNames | Where-Object { $_ -notin $beforeNames } | Select-Object -First 1
+        if ($name) { return $name }
+        Start-Sleep 1
+    }
+}
+function Uninstall-Driver([string] $Label) {
+    $codes = @()
+    foreach ($item in @(Get-TestDevice)) { pnputil /remove-device $item.InstanceId | Out-Host; $codes += $LASTEXITCODE }
+    foreach ($name in Get-PackageName) { pnputil /delete-driver $name /uninstall | Out-Host; $codes += $LASTEXITCODE }
+    Start-Sleep 5
+    $left = @(Get-TestDevice).Count
+    $package = @(Get-PackageName).Count
+    $state = Get-DriverState
+    $same = -not (Compare-Object @($before) @(Get-Endpoints))
+    Add-Result $Label ($left -eq 0 -and $package -eq 0 -and $state -ne 'Running' -and $same) `
+        "pnputil $($codes -join ','), 残ったデバイス $left, 残ったパッケージ $package, ドライバー $(if ($state) { $state } else { 'なし' }), 音声デバイスの一覧は導入前と$(if ($same) { '同じ' } else { '違う' })"
+}
+# サンプルは正弦波、仮想マイクは送信していないので無音になる。
+function Test-Recording([string] $Label, [string] $File) {
+    $record = Wait-Tool (Start-Recording $File 6)
+    $json = $record.Json
+    if ($VirtualMic) {
+        Add-Result $Label ($record.Code -eq 0 -and $json.frames -eq 288000 -and $json.maxAbs -eq 0) "最大値 $($json.maxAbs)"
+        return
+    }
+    # サンプルのマイクは、RAWモードで1000 Hz、それ以外で2000 Hzを出す。
+    $near = @(1000, 2000 | Where-Object { [Math]::Abs($json.lastSecondHz - $_) -le 5 }).Count
+    Add-Result $Label ($record.Code -eq 0 -and $json.maxAbs -gt 0.1 -and $near) "$($json.lastSecondHz) Hz, $($json.rmsDbfs) dBFS, $($json.frames) フレーム"
+}
+function Test-Interrupted([string] $Action) {
+    $sender = if ($hasControl) { Start-Sender 1 10 }
+    $recorder = Start-Recording "case22_$Action" 10
+    Start-Sleep 4
+    pnputil "/$Action" $device.InstanceId | Out-Host
+    $pnp = $LASTEXITCODE
+    $detail = "pnputil $pnp$(if ($pnp -eq 3010) { '（再起動待ち）' })"
+    $passed = $true
+    if ($sender) {
+        $sent = Wait-Tool $sender
+        $passed = $sent.Code -eq 1 -and $sent.Json.error -in 'DEVICE_LOST', 'INTERRUPTED'
+        $detail += ", 送信 $($sent.Json.error)"
+    }
+    $record = Wait-Tool $recorder
+    Add-Result "録音中の $Action（OSは停止しない）" $passed "$detail, 録音 $($record.Json.result) $($record.Json.error) $($record.Json.frames) フレーム"
+}
 
 Write-Host '== 環境'
 $os = Get-CimInstance Win32_OperatingSystem
@@ -83,38 +152,18 @@ try {
     }
     Write-Host "署名の状態: $((Get-AuthenticodeSignature $sys.FullName).Status)"
 
-    & $Devcon install $inf.FullName $HardwareId
-    $devconCode = $LASTEXITCODE
-    Start-Sleep 5
-    $device = Get-TestDevice | Select-Object -First 1
-    $problem = if ($device) { (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data }
-    Add-Result '導入' ($devconCode -eq 0 -and $device.Status -eq 'OK') "devcon $devconCode, 状態 $($device.Status), 問題コード $problem"
-    $loaded = Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like "*$($sys.Name)" }
-    Add-Result '読み込み' ($loaded.State -eq 'Running') "$($loaded.Name): $($loaded.State)"
-    if ($device.Status -ne 'OK') {
-        Get-Content "$env:windir\INF\setupapi.dev.log" -Tail 120
-        Get-WinEvent -LogName Microsoft-Windows-CodeIntegrity/Operational -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List Id, Message | Out-Host
+    Install-Driver '導入'
+
+    Write-Host '== 録音（仮想マイクでは条件17）'
+    Test-Recording '録音' 'basic'
+
+    $hasControl = $false
+    if ($VirtualMic) {
+        $probe = Wait-Tool (Start-Tool 'hwmicsend.exe' @('--delay', '0', '--wait', '1', '--repeat', '1', '--json'))
+        $hasControl = $probe.Json.error -ne 'NO_DEVICE'
+        if (-not $hasControl) { Add-Result '条件16、18〜21' $false '未実施。送信プログラムが使う制御デバイスがない' }
     }
-
-    for ($i = 0; $i -lt 20 -and -not ($names = @(Get-RecordingNames | Where-Object { $_ -notin $beforeNames })); $i++) { Start-Sleep 1 }
-    Write-Host "導入後の音声デバイス: $((Get-Endpoints) -join ' / ')"
-    Add-Result '録音デバイスの表示' ($names.Count -ge 1) ($names -join ' / ')
-    if (-not $names) { throw '録音デバイスが現れないため、録音の試験へ進めない' }
-    $micName = $names[0]
-
-    if (-not $VirtualMic) {
-        Write-Host '== 録音'
-        $record = Wait-Tool (Start-Recording 'sine' 5)
-        $json = $record.Json
-        # サンプルのマイクは、RAWモードで1000 Hz、それ以外で2000 Hzの正弦波を出す。
-        $near = @(1000, 2000 | Where-Object { [Math]::Abs($json.lastSecondHz - $_) -le 5 }).Count
-        Add-Result '録音' ($record.Code -eq 0 -and $json.maxAbs -gt 1000 -and $near) "$($json.lastSecondHz) Hz, $($json.rmsDbfs) dBFS, $($json.frames) フレーム"
-    }
-    else {
-        Write-Host '== 条件17 送信せずに録音'
-        $record = Wait-Tool (Start-Recording 'case17' 6)
-        Add-Result '条件17' ($record.Code -eq 0 -and $record.Json.maxAbs -eq 0) "最大値 $($record.Json.maxAbs)"
-
+    if ($hasControl) {
         function Test-Normal([string] $Case) {
             $sender = Start-Sender 3 1
             Start-Sleep 1
@@ -160,46 +209,42 @@ try {
         $sent = Wait-Tool $sender
         $record = Wait-Tool (Start-Recording 'case21_2' 5)
         Add-Result '条件21' ($sent.Code -eq 1 -and $sent.Json.error -eq 'INTERRUPTED' -and $record.Code -eq 0 -and $record.Json.maxAbs -eq 0) "送信 $($sent.Json.error), 2回目の録音の最大値 $($record.Json.maxAbs)"
-
-        Write-Host '== 条件22 送信中に無効化、削除'
-        foreach ($action in 'disable-device', 'remove-device') {
-            $sender = Start-Sender 1 10
-            Start-Sleep 1
-            $recorder = Start-Recording "case22_$action" 10
-            Start-Sleep 4
-            pnputil "/$action" $device.InstanceId | Out-Host
-            $pnp = $LASTEXITCODE
-            $sent = Wait-Tool $sender
-            $null = Wait-Tool $recorder
-            Add-Result "条件22 $action" ($sent.Code -eq 1 -and $sent.Json.error -in 'DEVICE_LOST', 'INTERRUPTED') "pnputil $pnp, 送信 $($sent.Json.error)"
-            if ($action -eq 'disable-device') {
-                pnputil /enable-device $device.InstanceId | Out-Host
-                Start-Sleep 5
-                $names = @(Get-RecordingNames | Where-Object { $_ -notin $beforeNames })
-                Add-Result '再び有効にして表示' ($names.Count -ge 1) ($names -join ' / ')
-            }
-        }
     }
+
+    Write-Host '== 録音していないときの無効化、有効化、削除'
+    pnputil /disable-device $device.InstanceId | Out-Host
+    $disabled = $LASTEXITCODE
+    Start-Sleep 3
+    $gone = $micName -notin (Get-RecordingNames)
+    pnputil /enable-device $device.InstanceId | Out-Host
+    $enabled = $LASTEXITCODE
+    $back = Wait-Microphone
+    Add-Result '無効化と有効化' ($disabled -eq 0 -and $enabled -eq 0 -and $gone -and $back) "pnputil $disabled,$enabled, 無効化で一覧から$(if ($gone) { '消えた' } else { '消えない' }), 有効化で$(if ($back) { '戻った' } else { '戻らない' })"
+    Test-Recording '有効化の後の録音' 'enabled'
+    Uninstall-Driver '削除'
+
+    Write-Host '== Driver Verifierを再起動なしで有効にして再導入'
+    verifier /volatile /flags 0x9BB /adddriver $sys.Name | Out-Host
+    $verifierCode = $LASTEXITCODE
+    Install-Driver '再導入'
+    $query = verifier /query | Out-String
+    Write-Host $query
+    Add-Result 'Driver Verifier' ($query -match [regex]::Escape($sys.Name)) "verifier $verifierCode, 対象に$(if ($query -match [regex]::Escape($sys.Name)) { '入った' } else { '入らない' })"
+    Test-Recording '再導入の後の録音' 'verified'
+    Test-Interrupted 'disable-device'
+    pnputil /enable-device $device.InstanceId | Out-Host
+    Start-Sleep 5
+    if (Wait-Microphone) { Test-Interrupted 'remove-device' }
 }
 catch {
     Add-Result '中断' $false $_.Exception.Message
 }
 finally {
     Write-Host '== 削除'
-    foreach ($item in @(Get-TestDevice)) { pnputil /remove-device $item.InstanceId | Out-Host }
-    $published = Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq $inf.Name }
-    foreach ($item in $published) { pnputil /delete-driver $item.Driver /uninstall | Out-Host }
+    Uninstall-Driver '後始末'
     foreach ($certificate in $certificates) {
         foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue }
     }
-    Start-Sleep 5
-    $left = @(Get-TestDevice).Count
-    $package = @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq $inf.Name }).Count
-    $running = (Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like "*$($sys.Name)" }).State
-    $after = Get-Endpoints
-    $same = -not (Compare-Object @($before) @($after))
-    Add-Result '削除' ($left -eq 0 -and $package -eq 0 -and $running -ne 'Running' -and $same) `
-        "残ったデバイス $left, 残ったパッケージ $package, ドライバーの状態 $(if ($running) { $running } else { 'なし' }), 音声デバイスの一覧は導入前と$(if ($same) { '同じ' } else { '違う' })"
 }
 
 $table = @('| 項目 | 結果 | 測定値 |', '| --- | --- | --- |') + ($results | ForEach-Object { "| $($_.Name) | $(if ($_.Passed) { '合格' } else { '不合格' }) | $($_.Detail) |" })

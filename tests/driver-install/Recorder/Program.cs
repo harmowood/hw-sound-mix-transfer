@@ -1,5 +1,7 @@
 // 検証環境で録音デバイスから録音し、WAVと測定値を出す。録音アプリの代わりに使う。
-// 録音はWindows標準のwaveIn（共有モード）で、48 kHz・モノラル・16ビットPCMに固定する。
+// 録音はWindows標準のwaveIn（共有モード）で、48 kHz・モノラルに固定する。
+// 16ビットで受け取るとWindowsが±1の雑音（ディザー）を加えるため、32ビット浮動小数点で受け取る。
+// WAVには16ビットPCMへ丸めて書く。
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -8,7 +10,7 @@ using System.Text.Json;
 const int SampleRate = 48000;
 const int BlockFrames = SampleRate / 20;
 const int BlockCount = 20;
-const int SoundThreshold = 33; // 約-60 dBFS
+const float SoundThreshold = 0.001f; // -60 dBFS
 
 if (args is ["list"])
 {
@@ -31,13 +33,13 @@ if (device < 0)
 
 var format = new WaveFormat
 {
-    FormatTag = 1, Channels = 1, SamplesPerSec = SampleRate, AvgBytesPerSec = SampleRate * 2, BlockAlign = 2, BitsPerSample = 16
+    FormatTag = 3, Channels = 1, SamplesPerSec = SampleRate, AvgBytesPerSec = SampleRate * 4, BlockAlign = 4, BitsPerSample = 32
 };
 uint code = Native.waveInOpen(out nint handle, (uint)device, in format, 0, 0, 0);
 if (code != 0)
     return Report(new { result = "error", error = $"waveInOpen {code}" }, 3);
 
-int blockBytes = BlockFrames * 2;
+int blockBytes = BlockFrames * 4;
 int headerSize = Marshal.SizeOf<WaveHeader>();
 nint[] headers = new nint[BlockCount];
 for (int i = 0; i < BlockCount; i++)
@@ -51,8 +53,8 @@ for (int i = 0; i < BlockCount; i++)
         return Report(new { result = "error", error = $"waveInAddBuffer {code}" }, 3);
 }
 
-var samples = new List<short>(SampleRate * seconds);
-var block = new short[BlockFrames];
+var samples = new List<float>(SampleRate * seconds);
+var block = new float[BlockFrames];
 DateTime startedUtc = DateTime.UtcNow;
 code = Native.waveInStart(handle);
 if (code != 0)
@@ -74,7 +76,7 @@ for (int next = 0; samples.Count < SampleRate * seconds;)
         Thread.Sleep(5);
         continue;
     }
-    int count = (int)header.BytesRecorded / 2;
+    int count = (int)header.BytesRecorded / 4;
     Marshal.Copy(header.Data, block, 0, count);
     samples.AddRange(block.AsSpan(0, count));
     lastBlock = Environment.TickCount64;
@@ -91,13 +93,13 @@ for (int next = 0; samples.Count < SampleRate * seconds;)
 Native.waveInStop(handle);
 WriteWave(path, samples);
 
-int maxAbs = 0, firstSound = -1, lastSound = -1;
-double squares = 0;
+int firstSound = -1, lastSound = -1;
+double maxAbs = 0, squares = 0;
 for (int i = 0; i < samples.Count; i++)
 {
-    int value = Math.Abs((int)samples[i]);
+    double value = Math.Abs(samples[i]);
     maxAbs = Math.Max(maxAbs, value);
-    squares += (double)value * value;
+    squares += value * value;
     if (value >= SoundThreshold)
     {
         firstSound = firstSound < 0 ? i : firstSound;
@@ -119,7 +121,7 @@ return Report(new
     startedUtc = startedUtc.ToString("O", CultureInfo.InvariantCulture),
     frames = samples.Count,
     maxAbs,
-    rmsDbfs = squares > 0 ? Math.Round(10 * Math.Log10(squares / samples.Count / (32768.0 * 32768.0)), 1) : (double?)null,
+    rmsDbfs = squares > 0 ? Math.Round(10 * Math.Log10(squares / samples.Count), 1) : (double?)null,
     firstSoundMs = firstSound < 0 ? (int?)null : firstSound / (SampleRate / 1000),
     lastSoundMs = lastSound < 0 ? (int?)null : lastSound / (SampleRate / 1000),
     lastSecondHz = crossings
@@ -140,7 +142,7 @@ static List<string> DeviceNames()
     return names;
 }
 
-static void WriteWave(string path, List<short> samples)
+static void WriteWave(string path, List<float> samples)
 {
     using var writer = new BinaryWriter(File.Create(path), Encoding.ASCII);
     int size = samples.Count * 2;
@@ -156,8 +158,8 @@ static void WriteWave(string path, List<short> samples)
     writer.Write((ushort)16);
     writer.Write("data"u8);
     writer.Write(size);
-    foreach (short sample in samples)
-        writer.Write(sample);
+    foreach (float sample in samples)
+        writer.Write((short)Math.Clamp(MathF.Round(sample * 32768), short.MinValue, short.MaxValue));
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
