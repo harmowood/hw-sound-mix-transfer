@@ -4,7 +4,7 @@
 
 A virtual audio mixer for Windows that lets you choose which apps hear which sounds. It is designed for calls, game streams, and panel recordings across multiple apps.
 
-> **Early development.** This repository currently contains design documents, a developer tool for test tones, and source code for parts still in development (audio capture and mixing, and the virtual microphone driver). There is no mixer app, no driver that can be installed on an ordinary PC, and no packaged executable yet.
+> **Early development.** This repository currently contains design documents, a developer tool for test tones, and source code for parts still in development (audio capture and mixing, the user interface, and the virtual microphone driver). There is no mixer app ready for general users, no driver that can be installed on an ordinary PC, and no packaged executable yet.
 
 ## Example setup
 

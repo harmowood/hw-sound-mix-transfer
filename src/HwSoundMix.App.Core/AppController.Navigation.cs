@@ -287,11 +287,16 @@ public sealed partial class AppController
 
         FocusTarget currentFocus;
         OverlayKind currentOverlay;
+        AppMode currentMode;
         lock (stateLock)
         {
             currentFocus = focus;
             currentOverlay = overlayKind;
+            currentMode = mode;
         }
+
+        if (currentMode == AppMode.Error)
+            return false;
 
         if (currentOverlay != OverlayKind.None)
         {
@@ -518,7 +523,8 @@ public sealed partial class AppController
                         ? CatalogLoadFailure.Microphones | CatalogLoadFailure.Apps
                         : CatalogLoadFailure.VirtualMics | CatalogLoadFailure.PlaybackDevices;
                     overlayLoading = false;
-                    focus = new FocusTarget(FocusArea.OverlayCloseButton);
+                    if (focus.Area is not (FocusArea.StopAllButton or FocusArea.StopSendingButton))
+                        focus = new FocusTarget(FocusArea.OverlayCloseButton);
                 }
             }
         }
@@ -781,6 +787,9 @@ public sealed partial class AppController
 
     private void UpdateOverlayFocusAfterRefreshLocked(string? previousCandidateKey)
     {
+        if (focus.Area is FocusArea.StopAllButton or FocusArea.StopSendingButton)
+            return;
+
         if (previousCandidateKey is not null)
         {
             int idx = overlayCandidates.FindIndex(c => c.CandidateKey == previousCandidateKey);
@@ -1170,7 +1179,7 @@ public sealed partial class AppController
             needsAudioCheckWarning,
             autoReduce,
             anyPlaceholder,
-            anyPlaceholder ? "仮の送り先を使用中（実際には音は送られません）" : null,
+            anyPlaceholder ? "仮の送り先を使用中（相手へも耳へも実際には音が出ません）" : null,
             sourceSnaps,
             destSnaps,
             cellSnaps,

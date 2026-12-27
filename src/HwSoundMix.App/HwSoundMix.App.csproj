@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>HwSoundMix</AssemblyName>
+    <RootNamespace>HwSoundMix.App</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HwSoundMix.App.Tests" />
+    <ProjectReference Include="../HwSoundMix.App.Core/HwSoundMix.App.Core.csproj" />
+    <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
+    <ProjectReference Include="../HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+  </ItemGroup>
+</Project>

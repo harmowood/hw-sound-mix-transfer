@@ -1,0 +1,563 @@
+<Window x:Class="HwSoundMix.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:a="clr-namespace:System.Windows.Automation;assembly=PresentationCore"
+        Title="HW Sound Mix &amp; Transfer"
+        Width="1280"
+        Height="780"
+        MinWidth="540"
+        MinHeight="420"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource InkBrush}"
+        FontFamily="Segoe UI, Yu Gothic UI, Meiryo"
+        FontSize="{DynamicResource FontBody}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Theme/Styles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <!-- Row 0: Header bar (NEVER covered by overlay, auto-grows when wrapped) -->
+            <RowDefinition Height="Auto" />
+            <!-- Row 1: Info / Demo / Placeholder / Error / Headphone banners -->
+            <RowDefinition Height="Auto" />
+            <!-- Row 2: Main sticky-header mixer table -->
+            <RowDefinition Height="*" />
+            <!-- Row 3: Footer bar -->
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Hidden Live Regions for Narrator announcements -->
+        <TextBlock x:Name="PoliteLiveRegion"
+                   Grid.Row="0"
+                   Width="0"
+                   Height="0"
+                   Opacity="0"
+                   IsHitTestVisible="False"
+                   a:AutomationProperties.LiveSetting="Polite" />
+        <TextBlock x:Name="AssertiveLiveRegion"
+                   Grid.Row="0"
+                   Width="0"
+                   Height="0"
+                   Opacity="0"
+                   IsHitTestVisible="False"
+                   a:AutomationProperties.LiveSetting="Assertive" />
+
+        <!-- ROW 0: Top Header Bar -->
+        <Border x:Name="HeaderBar"
+                Grid.Row="0"
+                Background="{DynamicResource PaperBrush}"
+                BorderBrush="{DynamicResource EdgeBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="18,10,18,10"
+                Panel.ZIndex="10">
+            <DockPanel LastChildFill="True">
+                <!-- Pinned Rightmost: Wide-mode right actions (Settings/Check/Send when wide) + StopSend + | + StopAll -->
+                <StackPanel x:Name="StopAllPinnedPanel"
+                            DockPanel.Dock="Right"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="8,2,0,2">
+                    <!-- Host for Settings/StartCheck/StartSend when window is wide (matches light.png!) -->
+                    <StackPanel x:Name="RightModeActionsHost"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center">
+                        <Button x:Name="SettingsButton"
+                                Style="{DynamicResource HeaderButtonStyle}"
+                                Click="OnSettingsClick"
+                                Margin="0,0,8,0"
+                                ToolTip="設定を開く"
+                                a:AutomationProperties.Name="設定" />
+                        <Button x:Name="StartCheckButton"
+                                Style="{DynamicResource HeaderButtonStyle}"
+                                Click="OnStartCheckClick"
+                                Margin="0,0,8,0"
+                                ToolTip="取得と自分の耳だけを始めます（相手へは送りません）"
+                                a:AutomationProperties.Name="音を確認" />
+                        <Button x:Name="StartSendButton"
+                                Style="{DynamicResource PrimaryButtonStyle}"
+                                Click="OnStartSendClick"
+                                Margin="0,0,4,0"
+                                ToolTip="仮想マイクへの送信を始めます"
+                                a:AutomationProperties.Name="送信を開始" />
+                    </StackPanel>
+
+                    <Button x:Name="StopSendButton"
+                            Style="{DynamicResource HeaderButtonStyle}"
+                            Click="OnStopSendClick"
+                            Visibility="Collapsed"
+                            Margin="0,0,4,0"
+                            ToolTip="自分の耳には引き続き聞こえます"
+                            a:AutomationProperties.Name="送信を停止" />
+                    <Border Width="1"
+                            Height="30"
+                            Background="{DynamicResource EdgeBrush}"
+                            Margin="8,0,12,0"
+                            VerticalAlignment="Center" />
+                    <Button x:Name="StopAllButton"
+                            Style="{DynamicResource StopAllButtonStyle}"
+                            Click="OnStopAllClick"
+                            ToolTip="すべての取得と送信を止めます（Ctrl+Shift+S）"
+                            a:AutomationProperties.Name="すべて停止" />
+                </StackPanel>
+
+                <!-- Left/Middle Wrapping Controls -->
+                <WrapPanel x:Name="HeaderControlsWrap"
+                           Orientation="Horizontal"
+                           VerticalAlignment="Center">
+                    <!-- Status Indicator (never clipped) -->
+                    <StackPanel x:Name="StatusBadgePanel"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="0,3,16,3">
+                        <ContentPresenter x:Name="StatusIconHost"
+                                          VerticalAlignment="Center"
+                                          Margin="0,0,8,0" />
+                        <TextBlock x:Name="StatusTextBlock"
+                                   Text="停止中"
+                                   FontSize="{DynamicResource FontStatus}"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource SubBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Border Width="1"
+                            Height="28"
+                            Background="{DynamicResource EdgeBrush}"
+                            Margin="0,3,14,3"
+                            VerticalAlignment="Center" />
+
+                    <!-- Preset Label + Picker -->
+                    <StackPanel Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="0,3,8,3">
+                        <TextBlock Text="プリセット"
+                                   FontSize="{DynamicResource FontBody}"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SubBrush}"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,8,0" />
+                        <Button x:Name="PresetPickerButton"
+                                Style="{DynamicResource HeaderButtonStyle}"
+                                MinWidth="148"
+                                HorizontalContentAlignment="Stretch"
+                                Click="OnPresetPickerClick"
+                                ToolTip="保存したプリセットを読み込む"
+                                a:AutomationProperties.Name="プリセットを選択" />
+                    </StackPanel>
+
+                    <!-- Save Menu -->
+                    <Button x:Name="PresetSaveMenuButton"
+                            Style="{DynamicResource HeaderButtonStyle}"
+                            Margin="0,3,10,3"
+                            Click="OnPresetSaveMenuClick"
+                            ToolTip="プリセットの保存・別名で保存・削除"
+                            a:AutomationProperties.Name="プリセットを保存" />
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ROW 1: Persistent Info Banners (Demo / Placeholder / Headphone Advisory / Error Panel) -->
+        <StackPanel Grid.Row="1" Margin="16,8,16,0">
+            <Border x:Name="InfoStripBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource BannerBgBrush}"
+                    BorderBrush="{DynamicResource BannerEdgeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,5,12,5"
+                    Margin="0,0,0,4">
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="DemoBadgeText"
+                               Visibility="Collapsed"
+                               FontSize="{DynamicResource FontSmall}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource BannerFgBrush}"
+                               Margin="0,0,16,0"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="PlaceholderBannerText"
+                               Visibility="Collapsed"
+                               FontSize="{DynamicResource FontSmall}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource BannerFgBrush}"
+                               TextWrapping="Wrap" />
+                </WrapPanel>
+            </Border>
+
+            <Border x:Name="HeadphoneBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource GoldBrush}"
+                    BorderBrush="{DynamicResource WarnBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,7,12,7"
+                    Margin="0,0,0,4">
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="DismissHeadphoneButton"
+                            DockPanel.Dock="Right"
+                            Style="{DynamicResource MixButtonStyle}"
+                            Content="閉じる"
+                            Foreground="{DynamicResource InkBrush}"
+                            Margin="12,0,0,0"
+                            Click="OnDismissHeadphoneClick" />
+                    <TextBlock Text="自分のマイクを聴くときは、ハウリングを防ぐためヘッドホンをお使いください。"
+                               FontSize="{DynamicResource FontBody}"
+                               Foreground="{DynamicResource WarnBrush}"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+
+            <Border x:Name="ErrorBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource PinkBrush}"
+                    BorderBrush="{DynamicResource MuteBrush}"
+                    BorderThickness="2"
+                    CornerRadius="8"
+                    Padding="16,12,16,12"
+                    Margin="0,0,0,4">
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="ErrorReturnToStoppedButton"
+                            DockPanel.Dock="Right"
+                            Style="{DynamicResource PrimaryButtonStyle}"
+                            Content="停止中に戻る"
+                            Margin="16,0,0,0"
+                            VerticalAlignment="Center"
+                            Click="OnReturnToStoppedClick" />
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                            <ContentPresenter x:Name="ErrorIconHost" Margin="0,0,8,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ErrorTitleText"
+                                       Text="エラーが発生しました"
+                                       FontSize="{DynamicResource FontHeading}"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource MuteBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="ErrorMessageText"
+                                   FontSize="{DynamicResource FontBody}"
+                                   Foreground="{DynamicResource InkBrush}"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,4" />
+                        <TextBlock x:Name="ErrorStoppingHintText"
+                                   Text="停止処理が終わるまでお待ちください..."
+                                   Foreground="{DynamicResource SubBrush}"
+                                   FontSize="{DynamicResource FontSmall}"
+                                   Visibility="Collapsed"
+                                   Margin="0,0,0,4" />
+                        <Expander x:Name="ErrorDetailExpander"
+                                  Header="詳しい情報"
+                                  Foreground="{DynamicResource SubBrush}"
+                                  FontSize="{DynamicResource FontSmall}"
+                                  Visibility="Collapsed">
+                            <TextBlock x:Name="ErrorCodeText"
+                                       Foreground="{DynamicResource SubBrush}"
+                                       FontSize="{DynamicResource FontSmall}"
+                                       Margin="0,4,0,0" />
+                        </Expander>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- ROW 2: Sticky-Header 4-Quadrant Mixer Table with rounded outer frame overlay -->
+        <Grid x:Name="TableFrameContainer"
+              Grid.Row="2"
+              Margin="16,6,16,0">
+            <Border x:Name="TableOuterBorder"
+                    Background="{DynamicResource PaperBrush}"
+                    CornerRadius="10"
+                    ClipToBounds="True">
+                <Grid x:Name="TableLayoutGrid"
+                      InputMethod.IsInputMethodEnabled="False">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="SourceHeaderColDef" Width="236" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition x:Name="HeaderRowDef" Height="102" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Quadrant (0,0): Fixed Corner -->
+                    <Border x:Name="CornerCell"
+                            Grid.Row="0"
+                            Grid.Column="0"
+                            Background="{DynamicResource HeadBrush}"
+                            BorderBrush="{DynamicResource EdgeBrush}"
+                            BorderThickness="0,0,1,1"
+                            Padding="14,10,14,10">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="10" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0">
+                                <TextBlock Text="音源 ↓"
+                                           FontWeight="Bold"
+                                           FontSize="{DynamicResource FontBody}"
+                                           Foreground="{DynamicResource InkBrush}" />
+                                <TextBlock Text="送り先 →"
+                                           DockPanel.Dock="Right"
+                                           HorizontalAlignment="Right"
+                                           FontWeight="Bold"
+                                           FontSize="{DynamicResource FontBody}"
+                                           Foreground="{DynamicResource InkBrush}" />
+                            </DockPanel>
+                            <Grid Grid.Row="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="AddSourceButton"
+                                        Grid.Column="0"
+                                        IsTabStop="False"
+                                        Style="{DynamicResource HeaderButtonStyle}"
+                                        MinHeight="{DynamicResource ButtonMinHeight}"
+                                        FontSize="{DynamicResource FontButton}"
+                                        Padding="6,2,6,2"
+                                        Click="OnAddSourceClick"
+                                        a:AutomationProperties.Name="音源を追加" />
+                                <Button x:Name="AddDestinationButton"
+                                        Grid.Column="2"
+                                        IsTabStop="False"
+                                        Style="{DynamicResource HeaderButtonStyle}"
+                                        MinHeight="{DynamicResource ButtonMinHeight}"
+                                        FontSize="{DynamicResource FontButton}"
+                                        Padding="6,2,6,2"
+                                        Click="OnAddDestinationClick"
+                                        a:AutomationProperties.Name="送り先を追加" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- Quadrant (0,1): Fixed Top Destination Headers (driven strictly by BodyScrollViewer) -->
+                    <ScrollViewer x:Name="DestHeaderScrollViewer"
+                                  Grid.Row="0"
+                                  Grid.Column="1"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  Focusable="False"
+                                  Background="{DynamicResource HeadBrush}"
+                                  PreviewMouseWheel="OnDestHeaderPreviewMouseWheel"
+                                  ScrollChanged="OnDestHeaderScrollChanged">
+                        <Grid x:Name="DestHeaderGrid"
+                              RequestBringIntoView="OnDestHeaderRequestBringIntoView">
+                            <Grid.RowDefinitions>
+                                <RowDefinition x:Name="DestHeaderInnerRowDef" Height="102" />
+                            </Grid.RowDefinitions>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- Quadrant (1,0): Fixed Left Source Headers (driven strictly by BodyScrollViewer) -->
+                    <ScrollViewer x:Name="SourceHeaderScrollViewer"
+                                  Grid.Row="1"
+                                  Grid.Column="0"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Hidden"
+                                  Focusable="False"
+                                  Background="{DynamicResource HeadBrush}"
+                                  PreviewMouseWheel="OnSourceHeaderPreviewMouseWheel"
+                                  ScrollChanged="OnSourceHeaderScrollChanged">
+                        <Grid x:Name="SourceHeaderGrid"
+                              RequestBringIntoView="OnSourceHeaderRequestBringIntoView" />
+                    </ScrollViewer>
+
+                    <!-- Quadrant (1,1): Scrollable Mixer Cells -->
+                    <Grid Grid.Row="1" Grid.Column="1">
+                        <ScrollViewer x:Name="BodyScrollViewer"
+                                      HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Auto"
+                                      Focusable="False"
+                                      ScrollChanged="OnBodyScrollChanged">
+                            <Grid x:Name="CellGrid" />
+                        </ScrollViewer>
+                        <TextBlock x:Name="EmptyTableHint"
+                                   Text="左上の［＋音源］と［＋送り先］から追加してください。&#x0a;新しく追加したマスはすべてミュートで始まります。"
+                                   Visibility="Collapsed"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Margin="24"
+                                   Foreground="{DynamicResource SubBrush}"
+                                   FontSize="{DynamicResource FontBody}" />
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- Crisp rounded outer border drawn ON TOP so inner cells never cut off the 4 corners! -->
+            <Border Background="Transparent"
+                    BorderBrush="{DynamicResource EdgeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    IsHitTestVisible="False" />
+        </Grid>
+
+        <!-- ROW 3: Footer Bar (DockPanel layout so long notices wrap cleanly) -->
+        <Border x:Name="FooterBar"
+                Grid.Row="3"
+                Padding="18,8,18,8"
+                MinHeight="48">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="UndoButton"
+                        DockPanel.Dock="Right"
+                        Style="{DynamicResource MixButtonStyle}"
+                        Foreground="{DynamicResource InkBrush}"
+                        Padding="12,0,12,0"
+                        Margin="12,0,0,0"
+                        VerticalAlignment="Center"
+                        Click="OnUndoClick"
+                        ToolTip="直前の削除を元に戻す（Ctrl+Z）"
+                        a:AutomationProperties.Name="元に戻す" />
+
+                <Grid VerticalAlignment="Center">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Listening row (DockPanel so ListeningText wraps cleanly!) -->
+                    <DockPanel x:Name="FooterListeningPanel"
+                               Grid.Row="0"
+                               Visibility="Collapsed"
+                               Margin="0,2,0,2"
+                               LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Left"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,10,0">
+                            <ContentPresenter x:Name="FooterListenIconHost"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,6,0" />
+                            <TextBlock Text="リスニング中"
+                                       Foreground="{DynamicResource EarBrush}"
+                                       FontWeight="Bold"
+                                       FontSize="{DynamicResource FontBody}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="FooterListeningText"
+                                   FontSize="{DynamicResource FontBody}"
+                                   Foreground="{DynamicResource InkBrush}"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </DockPanel>
+
+                    <!-- Notice row (DockPanel so NoticeText wraps cleanly!) -->
+                    <DockPanel x:Name="FooterNoticePanel"
+                               Grid.Row="1"
+                               Visibility="Collapsed"
+                               Margin="0,2,0,2"
+                               LastChildFill="True">
+                        <ContentPresenter x:Name="FooterWarningIconHost"
+                                          DockPanel.Dock="Left"
+                                          VerticalAlignment="Center"
+                                          Margin="0,0,6,0" />
+                        <TextBlock x:Name="FooterNoticeText"
+                                   FontSize="{DynamicResource FontBody}"
+                                   Foreground="{DynamicResource WarnBrush}"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </DockPanel>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <!-- OVERLAY LAYER: Covers ONLY Rows 1..3 (STRICTLY BELOW Header Row 0 so Stop buttons stay uncovered!) -->
+        <Grid x:Name="OverlayVeil"
+              Grid.Row="1"
+              Grid.RowSpan="3"
+              Background="{DynamicResource VeilBrush}"
+              Visibility="Collapsed"
+              Panel.ZIndex="20"
+              MouseLeftButtonDown="OnOverlayBackdropClick"
+              MouseRightButtonDown="OnOverlayBackdropClick">
+            <Border x:Name="OverlayCard"
+                    MaxWidth="620"
+                    MinWidth="340"
+                    Margin="20"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource PaperBrush}"
+                    BorderBrush="{DynamicResource EdgeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    MouseLeftButtonDown="OnOverlayCardMouseDown">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Dialog Top -->
+                    <Border Grid.Row="0"
+                            Background="{DynamicResource HeadBrush}"
+                            BorderBrush="{DynamicResource EdgeBrush}"
+                            BorderThickness="0,0,0,1"
+                            CornerRadius="10,10,0,0"
+                            Padding="20,14,20,14">
+                        <DockPanel LastChildFill="True">
+                            <Button x:Name="OverlayRefreshButton"
+                                    DockPanel.Dock="Right"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    MinHeight="{DynamicResource ButtonMinHeight}"
+                                    Content="更新"
+                                    Click="OnOverlayRefreshClick"
+                                    a:AutomationProperties.Name="一覧を更新" />
+                            <TextBlock x:Name="OverlayTitleText"
+                                       Text="音源を追加"
+                                       FontSize="{DynamicResource FontStatus}"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource InkBrush}"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Dialog Body -->
+                    <ScrollViewer Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto"
+                                  MaxHeight="460"
+                                  Padding="0,8,0,8">
+                        <StackPanel x:Name="OverlayBodyPanel" />
+                    </ScrollViewer>
+
+                    <!-- Dialog Bottom -->
+                    <Border Grid.Row="2"
+                            Background="{DynamicResource HeadBrush}"
+                            BorderBrush="{DynamicResource EdgeBrush}"
+                            BorderThickness="0,1,0,0"
+                            CornerRadius="0,0,10,10"
+                            Padding="20,12,20,12">
+                        <DockPanel LastChildFill="True">
+                            <Button x:Name="OverlayCloseButton"
+                                    DockPanel.Dock="Right"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    MinHeight="{DynamicResource ButtonMinHeight}"
+                                    Content="閉じる"
+                                    Margin="12,0,0,0"
+                                    Click="OnOverlayCloseClick"
+                                    a:AutomationProperties.Name="閉じる" />
+                            <TextBlock x:Name="OverlayFooterHintText"
+                                       Foreground="{DynamicResource SubBrush}"
+                                       FontSize="{DynamicResource FontSmall}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

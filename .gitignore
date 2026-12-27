@@ -37,6 +37,8 @@
 *.exe
 *.out
 *.app
+!/src/HwSoundMix.App/
+!/src/HwSoundMix.app/
 
 # Build directories
 [Bb]uild/

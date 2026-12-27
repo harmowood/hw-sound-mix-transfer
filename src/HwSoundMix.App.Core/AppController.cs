@@ -92,6 +92,24 @@ public sealed partial class AppController : IDisposable
     {
     }
 
+    public AppController(
+        ICaptureFactory captureFactory,
+        IOutputFactory outputFactory,
+        ISourceCatalog sourceCatalog,
+        IDestinationCatalog destinationCatalog,
+        IPresetStore presetStore,
+        IClock? clock = null)
+        : this(
+            () => new MixEngine(),
+            captureFactory ?? throw new ArgumentNullException(nameof(captureFactory)),
+            outputFactory ?? throw new ArgumentNullException(nameof(outputFactory)),
+            sourceCatalog ?? throw new ArgumentNullException(nameof(sourceCatalog)),
+            destinationCatalog ?? throw new ArgumentNullException(nameof(destinationCatalog)),
+            presetStore ?? throw new ArgumentNullException(nameof(presetStore)),
+            clock ?? new SystemClock())
+    {
+    }
+
     internal AppController(
         Func<MixEngine> engineFactory,
         ICaptureFactory captureFactory,
@@ -1137,11 +1155,11 @@ public sealed partial class AppController : IDisposable
                     notice = $"プリセット「{snapshot.Name}」を保存しました。";
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 lock (stateLock)
                 {
-                    notice = $"プリセットを保存できませんでした（{ex.Message}）。";
+                    notice = "プリセットを保存できませんでした。";
                 }
             }
         });
@@ -1225,10 +1243,10 @@ public sealed partial class AppController : IDisposable
                     presetNames = [.. names];
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 lock (stateLock)
-                    notice = $"プリセットを削除できませんでした（{ex.Message}）。";
+                    notice = "プリセットを削除できませんでした。";
             }
         });
 
