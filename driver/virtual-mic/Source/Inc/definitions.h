@@ -27,18 +27,11 @@ Abstract:
 // Defines
 //=============================================================================
 
-// Product Id
-// {836BA6D1-3FF7-4411-8BCD-469553452DCE}
-#define STATIC_PID_SIMPLEAUDIOSAMPLE\
-    0x836ba6d1, 0x3ff7, 0x4411, 0x8b, 0xcd, 0x46, 0x95, 0x53, 0x45, 0x2d, 0xce
-DEFINE_GUIDSTRUCT("836BA6D1-3FF7-4411-8BCD-469553452DCE", PID_SIMPLEAUDIOSAMPLE);
-#define PID_SIMPLEAUDIOSAMPLE DEFINE_GUIDNAMED(PID_SIMPLEAUDIOSAMPLE)
-
 // Pool tag used for SIMPLEAUDIOSAMPLE allocations
-#define SIMPLEAUDIOSAMPLE_POOLTAG               'SASM'  
+#define SIMPLEAUDIOSAMPLE_POOLTAG               'ciMH'
 
 // Debug module name
-#define STR_MODULENAME              "SIMPLEAUDIOSAMPLE: "
+#define STR_MODULENAME              "HwSoundMixVirtualMic: "
 
 // Debug utility macros
 #define D_FUNC                      4
