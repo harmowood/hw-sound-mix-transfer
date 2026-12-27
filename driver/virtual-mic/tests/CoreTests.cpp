@@ -143,6 +143,10 @@ static void openAndRemoval()
     for (uint32_t access = 0; access < 3; ++access)
         CHECK(mic.open(a, false, access, 1) == Result::AccessDenied);
     CHECK(mic.open(a, false, 3, 1) == Result::InvalidParameter);
+    CHECK(mic.open(a, false, 3, 2) == Result::InvalidParameter);
+    CHECK(mic.open(a, false, 3, 4) == Result::InvalidParameter);
+    File empty{};
+    CHECK(mic.open(empty, false, 3, 0) == Result::InvalidParameter);
     CHECK(mic.open(a, false, 7, 0) == Result::Success);
     CHECK(mic.open(b, false, 3, 0) == Result::SharingViolation);
 
@@ -152,10 +156,11 @@ static void openAndRemoval()
     f.stream.update(f.mic, ticks(4));
     const File old = f.file;
     f.mic.removeDevice();
+    f.error(b, QueryStatus, 0, 56, Result::DeviceRemoved);
     f.error(old, QueryStatus, 0, 56, Result::DeviceRemoved);
     CHECK(!f.stream.takeNotification(f.mic));
     f.mic.startDevice();
-    f.file = b;
+    // Even if the FILE_OBJECT address is reused, the epoch must change.
     CHECK(f.mic.open(f.file, false, 3, 0) == Result::Success);
     CHECK(f.connect().queuedFrames == 0);
     f.error(old, 0, 0, 0, Result::DeviceRemoved);
@@ -163,6 +168,16 @@ static void openAndRemoval()
     f.mic.cleanup(old);
     CHECK(!f.stream.run(f.mic, 1));
     CHECK(f.status().capturing == 0);
+    int16_t ring[8];
+    Capture current;
+    CHECK(current.bind(f.mic, ring, {8, 4}) && current.run(f.mic, 0));
+    CHECK(f.send(4, 7, 2).acceptedFrames == 4);
+    uint64_t packet = 0;
+    CHECK(f.stream.readPacket(f.mic, packet) == Result::DeviceRemoved);
+    f.stream.pause(f.mic, ticks(8));
+    CHECK(f.status().capturing == 1 && f.status().queuedFrames == 4);
+    current.update(f.mic, ticks(4));
+    CHECK(ring[0] == 7 && ring[3] == 10);
 }
 
 static void commandValidation()
@@ -205,6 +220,11 @@ static void commandValidation()
     badConnect({24, 1, 48000, 1, 17, 0}, Result::NotSupported);
     badConnect({24, 1, 48000, 1, 16, 1}, Result::InvalidParameter);
     badConnect(format, Result::InvalidDeviceState);
+    f.error(f.file, Connect, 23, 56, Result::InvalidBufferSize);
+    f.error(f.file, Connect, 25, 56, Result::InvalidBufferSize);
+    uint32_t returned = 99;
+    CHECK(f.mic.control(f.file, Write, nullptr, 14, 56, returned) == Result::InvalidParameter);
+    CHECK(returned == 0);
     f.error(f.file, QueryStatus, 1, 56, Result::InvalidBufferSize);
     f.error(f.file, QueryStatus, 0, 55, Result::BufferTooSmall);
     f.error(f.file, Write, 0, 55, Result::BufferTooSmall);
@@ -282,6 +302,7 @@ static void restartGeneration()
     f.start();
     f.send(8, 1);
     f.stream.pause(f.mic, ticks(2));
+    CHECK(f.status().queuedFrames == 0);
     CHECK(f.status().consumedFrames == 2 && f.status().capturing == 0);
     f.expectSilence(0, 8);
     CHECK(f.stream.run(f.mic, ticks(20)));
@@ -449,6 +470,83 @@ static void countingBoundary()
     CHECK(f.status().overrunFrames == 0);
 }
 
+static void pendingAcrossStopAndReconnect()
+{
+    Fixture f(12, 3);
+    f.start();
+    f.send(8, 1);
+    f.stream.update(f.mic, ticks(8));
+    f.stream.stop(f.mic, ticks(8));
+    CHECK(f.stream.run(f.mic, 10000));
+    f.send(12, 1, 2);
+    f.stream.update(f.mic, 10000 + ticks(4));
+    f.packet(0);
+    CHECK(f.status().overrunFrames == 0);
+
+    f.stream.update(f.mic, 10000 + ticks(12));
+    f.mic.cleanup(f.file);
+    CHECK(f.mic.open(f.file, false, 3, 0) == Result::Success);
+    f.connect();
+    CHECK(f.send(4, 77, 2).acceptedFrames == 4);
+    f.stream.update(f.mic, 10000 + ticks(16));
+    f.packet(3);
+    CHECK(f.status().overrunFrames == 0 && f.status().consumedFrames == 4);
+}
+
+static void fullRingPause()
+{
+    for (uint32_t unread = 12; unread <= 17; ++unread) {
+        Fixture f;
+        f.ring[0] = 123;
+        f.ring[13] = -123;
+        CHECK(f.stream.bind(f.mic, f.ring + 1, {12, 4}));
+        f.start();
+        f.send(24, 1);
+        f.stream.update(f.mic, ticks(4));
+        f.packet(0);
+        f.stream.update(f.mic, ticks(4 + unread));
+        for (int i = 1; i <= 12; ++i) CHECK(f.ring[i] != 0);
+        f.stream.pause(f.mic, ticks(4 + unread));
+        f.expectSilence(1, 12);
+        CHECK(f.ring[0] == 123 && f.ring[13] == -123);
+    }
+}
+
+static void invalidStream()
+{
+    Fixture f;
+    Capture second;
+    int16_t ring[8];
+    CHECK(!second.run(f.mic, 0));
+    CHECK(!second.bind(f.mic, nullptr, {8, 4}));
+    CHECK(!second.bind(f.mic, ring, {0, 0}));
+    CHECK(!second.bind(f.mic, ring, {UINT32_MAX, 0}));
+    CHECK(!second.bind(f.mic, ring, {8, 3}));
+    CHECK(!second.bind(f.mic, ring, {8, 9}));
+    CHECK(second.bind(f.mic, ring, {8, 4}));
+    f.start();
+    f.send(2, 5);
+    CHECK(!second.run(f.mic, 0));
+    CHECK(f.status().queuedFrames == 2 && f.status().captureGeneration == 1);
+}
+
+static void extremeClock()
+{
+    Fixture f(8, 2);
+    f.start();
+    f.send(8, 1);
+    f.stream.update(f.mic, ticks(4));
+    f.stream.update(f.mic, 0);
+    CHECK(f.stream.written() == 4 && f.status().queuedFrames == 4);
+    f.stream.update(f.mic, ticks(8));
+    CHECK(f.stream.written() == 8);
+    f.stream.update(f.mic, UINT64_MAX);
+    constexpr uint64_t frames = UINT64_MAX / 625 * 3 + UINT64_MAX % 625 * 3 / 625;
+    CHECK(f.stream.written() == frames && f.status().silenceFrames == frames - 8);
+    f.packet(frames / 4 - 1);
+    f.expectSilence(0, 8);
+}
+
 static void longDelay()
 {
     Fixture f(4, 4);
@@ -478,6 +576,10 @@ int main()
     RUN(pauseAndStop);
     RUN(latePackets);
     RUN(countingBoundary);
+    RUN(pendingAcrossStopAndReconnect);
+    RUN(fullRingPause);
+    RUN(invalidStream);
+    RUN(extremeClock);
     RUN(longDelay);
     return 0;
 }
