@@ -387,6 +387,86 @@ public sealed class MixEngineTests
 
             engine.Stop();
         }
+
+        // Part C: RemoveOutput stops the output queue immediately (before the next block) and an in-flight block
+        // that already read the old plan must NOT write audio into the removed output queue.
+        {
+            var timer = new FakeEngineTimer();
+            var readPlanEntered = new ManualResetEventSlim(false);
+            var allowBlockContinue = new ManualResetEventSlim(false);
+            bool armPauseAfterReadPlan = false;
+
+            using var engine = new MixEngine(
+                () => timer,
+                onAfterReadPlan: () =>
+                {
+                    if (!Volatile.Read(ref armPauseAfterReadPlan))
+                        return;
+                    Volatile.Write(ref armPauseAfterReadPlan, false);
+                    readPlanEntered.Set();
+                    Assert.IsTrue(allowBlockContinue.Wait(TimeSpan.FromSeconds(5)), "Block was not released in time.");
+                });
+
+            var qSrc = new AudioQueue();
+            int sSrc = qSrc.Start();
+            var qOutA = new AudioQueue();
+            var qOutB = new AudioQueue();
+
+            SourceId src = engine.AddSource(qSrc);
+            OutputId outA = engine.AddOutput(qOutA);
+            OutputId outB = engine.AddOutput(qOutB);
+            engine.SetRoute(src, outA, new Route(true, 1f, false));
+            engine.SetRoute(src, outB, new Route(true, 1f, false));
+
+            engine.Start();
+            timer.WaitForWorkerWaiting(1);
+
+            var block = new float[Block];
+            // Prime qOutA and qOutB with >= 960 frames of loud +0.5 audio.
+            qSrc.Write(sSrc, MakeConstant(0.5f, 960));
+            for (int b = 0; b < 5; b++)
+            {
+                qSrc.Write(sSrc, MakeConstant(0.5f, Block));
+                StepOneBlock(timer);
+            }
+
+            Assert.IsGreaterThanOrEqualTo(960, qOutA.Stats.QueuedFrames);
+            Assert.IsGreaterThanOrEqualTo(960, qOutB.Stats.QueuedFrames);
+
+            // (1) RemoveOutput while worker is idle waiting for the next block: queued audio must vanish immediately BEFORE next block!
+            engine.RemoveOutput(outA);
+            Array.Fill(block, 99f);
+            qOutA.Read(block);
+            AssertAllZero(block);
+            Assert.AreEqual(0, qOutA.Stats.QueuedFrames);
+            qOutA.Write(1, MakeConstant(0.5f, Block));
+            Assert.AreEqual(0, qOutA.Stats.QueuedFrames, "Removed output queue must reject writes immediately.");
+
+            // (2) Pause worker right AFTER it reads the plan containing outB, then call RemoveOutput(outB), then let the in-flight block finish.
+            qSrc.Write(sSrc, MakeConstant(0.5f, Block));
+            Volatile.Write(ref armPauseAfterReadPlan, true);
+            int entryBefore = timer.WaitEntryCount;
+            timer.AdvanceMs(10);
+            Assert.IsTrue(readPlanEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            engine.RemoveOutput(outB);
+            Array.Fill(block, 99f);
+            qOutB.Read(block);
+            AssertAllZero(block);
+            Assert.AreEqual(0, qOutB.Stats.QueuedFrames);
+
+            // Release the in-flight block (which still holds outB + session 1 in its local plan snapshot) and wait for it to finish.
+            allowBlockContinue.Set();
+            timer.WaitForWorkerWaiting(entryBefore + 1);
+
+            // The in-flight block's Write into qOutB must have been rejected because qOutB is stopped.
+            Assert.AreEqual(0, qOutB.Stats.QueuedFrames, "In-flight block write must be rejected by removed output queue.");
+            Array.Fill(block, 99f);
+            qOutB.Read(block);
+            AssertAllZero(block);
+
+            engine.Stop();
+        }
     }
 
     [TestMethod]
@@ -455,14 +535,34 @@ public sealed class MixEngineTests
             Assert.IsGreaterThan(0L, engine.Status.Blocks);
             Assert.IsGreaterThan(0, qO1.Stats.QueuedFrames);
 
-            // Stop -> output immediately becomes silent and rejects writes with old session.
-            engine.Stop();
-            Assert.AreEqual(EngineState.Stopped, engine.Status.State);
+            // Stop -> output immediately becomes silent BEFORE Stop returns (even while worker has not exited yet)
+            // and rejects writes with old session.
+            var stopHolding = new ManualResetEventSlim(false);
+            var releaseWorkerExit = new ManualResetEventSlim(false);
+            timers[0].OnWaitUntil = (_, _) =>
+            {
+                stopHolding.Set();
+                Assert.IsTrue(releaseWorkerExit.Wait(TimeSpan.FromSeconds(5)));
+                return (true, TimerWaitResult.StopRequested, 0);
+            };
+            qS.Write(sessS, MakeSine(500, 6, 0.3f));
+            timers[0].AdvanceMs(10);
+            Assert.IsTrue(stopHolding.Wait(TimeSpan.FromSeconds(5)));
+
+            Task stopTask = Task.Run(() => engine.Stop());
+            timers[0].WaitForStopSignaled();
+
+            // Worker is still alive inside OnWaitUntil (Stop has NOT returned yet), yet qO1 must ALREADY be silent and stopped!
+            Assert.IsFalse(stopTask.IsCompleted, "Stop must still be waiting for the worker thread.");
             Array.Fill(block, 99f);
             qO1.Read(block);
             AssertAllZero(block);
             qO1.Write(1, MakeConstant(0.5f, Block));
-            Assert.AreEqual(0, qO1.Stats.QueuedFrames, "Stopped output queue must reject writes.");
+            Assert.AreEqual(0, qO1.Stats.QueuedFrames, "Output queue must be stopped BEFORE waiting for worker exit.");
+
+            releaseWorkerExit.Set();
+            Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(5)));
+            Assert.AreEqual(EngineState.Stopped, engine.Status.State);
 
             // Register second output while stopped -> must remain stopped until Start().
             var qO2 = new AudioQueue();
@@ -471,33 +571,59 @@ public sealed class MixEngineTests
             qO2.Write(1, MakeConstant(0.5f, Block));
             Assert.AreEqual(0, qO2.Stats.QueuedFrames, "Output added while stopped must remain stopped until Start.");
 
-            // Keep writing 700 Hz during stop (50 ms or 1,000 ms).
+            // Keep writing negative constant (-0.4f) during stop (50 ms or 1,000 ms).
             int stopBlocks = stopDurationMs / 10;
             for (int b = 0; b < stopBlocks; b++)
-                qS.Write(sessS, MakeSine(700, b, 0.4f));
+                qS.Write(sessS, MakeConstant(-0.4f, Block));
 
             // Restart: route persists, Status counters reset to 0, source is flushed before Start() returns.
-            // Immediately after Start() returns, write post-start 1,100 Hz (must NOT be discarded!).
+            // Immediately after Start() returns, write positive constant (+0.25f, 960 frames) and nothing else for 5 blocks:
+            // - every sample must be >= 0 (zero leak from pre-stop 500 Hz / during-stop -0.4f)
+            // - peak must reach > 0.2f (post-start audio written right after Start() was NOT discarded)
             engine.Start();
             Assert.AreEqual(route, engine.GetRoute(sid, oid1));
             Assert.AreEqual(route, engine.GetRoute(sid, oid2));
-            qS.Write(sessS, MakeSine(1_100, 0, 0.3f));
-            qS.Write(sessS, MakeSine(1_100, 1, 0.3f));
+            qS.Write(sessS, MakeConstant(0.25f, 960));
 
             timers[1].WaitForWorkerWaiting(1);
             Assert.AreEqual(1L, engine.Status.Blocks);
             Assert.AreEqual(0L, engine.Status.SkippedBlocks);
 
+            float maxOut1 = 0f;
+            float maxOut2 = 0f;
+            for (int b = 0; b < 5; b++)
+            {
+                StepOneBlock(timers[1]);
+                qO1.Read(block);
+                foreach (float sample in block)
+                {
+                    Assert.IsGreaterThanOrEqualTo(0f, sample, "Pre-stop or during-stop audio leaked after Start.");
+                    if (sample > maxOut1) maxOut1 = sample;
+                }
+
+                qO2.Read(block);
+                foreach (float sample in block)
+                {
+                    Assert.IsGreaterThanOrEqualTo(0f, sample, "Pre-stop or during-stop audio leaked into newly added output.");
+                    if (sample > maxOut2) maxOut2 = sample;
+                }
+            }
+
+            Assert.IsGreaterThan(0.2f, maxOut1, "Post-start audio must not be discarded on output 1.");
+            Assert.IsGreaterThan(0.2f, maxOut2, "Post-start audio must not be discarded on output 2.");
+
+            // Then feed steady 1,100 Hz and verify clean spectrum over 10 steady blocks (skipping initial ramp).
             var out1Samples = new List<float>();
             var out2Samples = new List<float>();
-            for (int b = 2; b < 14; b++)
+            qS.Write(sessS, MakeSine(1_100, 0, 0.3f));
+            for (int b = 1; b <= 16; b++)
             {
                 qS.Write(sessS, MakeSine(1_100, b, 0.3f));
                 StepOneBlock(timers[1]);
                 qO1.Read(block);
-                out1Samples.AddRange(block);
+                if (b >= 7) out1Samples.AddRange(block);
                 qO2.Read(block);
-                out2Samples.AddRange(block);
+                if (b >= 7) out2Samples.AddRange(block);
             }
 
             foreach (float[] samples in new[] { out1Samples.ToArray(), out2Samples.ToArray() })
@@ -551,6 +677,8 @@ public sealed class MixEngineTests
             timer.WaitForWorkerWaiting(4); // block at 20 ms and 30 ms both ran, now waiting for 40 ms
             Assert.AreEqual(blocksBefore + 2, engine.Status.Blocks);
             Assert.AreEqual(0L, engine.Status.SkippedBlocks);
+            Assert.AreEqual(0.0, engine.Status.LastDelayMs, 1e-6);
+            Assert.AreEqual(10.0, engine.Status.MaxDelayMs, 1e-6, "MaxDelayMs must retain 10 ms even after catch-up block had 0 ms delay.");
 
             // Delay 19 ms (scheduled 40 ms -> now 59 ms): 19 ms < 20 ms -> no skip, catches up 2 blocks (40 & 50 ms), waits for 60 ms.
             blocksBefore = engine.Status.Blocks;
@@ -558,6 +686,8 @@ public sealed class MixEngineTests
             timer.WaitForWorkerWaiting(5);
             Assert.AreEqual(blocksBefore + 2, engine.Status.Blocks);
             Assert.AreEqual(0L, engine.Status.SkippedBlocks);
+            Assert.AreEqual(9.0, engine.Status.LastDelayMs, 1e-6);
+            Assert.AreEqual(19.0, engine.Status.MaxDelayMs, 1e-6, "MaxDelayMs must retain 19 ms after subsequent 9 ms block.");
 
             // Prime qSrc with loud 500 Hz (5 blocks) so both Mixer.held and qSrc have stale 500 Hz.
             qSrc.Write(sSrc, MakeSine(500, 0, 0.5f));
@@ -601,9 +731,12 @@ public sealed class MixEngineTests
             timer.SetTimeTicks(220 * FakeEngineTimer.TicksPerMs);
             timer.WaitForWorkerWaiting(10);
             Assert.AreEqual(12L, engine.Status.SkippedBlocks);
+            Assert.AreEqual(100.0, engine.Status.LastDelayMs, 1e-6);
+            Assert.AreEqual(100.0, engine.Status.MaxDelayMs, 1e-6);
             timer.SetTimeTicks(230 * FakeEngineTimer.TicksPerMs);
             timer.WaitForWorkerWaiting(11);
             Assert.AreEqual(0.0, engine.Status.LastDelayMs, 1e-6);
+            Assert.AreEqual(100.0, engine.Status.MaxDelayMs, 1e-6, "MaxDelayMs must not decrease after a 0 ms block.");
 
             // Prime qSrc again with 500 Hz, then delay 10 seconds (scheduled 240 ms -> now 10,240 ms): skips 1,000 blocks and outputs zero old audio!
             qSrc.Write(sSrc, MakeSine(500, 0, 0.5f));
@@ -618,8 +751,11 @@ public sealed class MixEngineTests
             timer.SetTimeTicks(10_260 * FakeEngineTimer.TicksPerMs); // scheduled 260 ms -> +10,000 ms
             timer.WaitForWorkerWaiting(14);
             Assert.AreEqual(1_012L, engine.Status.SkippedBlocks);
+            Assert.AreEqual(10_000.0, engine.Status.MaxDelayMs, 1e-6);
             timer.SetTimeTicks(10_270 * FakeEngineTimer.TicksPerMs);
             timer.WaitForWorkerWaiting(15);
+            Assert.AreEqual(0.0, engine.Status.LastDelayMs, 1e-6);
+            Assert.AreEqual(10_000.0, engine.Status.MaxDelayMs, 1e-6);
             qOut.Read(block);
             AssertAllZero(block);
             qOut.Read(block);
@@ -1081,34 +1217,69 @@ public sealed class MixEngineTests
     [TestMethod]
     public void C12_WorkerExitTimeoutSetsFailedPreservesHandlesAndEnforcesPoisonedContract()
     {
-        // Case 1: Stop() times out; Status and GetStats stay readable during wait; timer not disposed; poisoned operations throw.
+        // Case 1: Stop() times out; output queue is ALREADY silent & stopped before Stop returns (and after timeout);
+        // Status and GetStats stay readable during wait; timer not disposed; poisoned operations throw.
         {
-            var timer = new FakeEngineTimer { IgnoreStop = true };
+            var timer = new FakeEngineTimer();
             var engine = new MixEngine(() => timer, stopTimeout: TimeSpan.FromMilliseconds(150));
 
             var qSrc = new AudioQueue();
+            int sSrc = qSrc.Start();
             var qOut = new AudioQueue();
             SourceId src = engine.AddSource(qSrc);
             OutputId outId = engine.AddOutput(qOut);
+            engine.SetRoute(src, outId, new Route(true, 1f, false));
 
             engine.Start();
             timer.WaitForWorkerWaiting(1);
 
+            // Populate qOut with >= 960 frames of non-zero audio before hanging the worker.
+            qSrc.Write(sSrc, MakeConstant(0.5f, 960));
+            for (int b = 0; b < 4; b++)
+            {
+                qSrc.Write(sSrc, MakeConstant(0.5f, Block));
+                StepOneBlock(timer);
+            }
+
+            Assert.IsGreaterThanOrEqualTo(960, qOut.Stats.QueuedFrames);
+
+            // Now ignore stop so worker hangs in WaitUntil and Stop() times out.
+            timer.IgnoreStop = true;
+
             bool readStatusDuringWait = false;
             bool readStatsDuringWait = false;
+            bool outputSilentDuringWait = false;
+            bool outputRejectedWriteDuringWait = false;
             Task reader = Task.Run(() =>
             {
-                Thread.Sleep(30);
+                timer.WaitForStopSignaled();
                 _ = engine.Status;
                 readStatusDuringWait = true;
                 _ = engine.GetStats(outId);
                 readStatsDuringWait = true;
+
+                var block = new float[Block];
+                Array.Fill(block, 99f);
+                qOut.Read(block);
+                outputSilentDuringWait = block.All(x => x == 0f);
+                qOut.Write(1, MakeConstant(0.5f, Block));
+                outputRejectedWriteDuringWait = qOut.Stats.QueuedFrames == 0;
             });
 
             Assert.ThrowsExactly<TimeoutException>(() => engine.Stop());
             Assert.IsTrue(reader.Wait(TimeSpan.FromSeconds(2)));
             Assert.IsTrue(readStatusDuringWait);
             Assert.IsTrue(readStatsDuringWait);
+            Assert.IsTrue(outputSilentDuringWait, "Output must already be silent while Stop() is waiting.");
+            Assert.IsTrue(outputRejectedWriteDuringWait, "Output must reject writes while Stop() is waiting.");
+
+            // After TimeoutException, output must still be silent and stopped.
+            var afterBlock = new float[Block];
+            Array.Fill(afterBlock, 99f);
+            qOut.Read(afterBlock);
+            AssertAllZero(afterBlock);
+            qOut.Write(1, MakeConstant(0.5f, Block));
+            Assert.AreEqual(0, qOut.Stats.QueuedFrames);
 
             Assert.AreEqual(EngineState.Failed, engine.Status.State);
             Assert.AreEqual(Win32Native.ErrorTimeoutHr, engine.Status.ErrorCode);

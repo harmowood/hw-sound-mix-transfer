@@ -20,6 +20,7 @@ public sealed class MixEngine : IDisposable
     private readonly Action? onFailAfterMark;
     private readonly Action? onAddOutputBeforePlanSwap;
     private readonly Action? onAfterPlanApply;
+    private readonly Action? onAfterReadPlan;
 
     private MixSettings currentSettings = new(MixFormat.MaxSources, MixFormat.MaxOutputs);
     private EnginePlan currentPlan;
@@ -51,7 +52,8 @@ public sealed class MixEngine : IDisposable
         bool useMmcss = false,
         Action? onFailAfterMark = null,
         Action? onAddOutputBeforePlanSwap = null,
-        Action? onAfterPlanApply = null)
+        Action? onAfterPlanApply = null,
+        Action? onAfterReadPlan = null)
     {
         this.timerFactory = timerFactory;
         this.stopTimeout = stopTimeout ?? DefaultStopTimeout;
@@ -59,6 +61,7 @@ public sealed class MixEngine : IDisposable
         this.onFailAfterMark = onFailAfterMark;
         this.onAddOutputBeforePlanSwap = onAddOutputBeforePlanSwap;
         this.onAfterPlanApply = onAfterPlanApply;
+        this.onAfterReadPlan = onAfterReadPlan;
         currentPlan = BuildPlan();
     }
 
@@ -438,6 +441,7 @@ public sealed class MixEngine : IDisposable
                 }
 
                 EnginePlan plan = Volatile.Read(ref currentPlan);
+                onAfterReadPlan?.Invoke();
                 if (!ReferenceEquals(plan, lastPlan))
                 {
                     ApplyPlanChanges(lastPlan, plan);
