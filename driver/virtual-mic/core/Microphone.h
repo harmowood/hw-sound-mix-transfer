@@ -55,6 +55,7 @@ class Microphone {
 public:
     void startDevice();
     void removeDevice();
+    uint64_t activeEpoch() const { return active_ ? epoch_ : 0; }
     Result open(File& file, bool hasSuffix, uint32_t desiredAccess, uint32_t share);
     void cleanup(const File& file);
 
@@ -107,6 +108,7 @@ public:
     uint64_t written() const { return written_; }
     uint32_t position() const { return ring_ ? static_cast<uint32_t>(written_ % layout_.frames) : 0; }
     uint64_t completed() const { return completed_; }
+    uint64_t packetTime() const { return packetTime_; } // first sample of latest complete packet
 
 private:
     void fill(Microphone& mic, uint64_t frames);
@@ -120,6 +122,8 @@ private:
     uint32_t fraction_ = 0;
     uint64_t written_ = 0;
     uint64_t completed_ = 0;
+    uint64_t packetTime_ = 0;
+    uint64_t partialTime_ = 0;
     uint64_t next_ = 0;
     uint64_t notified_ = 0;
     uint64_t connection_ = 0;

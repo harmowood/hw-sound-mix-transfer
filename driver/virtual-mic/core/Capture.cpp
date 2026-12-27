@@ -67,11 +67,18 @@ void Capture::update(Microphone& mic, uint64_t now)
     fraction_ = scaled % 625;
     const uint64_t frames = (elapsed / 625) * 3 + scaled / 625;
     if (!frames) return;
+    const uint64_t previous = written_;
     fill(mic, frames);
     if (!layout_.packetFrames) return;
 
-    const uint64_t done = written_ / layout_.packetFrames;
+    // Only convert the distance to the latest packet (at most two packets).
+    // A partial packet may have started before a pause, so keep its timestamp.
+    const uint32_t packet = layout_.packetFrames;
+    const uint64_t done = written_ / packet;
+    const uint64_t tail = written_ % packet;
     if (done > completed_) {
+        packetTime_ = (done - 1) * packet < previous
+            ? partialTime_ : now - ((tail + packet) * 625 + fraction_) / 3;
         // Eligibility belongs to the instant of completion. A first WRITE,
         // pause or reconnect can occur between updates and GetReadPacket.
         if (connection_ != mic.connection_) {
@@ -82,6 +89,8 @@ void Capture::update(Microphone& mic, uint64_t now)
         if (latestCounted_) countedPending_ += done - completed_;
         completed_ = done;
     }
+    if (tail && tail <= frames)
+        partialTime_ = now - (tail * 625 + fraction_) / 3;
 }
 
 void Capture::silencePending()
@@ -121,6 +130,7 @@ void Capture::stop(Microphone& mic, uint64_t now)
     latestCounted_ = false;
     if (ring_) memset(ring_, 0, layout_.frames * sizeof(int16_t));
     written_ = completed_ = next_ = notified_ = lastTime_ = 0;
+    packetTime_ = partialTime_ = 0;
     fraction_ = 0;
 }
 

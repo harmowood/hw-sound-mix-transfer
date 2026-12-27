@@ -547,6 +547,22 @@ static void extremeClock()
     f.expectSilence(0, 8);
 }
 
+static void packetTimestamp()
+{
+    Fixture f(12, 3);
+    f.start();
+    f.stream.update(f.mic, ticks(14));
+    CHECK(f.stream.packetTime() == ticks(8));
+    f.stream.pause(f.mic, ticks(14));
+    CHECK(f.stream.run(f.mic, ticks(14) + 50000));
+    f.stream.update(f.mic, ticks(16) + 50000);
+    CHECK(f.stream.packetTime() == ticks(12));
+    f.stream.update(f.mic, ticks(23) + 50000);
+    CHECK(f.stream.packetTime() == ticks(16) + 50000);
+    f.stream.stop(f.mic, ticks(23) + 50000);
+    CHECK(f.stream.packetTime() == 0);
+}
+
 static void longDelay()
 {
     Fixture f(4, 4);
@@ -580,6 +596,7 @@ int main()
     RUN(fullRingPause);
     RUN(invalidStream);
     RUN(extremeClock);
+    RUN(packetTimestamp);
     RUN(longDelay);
     return 0;
 }
