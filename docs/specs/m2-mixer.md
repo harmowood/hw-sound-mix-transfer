@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [仮想マイクの受け渡し仕様](m1-mic-interface.md) · [テスト音の仕様](m0-test-tone.md) · 版 1（2026-12-27）
 
-**状態**　設計のみ。[本人の決定](#本人の決定)と、Antigravityのレビュー（重大3件、中6件、軽微5件）を反映した。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
+**状態**　設計のみ。[本人の決定](#本人の決定)と、Antigravityのレビュー（重大3件、中6件、軽微5件）、再レビュー（中1件、軽微2件）の指摘を反映した。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
 
 送り先ごとに、選んだ音だけを合成するC#の部品を決める。ドライバー、画面、録音機器がなくても、すべての確認条件を試せるようにする。
 
@@ -96,6 +96,7 @@ public static class SampleConverter
     // 変換したフレーム数を返す。destination は変換後のフレーム数以上の長さが必要
     public static int ToMono(ReadOnlySpan<byte> source, SampleFormat format,
         int sampleRate, int channels, Span<float> destination);
+    // destination は source 以上の長さが必要。余った部分は変えない
     public static void ToInt16(ReadOnlySpan<float> source, Span<short> destination);
 }
 ```
@@ -108,7 +109,7 @@ public static class SampleConverter
 | 音源・送り先の数や番号が範囲外、`Gain` が0〜2の外か非数・無限大 | `ArgumentOutOfRangeException` |
 | `Apply` に `null` | `ArgumentNullException` |
 | `Apply` の設定と `Mixer` の大きさが違う、領域の長さが違う・足りない・フレームの途中で終わる | `ArgumentException` |
-| 48,000 Hz以外、3チャンネル以上、未定義の `SampleFormat` | `NotSupportedException` |
+| 48,000 Hz以外、1〜2チャンネル以外、未定義の `SampleFormat` | `NotSupportedException` |
 
 例外のときは、状態も出力先も変えない。
 
@@ -130,7 +131,7 @@ public static class SampleConverter
 - ブロックkを受け取ったら、保持していたブロックk−1のn番目に `b(k−1) + (b(k) − b(k−1)) × (n + 1) / 480` を掛けて出す。479番目は `b(k)` をそのまま使う。
 - 最後に、`AutoReduce` が入なら±0.891、切なら±1.0に収める。
 
-`AutoReduce` が入の間は、両端の倍率がどちらも `r(k−1)` 以下なので、途中も含めて上限を超えない。最後に収める処理は計算の丸めのため。倍率が1のままなら、入力の値をそのまま出す。
+`AutoReduce` が入の間は、両端の倍率がどちらも `r(k−1)` 以下なので、途中も含めて上限を超えない。最後に収める処理は計算の丸めのため。`AutoReduce` が入で倍率が1のままなら、入力の値をそのまま出す。切のときは、倍率が1でも±1.0に収めて `ClippedFrames` を数える。
 
 `r(k−1)` は、`p(k−1)` と今のブロックの設定から求める。切から入に変えた直後の1ブロックは、大きすぎる音が割れることがある。設定を変えても遅れは変わらず、音は飛ばない。
 
