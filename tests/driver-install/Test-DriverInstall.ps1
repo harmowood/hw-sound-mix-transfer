@@ -185,11 +185,14 @@ function Test-Sender([string] $Suffix) {
         $record.Code -eq 0 -and $record.Json.frames -eq 240000 -and $record.Json.maxAbs -eq 0) `
         "$(Format-Sent $sent), 2回目の録音 $($record.Json.frames) フレーム, 最大値 $($record.Json.maxAbs)"
 }
-function Test-Verified([string] $Label, [int] $Code) {
-    $query = verifier /query | Out-String
-    Write-Host $query
-    $listed = $query -match [regex]::Escape($sys.Name)
-    Add-Result $Label ($Code -eq 0 -and $listed) "verifier $Code, 対象に$(if ($listed) { '入っている' } else { '入っていない' })"
+# 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
+# 読み込んだドライバーだけを指定でき、入れ直すと対象から外れるため、導入のたびに呼ぶ。
+function Enable-Verifier([string] $Label) {
+    verifier /stop | Out-Null
+    verifier /dif 1 2 4 5 9 12 18 /now /driver $sys.Name | Out-Host
+    $code = $LASTEXITCODE
+    $listed = (verifier /query | Out-String) -match [regex]::Escape($sys.Name)
+    Add-Result $Label ($code -eq 0 -and $listed) "verifier $code, 対象に$(if ($listed) { '入っている' } else { '入っていない' })"
 }
 
 Write-Host '== 環境'
@@ -267,17 +270,16 @@ try {
 
     Write-Host '== 再導入し、Driver Verifierを再起動なしで有効にする'
     Install-Driver '再導入'
-    # 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
-    verifier /dif 1 2 4 5 9 12 18 /now /driver $sys.Name | Out-Host
-    Test-Verified 'Driver Verifier' $LASTEXITCODE
+    Enable-Verifier 'Driver Verifier'
     Test-Recording '録音（Verifier）' 'basic_verifier'
     if ($hasControl) { Test-Sender '_verifier' }
     # 読み込みを外すときの検査（メモリの解放漏れなど）も働くよう、録音していないときに一度削除する。
+    verifier /query | Out-Host
     Uninstall-Driver '削除（Verifier）'
 
     Write-Host '== 録音中の無効化、削除'
     Install-Driver '3回目の導入'
-    Test-Verified '3回目の導入の後のDriver Verifier' 0
+    Enable-Verifier '3回目の導入: Driver Verifier'
     Test-Interrupted 'disable-device'
     if ($rebootPending) {
         Add-Result '条件22 録音中の remove-device' $null '未実施。無効化が再起動待ちのため、続けて試せない'
