@@ -2,7 +2,7 @@
 
 [開発計画](../development-plan.md) · [受け渡し仕様](m1-mic-interface.md) · [テスト音の仕様](m0-test-tone.md) · [ドライバー開発環境](m0-driver-environment.md) · 版 1（2026-12-27）
 
-**状態**　検証環境では未実施。条件16〜21は、GitHub Actionsの使い捨て環境（Windows Server 2025）で[自動の試験に合格した](m0-driver-environment.md#github-actionsでの導入と録音)が、この手順の代わりにはしない。仮想マシンなど検証環境の準備（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は本人の判断で先送り中。手順やコマンドの一部は変わる場合がある。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)で作成し、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)で実施する。
+**状態**　検証環境では未実施。条件16〜21と23は、GitHub Actionsの使い捨て環境（Windows Server 2025）で[自動の試験に合格した](m0-driver-environment.md#github-actionsでの導入と録音)が、この手順の代わりにはしない。仮想マシンなど検証環境の準備（[#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6)）は本人の判断で先送り中。手順やコマンドの一部は変わる場合がある。[#11](https://github.com/harmowood/hw-sound-mix-transfer/issues/11)で作成し、[#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12)で実施する。
 
 ## 実施前に必ず守ること
 
@@ -64,7 +64,7 @@
 | ドライバーのファイル名（`.sys` / `.inf` / `.cat`）、サービス名、ハードウェアID、提供元 | `HwSoundMixVirtualMic.sys` / `.inf` / `.cat`、`HwSoundMixVirtualMic`、`ROOT\HwSoundMixVirtualMic`、`Harmowood`。[導入と削除の手順](../../driver/virtual-mic/INSTALL.md) | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | テスト証明書の名称と拇印 | 未定 | [#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6) / [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | 使用する録音アプリ名と版 | 未定（下の条件を満たすものを選ぶ） | [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
-| 条件23（仕様外の要求・乱数入力）を送る検査コマンド | 未定 | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) または [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
+| 条件23（仕様外の要求・乱数入力）を送る検査コマンド | `hwprobe`（[条件23](#条件23制御デバイスへ仕様外の種類の要求と乱数の入力を送る)） | [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
 
 ## 共通の準備
 
@@ -362,9 +362,14 @@ dotnet run --no-build --project tests/driver-install/Recorder -- record "<list�
 - **目的**：制御デバイス `\\.\HwSoundMixMic1` に想定外の要求や壊れた入力を送っても、すべてエラーで弾かれ、OSが停止しないことを確認する。
 - **準備**：
   - 仮想マイクが有効で、`hwmicsend` が動いていないこと。
-  - 仕様外の要求と乱数入力を送る検査コマンド：**未定**（[受け渡し仕様](m1-mic-interface.md#ドライバーが検査する項目)の検査対象を実機で送るための補助ツールが、[#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) または [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) で決まったらコマンドをここへ追記する）。
+  - 検査コマンドは `hwprobe`（`tests/driver-install/Probe`）。期待する番号は[受け渡し仕様の表](m1-mic-interface.md#ドライバーが検査する項目)から求める。接続枠を持たないハンドルへの命令は、ハンドルを作れないため対象外。
 - **操作**：
-  1. 検査コマンド（未定）を実行し、`\\.\HwSoundMixMic1` に対して次を送る：
+  1. 録音していない状態で検査コマンドを実行する。続けて、録音アプリで録音しながら `idle` を `capture` に替えて実行する：
+     ```powershell
+     dotnet run --no-build --project tests/driver-install/Probe -- idle 10
+     $LASTEXITCODE
+     ```
+     どちらも `\\.\HwSoundMixMic1` に対して次を送る：
      - 後ろに名前が続くパス（`\\.\HwSoundMixMic1\extra`）、読み書き両方を要求しないオープン、共有モードが0以外のオープン
      - 作成・クリーンアップ・クローズ・DeviceIoControl以外の要求（通常のReadFile / WriteFileなど）
      - 仕様にないIOCTLコード（`0x8A5DA004`、`0x8A5D6008`、`0x8A5DA00C` 以外）
