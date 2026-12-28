@@ -6,6 +6,8 @@ namespace HwSoundMix.App.Core;
 
 public sealed partial class AppController : IDisposable
 {
+    private const string AppsUnsupportedMessage = "アプリの音を選ぶにはWindows 11が必要です";
+
     private readonly Lock stateLock = new();
     private readonly Lock engineLifecycleLock = new();
 
@@ -375,6 +377,9 @@ public sealed partial class AppController : IDisposable
             if (disposed)
                 return new ActionResult(false, "終了しています。");
 
+            if (!sourceCatalog.SupportsApps)
+                return new ActionResult(false, AppsUnsupportedMessage);
+
             if (sources.Count >= MixFormat.MaxSources)
                 return new ActionResult(false, $"音源は最大{MixFormat.MaxSources}個までです。");
 
@@ -556,6 +561,9 @@ public sealed partial class AppController : IDisposable
         {
             if (disposed)
                 return new ActionResult(false, "終了しています。");
+
+            if (!sourceCatalog.SupportsApps)
+                return new ActionResult(false, AppsUnsupportedMessage);
 
             SourceEntry? entry = sources.FirstOrDefault(s => s.Id == sourceId);
             if (entry is null)
