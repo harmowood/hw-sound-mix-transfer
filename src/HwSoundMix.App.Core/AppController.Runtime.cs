@@ -468,12 +468,14 @@ public sealed partial class AppController
                 runtimeCaptures.Remove(sid);
                 if (sourceMeters.TryGetValue(sid, out var meter)) meter.Reset();
                 var p = parts.Single(x => x.Handle == rt.Handle);
+                p.UnregisterPending = true;
                 RequestLocked(p, clock.GetTimestamp(), signal: false);
                 removed.Add((rt.EngineSourceId, p));
             }
             var keep = runtimeCaptures.Values.Select(x => x.EngineSourceId).ToHashSet();
             orphaned = registeredEngineSources.Where(x => !keep.Contains(x)).ToArray();
         }
+        Exception? error = null;
         try
         {
             foreach (var id in orphaned)
@@ -483,8 +485,25 @@ public sealed partial class AppController
                     if (engine == plan.Engine) registeredEngineSources.Remove(id);
             }
         }
+        catch (Exception ex)
+        {
+            error = ex;
+            throw;
+        }
         finally
         {
+            long at = clock.GetTimestamp();
+            lock (stateLock)
+            {
+                foreach (var item in removed)
+                {
+                    item.Part.UnregisterPending = false;
+                    item.Part.UnregisteredAt = at;
+                    if (error is not null) item.Part.UnregisterError ??= error;
+                    if (item.Part.Finished is not null)
+                        CollectLocked(item.Part, Math.Max(item.Part.Finished.At, at));
+                }
+            }
             foreach (var item in removed) item.Part.Stop.Set();
         }
         foreach (var item in removed) item.Part.Done.Task.Wait();
