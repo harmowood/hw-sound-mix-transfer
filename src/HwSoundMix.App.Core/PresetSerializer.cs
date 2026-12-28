@@ -38,6 +38,7 @@ internal static class PresetSerializer
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
         Converters = { new JsonStringEnumConverter() }
     };
 
@@ -121,7 +122,7 @@ internal static class PresetSerializer
             return false;
         }
 
-        if (dto.Version != 1 || string.IsNullOrWhiteSpace(dto.Name))
+        if (dto.Version != 1 || dto.AutoReduce is null || string.IsNullOrWhiteSpace(dto.Name))
         {
             error = "プリセットの内容が正しくありません。";
             return false;
@@ -144,24 +145,38 @@ internal static class PresetSerializer
 
         foreach (PresetSourceDto? s in dto.Sources)
         {
-            if (s is null || string.IsNullOrWhiteSpace(s.Name) || !Enum.IsDefined(s.Kind))
+            if (s is null || string.IsNullOrWhiteSpace(s.Name) ||
+                s.Kind is not { } kind || !Enum.IsDefined(kind) ||
+                s.RowMuted is not { } rowMuted)
             {
                 error = "プリセットの音源の情報が正しくありません。";
                 return false;
             }
 
-            if (s.Kind == SourceKind.Microphone)
+            if (kind == SourceKind.Microphone)
             {
+                if (s.AppExeName is not null)
+                {
+                    error = "プリセットの音源の情報が矛盾しています。";
+                    return false;
+                }
+
                 if (!string.IsNullOrWhiteSpace(s.MicrophoneId) && !seenMics.Add(s.MicrophoneId))
                 {
                     error = "プリセットに同じマイクが重複しています。";
                     return false;
                 }
 
-                sources.Add(new PresetSourceData(s.Name, SourceKind.Microphone, s.RowMuted, s.MicrophoneId, null));
+                sources.Add(new PresetSourceData(s.Name, SourceKind.Microphone, rowMuted, s.MicrophoneId, null));
             }
             else
             {
+                if (s.MicrophoneId is not null)
+                {
+                    error = "プリセットの音源の情報が矛盾しています。";
+                    return false;
+                }
+
                 if (s.AppExeName is not null &&
                     (s.AppExeName.Contains('\\') || s.AppExeName.Contains('/')))
                 {
@@ -169,7 +184,7 @@ internal static class PresetSerializer
                     return false;
                 }
 
-                sources.Add(new PresetSourceData(s.Name, SourceKind.App, s.RowMuted, null, s.AppExeName));
+                sources.Add(new PresetSourceData(s.Name, SourceKind.App, rowMuted, null, s.AppExeName));
             }
         }
 
@@ -179,13 +194,15 @@ internal static class PresetSerializer
 
         foreach (PresetDestinationDto? d in dto.Destinations)
         {
-            if (d is null || string.IsNullOrWhiteSpace(d.Name) || !Enum.IsDefined(d.Kind))
+            if (d is null || string.IsNullOrWhiteSpace(d.Name) ||
+                d.Kind is not { } kind || !Enum.IsDefined(kind) ||
+                d.ColumnMuted is not { } columnMuted)
             {
                 error = "プリセットの送り先の情報が正しくありません。";
                 return false;
             }
 
-            if (d.Kind == DestinationKind.Ear)
+            if (kind == DestinationKind.Ear)
             {
                 earCount++;
                 if (earCount > 1 || d.TargetAppSourceIndex is not null)
@@ -212,7 +229,7 @@ internal static class PresetSerializer
                 }
             }
 
-            destinations.Add(new PresetDestinationData(d.Name, d.Kind, d.ColumnMuted, d.DeviceId, d.TargetAppSourceIndex));
+            destinations.Add(new PresetDestinationData(d.Name, kind, columnMuted, d.DeviceId, d.TargetAppSourceIndex));
         }
 
         var cells = new List<PresetCellData>(dto.Cells.Length);
@@ -220,35 +237,46 @@ internal static class PresetSerializer
 
         foreach (PresetCellDto? c in dto.Cells)
         {
-            if (c is null)
+            if (c is null ||
+                c.SourceIndex is not { } sourceIndex ||
+                c.DestinationIndex is not { } destinationIndex ||
+                c.VolumePercent is not { } volumePercent ||
+                c.Muted is not { } muted ||
+                c.Locked is not { } locked)
             {
                 error = "プリセットのマスの情報が正しくありません。";
                 return false;
             }
 
-            if (c.SourceIndex < 0 || c.SourceIndex >= sources.Count ||
-                c.DestinationIndex < 0 || c.DestinationIndex >= destinations.Count)
+            if (sourceIndex < 0 || sourceIndex >= sources.Count ||
+                destinationIndex < 0 || destinationIndex >= destinations.Count)
             {
                 error = "プリセットのマスの位置が範囲外です。";
                 return false;
             }
 
-            if (c.VolumePercent < 0 || c.VolumePercent > 200 || c.VolumePercent % 5 != 0)
+            if (volumePercent < 0 || volumePercent > 200 || volumePercent % 5 != 0)
             {
                 error = "プリセットの音量が範囲外です。";
                 return false;
             }
 
-            if (!seenCells.Add((c.SourceIndex, c.DestinationIndex)))
+            if (!seenCells.Add((sourceIndex, destinationIndex)))
             {
                 error = "プリセットのマスの情報が重複しています。";
                 return false;
             }
 
-            cells.Add(new PresetCellData(c.SourceIndex, c.DestinationIndex, c.VolumePercent, c.Muted, c.Locked));
+            cells.Add(new PresetCellData(sourceIndex, destinationIndex, volumePercent, muted, locked));
         }
 
-        preset = new PresetData(dto.Name, dto.AutoReduce, sources, destinations, cells);
+        if (cells.Count != sources.Count * destinations.Count)
+        {
+            error = "プリセットのマスの数が不足しています。";
+            return false;
+        }
+
+        preset = new PresetData(dto.Name, dto.AutoReduce.Value, sources, destinations, cells);
         return true;
     }
 
@@ -263,9 +291,9 @@ internal static class PresetSerializer
 
     private sealed class PresetDto
     {
-        public int Version { get; set; }
+        public int? Version { get; set; }
         public string? Name { get; set; }
-        public bool AutoReduce { get; set; } = true;
+        public bool? AutoReduce { get; set; }
         public PresetSourceDto?[]? Sources { get; set; }
         public PresetDestinationDto?[]? Destinations { get; set; }
         public PresetCellDto?[]? Cells { get; set; }
@@ -274,8 +302,8 @@ internal static class PresetSerializer
     private sealed class PresetSourceDto
     {
         public string? Name { get; set; }
-        public SourceKind Kind { get; set; }
-        public bool RowMuted { get; set; }
+        public SourceKind? Kind { get; set; }
+        public bool? RowMuted { get; set; }
         public string? MicrophoneId { get; set; }
         public string? AppExeName { get; set; }
     }
@@ -283,18 +311,18 @@ internal static class PresetSerializer
     private sealed class PresetDestinationDto
     {
         public string? Name { get; set; }
-        public DestinationKind Kind { get; set; }
-        public bool ColumnMuted { get; set; }
+        public DestinationKind? Kind { get; set; }
+        public bool? ColumnMuted { get; set; }
         public string? DeviceId { get; set; }
         public int? TargetAppSourceIndex { get; set; }
     }
 
     private sealed class PresetCellDto
     {
-        public int SourceIndex { get; set; }
-        public int DestinationIndex { get; set; }
-        public int VolumePercent { get; set; }
-        public bool Muted { get; set; }
-        public bool Locked { get; set; }
+        public int? SourceIndex { get; set; }
+        public int? DestinationIndex { get; set; }
+        public int? VolumePercent { get; set; }
+        public bool? Muted { get; set; }
+        public bool? Locked { get; set; }
     }
 }

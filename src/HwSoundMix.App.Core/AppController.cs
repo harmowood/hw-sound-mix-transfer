@@ -89,7 +89,8 @@ public sealed partial class AppController : IDisposable
             new RealSourceCatalog(),
             new PlaceholderDestinationCatalog(),
             new LocalFilePresetStore(),
-            new SystemClock())
+            new SystemClock(),
+            enableMonitorGapStop: true)
     {
     }
 
@@ -107,7 +108,8 @@ public sealed partial class AppController : IDisposable
             sourceCatalog ?? throw new ArgumentNullException(nameof(sourceCatalog)),
             destinationCatalog ?? throw new ArgumentNullException(nameof(destinationCatalog)),
             presetStore ?? throw new ArgumentNullException(nameof(presetStore)),
-            clock ?? new SystemClock())
+            clock ?? new SystemClock(),
+            enableMonitorGapStop: clock is null or SystemClock)
     {
     }
 
@@ -120,7 +122,8 @@ public sealed partial class AppController : IDisposable
         IPresetStore presetStore,
         IClock clock,
         Action? onBeforeReconcileStep = null,
-        Action? onBeforeRemoveVirtualMic = null)
+        Action? onBeforeRemoveVirtualMic = null,
+        bool enableMonitorGapStop = false)
     {
         this.engineFactory = engineFactory;
         this.captureFactory = captureFactory;
@@ -131,6 +134,7 @@ public sealed partial class AppController : IDisposable
         this.clock = clock;
         this.onBeforeReconcileStep = onBeforeReconcileStep;
         this.onBeforeRemoveVirtualMic = onBeforeRemoveVirtualMic;
+        this.enableMonitorGapStop = enableMonitorGapStop;
 
         engine = engineFactory();
         reconcilerThread = new Thread(ReconcileLoop)
@@ -155,11 +159,13 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
                 return;
             if (mode != AppMode.Stopped)
                 return;
 
+            if (resumeAutomaticSeen || resumeSuspendSeen)
+                startedSinceResume = true;
             BeginSessionLocked();
             mode = AppMode.Checking;
             isStarting = true;
@@ -174,11 +180,13 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
                 return;
             if (mode is not (AppMode.Stopped or AppMode.Checking))
                 return;
 
+            if (resumeAutomaticSeen || resumeSuspendSeen)
+                startedSinceResume = true;
             bool fromStopped = mode == AppMode.Stopped;
             if (fromStopped) BeginSessionLocked();
             sending = new TransferPermit(all);
@@ -264,6 +272,7 @@ public sealed partial class AppController : IDisposable
             isStarting = false;
             isStopping = false;
             isStoppingSend = false;
+            powerStopPending = false;
             errorMessage = null;
             errorCode = null;
             needsAudioCheckWarning = false;
@@ -1299,10 +1308,11 @@ public sealed partial class AppController : IDisposable
                 }
                 else
                 {
-                    bool found = !string.IsNullOrWhiteSpace(ps.MicrophoneId) &&
-                        mics.Any(m => string.Equals(m.Id, ps.MicrophoneId, StringComparison.OrdinalIgnoreCase));
-                    target = found
-                        ? SourceTarget.ForMicrophone(ps.MicrophoneId!)
+                    List<Microphone> matchedMics = string.IsNullOrWhiteSpace(ps.MicrophoneId)
+                        ? []
+                        : mics.Where(m => string.Equals(m.Id, ps.MicrophoneId, StringComparison.OrdinalIgnoreCase)).ToList();
+                    target = matchedMics.Count == 1
+                        ? SourceTarget.ForMicrophone(matchedMics[0].Id)
                         : SourceTarget.UnassignedMicrophone(ps.MicrophoneId);
                 }
 
@@ -1318,9 +1328,12 @@ public sealed partial class AppController : IDisposable
                 int id = nextRowColId++;
                 newDestIds[i] = id;
 
-                OutputDeviceInfo? matched = pd.Kind == DestinationKind.VirtualMic
-                    ? vmics.FirstOrDefault(v => string.Equals(v.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
-                    : playbacks.FirstOrDefault(p => string.Equals(p.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase));
+                List<OutputDeviceInfo> matchedDests = string.IsNullOrWhiteSpace(pd.DeviceId)
+                    ? []
+                    : (pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks)
+                        .Where(x => string.Equals(x.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                OutputDeviceInfo? matched = matchedDests.Count == 1 ? matchedDests[0] : null;
 
                 DestinationTarget target = matched is not null
                     ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
