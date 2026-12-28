@@ -1473,4 +1473,453 @@ public sealed class StopRecoveryTests
         }
         finally { release.Set(); }
     }
+
+    [TestMethod]
+    [DataRow("same-name-new-pid")]
+    [DataRow("same-pid-new-start")]
+    [DataRow("child-only")]
+    public void C08_LostAppDoesNotAutoOpenReplacementProcessAcrossRestartAndErrorRecovery(string variant)
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        var originalKey = new ProcessKey(100, 1000);
+        var replacementKey = variant switch
+        {
+            "same-name-new-pid" => new ProcessKey(200, 1000),
+            "same-pid-new-start" => new ProcessKey(100, 2000),
+            _ => new ProcessKey(300, 1005)
+        };
+        if (variant == "child-only")
+            h.SourceCatalog.RelationResolver = (a, b) =>
+                (a == originalKey && b == replacementKey) || (a == replacementKey && b == originalKey)
+                    ? ProcessRelation.Related : ProcessRelation.Unrelated;
+
+        int appRowId = ui.AddAppSource(new PlayingApp(originalKey, "chat.exe")).ExistingId!.Value;
+        int micRowId = ui.AddMicrophoneSource(new("m", "m")).ExistingId!.Value;
+        int peerId = ui.AddDestination(Mic("v")).ExistingId!.Value;
+        ui.AddDestination(new("ear", "ear", DestinationKind.Ear, false));
+        foreach (int sid in new[] { appRowId, micRowId })
+            foreach (var d in ui.GetSnapshot().Destinations)
+                ui.SetCellMute(sid, d.Id, false);
+
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+        foreach (var o in h.Outputs.Created) o.Queue.Flush();
+
+        var oldAppCap = h.Captures.LatestFor("app:100:1000")!;
+        var micCap = h.Captures.LatestFor("mic:m")!;
+        for (int i = 0; i < 7; i++)
+        {
+            int ma = 960 - oldAppCap.Queue.Stats.QueuedFrames;
+            if (ma > 0) oldAppCap.WriteAudio(TestHarness.MakeConstant(0.25f, ma));
+            int mm = 960 - micCap.Queue.Stats.QueuedFrames;
+            if (mm > 0) micCap.WriteAudio(TestHarness.MakeConstant(0.125f, mm));
+            h.CurrentTimer.StepOneBlock();
+            var sent = Read(Output(h, "v"));
+            if (i >= 4) TestHarness.AssertBitEqual(TestHarness.MakeConstant(0.375f), sent);
+        }
+
+        Assert.IsTrue(ui.ToggleListenCell(appRowId, peerId).Succeeded);
+        ui.WaitForReconcileIdle();
+
+        // Replacement process appears in catalog while original exits.
+        h.SourceCatalog.Apps.Clear();
+        h.SourceCatalog.Apps.Add(new PlayingApp(replacementKey, "chat.exe"));
+        oldAppCap.SimulateLost();
+        ui.Poll();
+        ui.WaitForReconcileIdle();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(CaptureState.Lost, snap.Sources.Single(s => s.Id == appRowId).RuntimeState);
+        Assert.AreEqual(MeterSnapshot.Empty, snap.Sources.Single(s => s.Id == appRowId).Meter);
+        Assert.AreEqual(ListeningKind.None, snap.Listening.Kind);
+        Assert.AreEqual(1, oldAppCap.StopCalls);
+        Assert.AreEqual(1, oldAppCap.DisposeCalls);
+        Assert.AreEqual(0, h.Captures.Created.Count(c => c.Tag == $"app:{replacementKey.ProcessId}:{replacementKey.StartTime}"));
+
+        // Other source keeps sending cleanly (only mic = 0.125f).
+        for (int i = 0; i < 7; i++)
+        {
+            int mm = 960 - micCap.Queue.Stats.QueuedFrames;
+            if (mm > 0) micCap.WriteAudio(TestHarness.MakeConstant(0.125f, mm));
+            h.CurrentTimer.StepOneBlock();
+            var sent = Read(Output(h, "v"));
+            if (i >= 4) TestHarness.AssertBitEqual(TestHarness.MakeConstant(0.125f), sent);
+        }
+
+        // StopAll + StartSend must NOT reopen the lost app row.
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(CaptureState.Lost, ui.GetSnapshot().Sources.Single(s => s.Id == appRowId).RuntimeState);
+        Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag.StartsWith("app:", StringComparison.Ordinal)));
+
+        // Error recovery + StartSend must NOT reopen the lost app row either.
+        var eng = h.CurrentEngine;
+        h.CurrentTimer.FailNextWait(unchecked((int)0x80004005));
+        Until(() => eng.Status.State == EngineState.Failed);
+        Until(() => ui.GetSnapshot().Mode == AppMode.Error && !ui.GetSnapshot().IsStopping);
+        ui.ReturnToStoppedFromError();
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(CaptureState.Lost, ui.GetSnapshot().Sources.Single(s => s.Id == appRowId).RuntimeState);
+        Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag.StartsWith("app:", StringComparison.Ordinal)));
+
+        // Only explicit reselect opens the replacement process.
+        Assert.IsTrue(ui.ReselectSourceToApp(appRowId, new PlayingApp(replacementKey, "chat.exe")).Succeeded);
+        ui.SetRowMute(appRowId, false);
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag == $"app:{replacementKey.ProcessId}:{replacementKey.StartTime}"));
+        Assert.AreEqual(CaptureState.Running, ui.GetSnapshot().Sources.Single(s => s.Id == appRowId).RuntimeState);
+    }
+
+    [TestMethod]
+    [DataRow("mic")]
+    [DataRow("ear")]
+    [DataRow("vmic")]
+    public async Task C09_IndividualDeviceLossStopsOnlyThatPathAndNeverAutoReconnects(string lostTarget)
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        int m1Id = ui.AddMicrophoneSource(new("m1", "Mic 1")).ExistingId!.Value;
+        int m2Id = ui.AddMicrophoneSource(new("m2", "Mic 2")).ExistingId!.Value;
+        int v1Id = ui.AddDestination(new("v1", "VMic 1", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        int v2Id = ui.AddDestination(new("v2", "VMic 2", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        int earId = ui.AddDestination(new("ear1", "Ear 1", DestinationKind.Ear, false)).ExistingId!.Value;
+        foreach (int sid in new[] { m1Id, m2Id })
+            foreach (var d in ui.GetSnapshot().Destinations)
+                ui.SetCellMute(sid, d.Id, false);
+
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+        foreach (var o in h.Outputs.Created) o.Queue.Flush();
+
+        if (lostTarget == "mic") Assert.IsTrue(ui.ToggleListenCell(m1Id, v1Id).Succeeded);
+        else Assert.IsTrue(ui.ToggleListenDestination(v1Id).Succeeded);
+        ui.WaitForReconcileIdle();
+
+        var m1 = h.Captures.LatestFor("mic:m1")!;
+        var m2 = h.Captures.LatestFor("mic:m2")!;
+        var v1 = Output(h, "v1");
+        var v2 = Output(h, "v2");
+        var ear = Output(h, "ear1");
+
+        // Same-name different-ID device becomes default (first), AND same-ID device also returns.
+        h.SourceCatalog.Microphones.Add(new("m1-other", "Mic 1"));
+        h.SourceCatalog.Microphones.Add(new("m1", "Mic 1"));
+        h.DestCatalog.VirtualMics.Add(new("v1-other", "VMic 1", DestinationKind.VirtualMic, false));
+        h.DestCatalog.VirtualMics.Add(new("v1", "VMic 1", DestinationKind.VirtualMic, false));
+        h.DestCatalog.PlaybackDevices.Add(new("ear1-other", "Ear 1", DestinationKind.Ear, false));
+        h.DestCatalog.PlaybackDevices.Add(new("ear1", "Ear 1", DestinationKind.Ear, false));
+
+        if (lostTarget == "mic") m1.SimulateLost();
+        else if (lostTarget == "ear") ear.SimulateLost();
+        else v1.SimulateLost();
+
+        ui.Poll();
+        ui.WaitForReconcileIdle();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Sending, snap.Mode);
+        Assert.AreEqual(ListeningKind.None, snap.Listening.Kind);
+
+        if (lostTarget == "mic")
+        {
+            Assert.AreEqual(CaptureState.Lost, snap.Sources.Single(s => s.Id == m1Id).RuntimeState);
+            Assert.AreEqual(MeterSnapshot.Empty, snap.Sources.Single(s => s.Id == m1Id).Meter);
+            Assert.AreEqual(1, m1.StopCalls);
+            Assert.AreEqual(1, m1.DisposeCalls);
+            Assert.AreEqual(0, m2.StopCalls);
+            Assert.AreEqual(0, v1.StopCalls);
+            Assert.AreEqual(0, ear.StopCalls);
+            Assert.AreEqual(0, h.Captures.Created.Count(c => c.Tag == "mic:m1-other"));
+            Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag == "mic:m1"));
+        }
+        else if (lostTarget == "ear")
+        {
+            Assert.AreEqual(CaptureState.Lost, snap.Destinations.Single(d => d.Id == earId).RuntimeState);
+            Assert.AreEqual(MeterSnapshot.Empty, snap.Destinations.Single(d => d.Id == earId).Meter);
+            Assert.AreEqual(1, ear.StopCalls);
+            Assert.AreEqual(1, ear.DisposeCalls);
+            Assert.AreEqual(0, v1.StopCalls);
+            Assert.AreEqual(0, v2.StopCalls);
+            Assert.AreEqual(0, h.Outputs.Created.Count(o => o.DeviceId == "ear1-other"));
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "ear1"));
+        }
+        else
+        {
+            Assert.AreEqual(CaptureState.Lost, snap.Destinations.Single(d => d.Id == v1Id).RuntimeState);
+            Assert.AreEqual(MeterSnapshot.Empty, snap.Destinations.Single(d => d.Id == v1Id).Meter);
+            Assert.AreEqual(1, v1.StopCalls);
+            Assert.AreEqual(1, v1.DisposeCalls);
+            Assert.AreEqual(0, v2.StopCalls);
+            Assert.AreEqual(0, ear.StopCalls);
+            Assert.AreEqual(0, h.Outputs.Created.Count(o => o.DeviceId == "v1-other"));
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "v1"));
+        }
+
+        // Remaining active path (m2 -> v2) keeps delivering audio.
+        for (int i = 0; i < 7; i++)
+        {
+            int mm = 960 - m2.Queue.Stats.QueuedFrames;
+            if (mm > 0) m2.WriteAudio(TestHarness.MakeConstant(0.25f, mm));
+            h.CurrentTimer.StepOneBlock();
+            var sent = Read(v2);
+            if (i >= 4) TestHarness.AssertBitEqual(TestHarness.MakeConstant(0.25f), sent);
+        }
+
+        // StopAll + StartSend still does NOT auto-reconnect the lost target.
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        if (lostTarget == "mic")
+            Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag == "mic:m1"));
+        else if (lostTarget == "ear")
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "ear1"));
+        else
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "v1"));
+
+        // Returned same-ID device can be explicitly reselected through the overlay.
+        if (lostTarget == "mic")
+        {
+            ui.OpenReselectSourceOverlay(m1Id);
+            await ui.WaitForIdleTasksAsync();
+            var cand = ui.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == "m1");
+            Assert.IsTrue(cand.CanSelect);
+            Assert.IsTrue(ui.SelectOverlayCandidate(cand.CandidateKey).Succeeded);
+        }
+        else
+        {
+            int targetDestId = lostTarget == "ear" ? earId : v1Id;
+            string expectedId = lostTarget == "ear" ? "ear1" : "v1";
+            ui.OpenReselectDestinationOverlay(targetDestId);
+            await ui.WaitForIdleTasksAsync();
+            var cand = ui.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == expectedId);
+            Assert.IsTrue(cand.CanSelect);
+            Assert.IsTrue(ui.SelectOverlayCandidate(cand.CandidateKey).Succeeded);
+        }
+        ui.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    [DataRow("mic", false)]
+    [DataRow("ear", false)]
+    [DataRow("vmic", false)]
+    [DataRow("vmic", true)]
+    public void C09_StopBeforePollPreservesLostStateAndBlocksAutoReregister(string lostTarget, bool stopSendOnly)
+    {
+        using var h = new TestHarness();
+        var (srcId, peerId, earId) = Start(h);
+        var ui = h.Controller;
+        var cap = h.Captures.LatestFor("mic:m")!;
+        var vmic = Output(h, "v");
+        var ear = Output(h, "ear");
+
+        // Trigger loss WITHOUT calling ui.Poll() before stopping!
+        if (lostTarget == "mic") cap.SimulateLost();
+        else if (lostTarget == "ear") ear.SimulateLost();
+        else vmic.SimulateLost();
+
+        if (stopSendOnly) ui.StopSend();
+        else ui.StopAll();
+        ui.WaitForReconcileIdle();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(stopSendOnly ? AppMode.Checking : AppMode.Stopped, snap.Mode);
+        if (lostTarget == "mic")
+            Assert.AreEqual(CaptureState.Lost, snap.Sources.Single(s => s.Id == srcId).RuntimeState);
+        else if (lostTarget == "ear")
+            Assert.AreEqual(CaptureState.Lost, snap.Destinations.Single(d => d.Id == earId).RuntimeState);
+        else
+            Assert.AreEqual(CaptureState.Lost, snap.Destinations.Single(d => d.Id == peerId).RuntimeState);
+
+        // Restarting without reselect must NOT re-open the lost target.
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        if (lostTarget == "mic")
+            Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag == "mic:m"));
+        else if (lostTarget == "ear")
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "ear"));
+        else
+            Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "v"));
+    }
+
+    [TestMethod]
+    [DataRow("stopped", true)]
+    [DataRow("checking", true)]
+    [DataRow("sending", true)]
+    [DataRow("stopping-send", true)]
+    [DataRow("stopped", false)]
+    [DataRow("checking", false)]
+    [DataRow("sending", false)]
+    [DataRow("stopping-send", false)]
+    public void C10_ReselectMutesOnlyDuringSendingAndStoppingSend(string state, bool reselectSource)
+    {
+        using var stopEntered = new ManualResetEventSlim();
+        using var releaseStop = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        int srcId = ui.AddMicrophoneSource(new("m1", "m1")).ExistingId!.Value;
+        int peerId = ui.AddDestination(Mic("v1")).ExistingId!.Value;
+        ui.AddDestination(new("ear", "ear", DestinationKind.Ear, false));
+        foreach (var d in ui.GetSnapshot().Destinations)
+            ui.SetCellMute(srcId, d.Id, false);
+
+        if (state == "checking")
+        {
+            ui.StartCheck();
+            ui.WaitForReconcileIdle();
+        }
+        else if (state is "sending" or "stopping-send")
+        {
+            ui.StartSend();
+            ui.WaitForReconcileIdle();
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+            foreach (var o in h.Outputs.Created) o.Queue.Flush();
+        }
+
+        try
+        {
+            if (state == "stopping-send")
+            {
+                var oldVmic = Output(h, "v1");
+                oldVmic.StopEntered = stopEntered;
+                oldVmic.BlockInStop = releaseStop;
+                ui.StopSend();
+                Await(stopEntered);
+                Assert.IsTrue(ui.GetSnapshot().IsStoppingSend);
+            }
+
+            if (reselectSource)
+                Assert.IsTrue(ui.ReselectSourceToMicrophone(srcId, new("m2", "m2")).Succeeded);
+            else
+                Assert.IsTrue(ui.ReselectDestination(peerId, Mic("v2")).Succeeded);
+
+            bool expectMuted = state is "sending" or "stopping-send";
+            var snap = ui.GetSnapshot();
+            if (reselectSource)
+                Assert.AreEqual(expectMuted, snap.Sources.Single(s => s.Id == srcId).RowMuted);
+            else
+                Assert.AreEqual(expectMuted, snap.Destinations.Single(d => d.Id == peerId).ColumnMuted);
+            // Cell mute setting itself is preserved (false).
+            Assert.IsFalse(snap.Cells[(srcId, peerId)].CellMuted);
+        }
+        finally { releaseStop.Set(); }
+
+        if (state == "stopping-send")
+        {
+            ui.WaitForReconcileIdle();
+            ui.StartSend();
+        }
+        ui.WaitForReconcileIdle();
+
+        if (state is "sending" or "stopping-send")
+        {
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+            var activeCap = h.Captures.LatestFor(reselectSource ? "mic:m2" : "mic:m1")!;
+            var activeVmic = Output(h, reselectSource ? "v1" : "v2");
+            for (int i = 0; i < 7; i++)
+            {
+                int m = 960 - activeCap.Queue.Stats.QueuedFrames;
+                if (m > 0) activeCap.WriteAudio(TestHarness.MakeConstant(0.25f, m));
+                h.CurrentTimer.StepOneBlock();
+                var sent = Read(activeVmic);
+                if (i >= 4) TestHarness.AssertAllZero(sent);
+            }
+
+            if (reselectSource) ui.SetRowMute(srcId, false);
+            else ui.SetColumnMute(peerId, false);
+            ui.WaitForReconcileIdle();
+
+            for (int i = 0; i < 7; i++)
+            {
+                int m = 960 - activeCap.Queue.Stats.QueuedFrames;
+                if (m > 0) activeCap.WriteAudio(TestHarness.MakeConstant(0.25f, m));
+                h.CurrentTimer.StepOneBlock();
+                var sent = Read(activeVmic);
+                if (i >= 4) TestHarness.AssertBitEqual(TestHarness.MakeConstant(0.25f), sent);
+            }
+        }
+        else if (state == "checking" && reselectSource)
+        {
+            h.CurrentTimer.WaitForWorkerWaiting(1);
+            var activeCap = h.Captures.LatestFor("mic:m2")!;
+            var ear = Output(h, "ear");
+            for (int i = 0; i < 7; i++)
+            {
+                int m = 960 - activeCap.Queue.Stats.QueuedFrames;
+                if (m > 0) activeCap.WriteAudio(TestHarness.MakeConstant(0.25f, m));
+                h.CurrentTimer.StepOneBlock();
+                var monitor = Read(ear);
+                if (i >= 4) TestHarness.AssertBitEqual(TestHarness.MakeConstant(0.25f), monitor);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void C10_DelayedOldLossNotificationDoesNotStopNewSelection(bool testSource)
+    {
+        using var stopEntered = new ManualResetEventSlim();
+        using var releaseStop = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        var (srcId, peerId, _) = Start(h);
+        var ui = h.Controller;
+        var oldCap = h.Captures.LatestFor("mic:m")!;
+        var oldVmic = Output(h, "v");
+
+        if (testSource)
+        {
+            oldCap.StopEntered = stopEntered;
+            oldCap.BlockInStop = releaseStop;
+        }
+        else
+        {
+            oldVmic.StopEntered = stopEntered;
+            oldVmic.BlockInStop = releaseStop;
+        }
+
+        try
+        {
+            if (testSource)
+            {
+                Assert.IsTrue(ui.ReselectSourceToMicrophone(srcId, new("m2", "m2")).Succeeded);
+                ui.SetRowMute(srcId, false);
+            }
+            else
+            {
+                Assert.IsTrue(ui.ReselectDestination(peerId, Mic("v2")).Succeeded);
+                ui.SetColumnMute(peerId, false);
+            }
+
+            Await(stopEntered);
+            // Old handle becomes Lost AFTER the user already reselected to the new device.
+            if (testSource) oldCap.SimulateLost();
+            else oldVmic.SimulateLost();
+        }
+        finally { releaseStop.Set(); }
+
+        ui.WaitForReconcileIdle();
+        ui.Poll();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Sending, snap.Mode);
+        if (testSource)
+        {
+            Assert.AreEqual(CaptureState.Running, snap.Sources.Single(s => s.Id == srcId).RuntimeState);
+            var newCap = h.Captures.LatestFor("mic:m2")!;
+            Assert.AreEqual(0, newCap.StopCalls);
+        }
+        else
+        {
+            Assert.AreEqual(CaptureState.Running, snap.Destinations.Single(d => d.Id == peerId).RuntimeState);
+            var newVmic = Output(h, "v2");
+            Assert.AreEqual(0, newVmic.StopCalls);
+        }
+    }
 }
