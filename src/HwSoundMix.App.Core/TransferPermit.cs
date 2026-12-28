@@ -21,18 +21,26 @@ internal interface IRecordingHandle : IDisposable
     StopResult Stop();
 }
 
+public enum PowerResumeKind { Automatic, Suspend }
+
 // One short critical section across the entire tree. No callbacks or I/O under the lock.
 internal sealed class TransferPermit : ITransferPermit
 {
     private readonly object gate;
     private readonly TransferPermit? parent;
+    private readonly TransferPermit root;
+    private readonly Func<bool>? gapExceeded;
+    private readonly Action? onGapDetected;
     private bool active, revoked;
     private int inFlight;
 
-    public TransferPermit(TransferPermit? parent = null)
+    public TransferPermit(TransferPermit? parent = null, Func<bool>? gapExceeded = null, Action? onGapDetected = null)
     {
         this.parent = parent;
+        root = parent?.root ?? this;
         gate = parent?.gate ?? new object();
+        this.gapExceeded = gapExceeded;
+        this.onGapDetected = onGapDetected;
     }
 
     private bool Enabled => active && !revoked && (parent is null || parent.Enabled);
@@ -54,12 +62,26 @@ internal sealed class TransferPermit : ITransferPermit
 
     public bool TryBegin()
     {
+        bool notifyGap = false;
+        bool admitted = false;
         lock (gate)
         {
-            if (!Enabled) return false;
-            for (var p = this; p != null; p = p.parent) p.inFlight++;
-            return true;
+            if (Enabled)
+            {
+                if (root.gapExceeded is { } check && check())
+                {
+                    root.revoked = true;
+                    notifyGap = true;
+                }
+                else
+                {
+                    for (var p = this; p != null; p = p.parent) p.inFlight++;
+                    admitted = true;
+                }
+            }
         }
+        if (notifyGap) root.onGapDetected?.Invoke();
+        return admitted;
     }
 
     public void WaitForTransfers()

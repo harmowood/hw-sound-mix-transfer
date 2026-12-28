@@ -603,7 +603,8 @@ internal sealed class TestHarness : IDisposable
     public TestHarness(
         Action? onBeforeReconcileStep = null,
         Action? onBeforeRemoveVirtualMic = null,
-        Action<TestHarness>? preConfigure = null)
+        Action<TestHarness>? preConfigure = null,
+        bool enableMonitorGapStop = false)
     {
         preConfigure?.Invoke(this);
 
@@ -632,7 +633,8 @@ internal sealed class TestHarness : IDisposable
             presetStore: Presets,
             clock: Clock,
             onBeforeReconcileStep: onBeforeReconcileStep,
-            onBeforeRemoveVirtualMic: onBeforeRemoveVirtualMic);
+            onBeforeRemoveVirtualMic: onBeforeRemoveVirtualMic,
+            enableMonitorGapStop: enableMonitorGapStop);
     }
 
     public static float[] MakeSine(float freqHz, int blockIndex, float amp)

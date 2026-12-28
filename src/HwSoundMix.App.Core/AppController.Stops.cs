@@ -47,7 +47,18 @@ public sealed partial class AppController
     private TransferPermit all = new(), sending = new();
     private bool recordingWarning;
     private bool shutdown;
+    private readonly bool enableMonitorGapStop;
+    private long lastMonitorTicks;
+    private volatile bool monitorHeartbeatActive;
+    private bool powerSuspended;
+    private bool powerResumeSeen;
+    private bool powerStopPending;
+    private bool powerNotificationBlocked;
+    private bool isShuttingDown;
     private BlockingCollection<Action> registration = new();
+
+    private bool CanStartByPowerLocked =>
+        !isShuttingDown && !powerNotificationBlocked && !powerSuspended && !powerStopPending;
 
     private static Thread Launch(string name, ThreadStart work)
     {
@@ -98,9 +109,138 @@ public sealed partial class AppController
 
     private void BeginSessionLocked()
     {
-        all = new TransferPermit();
+        Volatile.Write(ref lastMonitorTicks, clock.GetTimestamp());
+        monitorHeartbeatActive = enableMonitorGapStop;
+        all = enableMonitorGapStop
+            ? new TransferPermit(
+                gapExceeded: IsMonitorGapExceeded,
+                onGapDetected: () => monitorWake.Set())
+            : new TransferPermit();
         all.TryActivate();
         recordingWarning = false;
+    }
+
+    private bool IsMonitorGapExceeded() =>
+        monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency;
+
+    private void TriggerWatchdogGapStopLocked()
+    {
+        all.Revoke();
+        monitorHeartbeatActive = false;
+        if (disposed || mode == AppMode.Error) return;
+        powerStopPending = true;
+        if (mode == AppMode.Stopped && isStopping) return;
+        catalogRequestGen++;
+        relationRequestGen++;
+        StopAllLocked(clearNotice: false, bumpPresetGen: true);
+    }
+
+    internal void CheckMonitorNow()
+    {
+        lock (stateLock)
+        {
+            if (shutdown || disposed) return;
+            long now = clock.GetTimestamp();
+            if (monitorHeartbeatActive)
+            {
+                long elapsed = now - Volatile.Read(ref lastMonitorTicks);
+                if (elapsed >= clock.Frequency)
+                    TriggerWatchdogGapStopLocked();
+                else
+                    Volatile.Write(ref lastMonitorTicks, now);
+            }
+            foreach (var p in parts.ToArray())
+                if (p.Deadline is long deadline && now >= deadline)
+                    CollectLocked(p, now);
+        }
+    }
+
+    public void SetPowerNotificationRegistrationFailed(string reason)
+    {
+        lock (stateLock)
+        {
+            if (disposed) return;
+            powerNotificationBlocked = true;
+            notice = reason;
+        }
+    }
+
+    public void SetPowerNotificationRegistered()
+    {
+        lock (stateLock)
+        {
+            if (disposed || isShuttingDown) return;
+            powerNotificationBlocked = false;
+        }
+    }
+
+    public void BeginShutdown()
+    {
+        lock (stateLock)
+        {
+            isShuttingDown = true;
+            powerNotificationBlocked = true;
+        }
+    }
+
+    public void OnPowerSuspend()
+    {
+        lock (stateLock)
+        {
+            if (disposed) return;
+            bool alreadySuspended = powerSuspended;
+            powerSuspended = true;
+            powerResumeSeen = false;
+            if (alreadySuspended) return;
+
+            all.Revoke();
+            monitorHeartbeatActive = false;
+            catalogRequestGen++;
+            relationRequestGen++;
+            presetRequestGen++;
+
+            if (mode == AppMode.Error) return;
+            if (mode == AppMode.Stopped && (isStopping || parts.Count == 0))
+            {
+                if (isStopping) powerStopPending = true;
+                return;
+            }
+
+            powerStopPending = true;
+            StopAllLocked(clearNotice: false, bumpPresetGen: true);
+        }
+    }
+
+    public void OnPowerResume(PowerResumeKind kind)
+    {
+        lock (stateLock)
+        {
+            if (disposed || isShuttingDown) return;
+            if (powerResumeSeen && !powerSuspended) return;
+
+            bool wasSuspended = powerSuspended;
+            powerSuspended = false;
+            powerResumeSeen = true;
+
+            catalogRequestGen++;
+            relationRequestGen++;
+            presetRequestGen++;
+
+            long now = clock.GetTimestamp();
+            foreach (var p in parts.ToArray())
+                if (p.Deadline is long deadline && now >= deadline)
+                    CollectLocked(p, now);
+
+            if (!wasSuspended && mode != AppMode.Error && !(mode == AppMode.Stopped && (isStopping || parts.Count == 0)))
+            {
+                powerStopPending = true;
+                StopAllLocked(clearNotice: false, bumpPresetGen: true);
+            }
+            else if (!wasSuspended && isStopping)
+            {
+                powerStopPending = true;
+            }
+        }
     }
 
     private Part ReserveLocked(PartKind kind, int id = 0, int version = 0, TransferPermit? parent = null)
@@ -216,6 +356,14 @@ public sealed partial class AppController
             {
                 if (shutdown) return;
                 long now = clock.GetTimestamp();
+                if (monitorHeartbeatActive)
+                {
+                    long elapsed = now - Volatile.Read(ref lastMonitorTicks);
+                    if (elapsed >= clock.Frequency)
+                        TriggerWatchdogGapStopLocked();
+                    else
+                        Volatile.Write(ref lastMonitorTicks, now);
+                }
                 foreach (var p in parts.ToArray())
                 {
                     if (p.Deadline is not long deadline) continue;
@@ -287,6 +435,7 @@ public sealed partial class AppController
         if (isStopping && parts.Count == 0)
         {
             isStopping = false;
+            powerStopPending = false;
             stopping?.TrySetResult();
             stopping = null;
         }
@@ -296,6 +445,7 @@ public sealed partial class AppController
     private void StopEverythingLocked()
     {
         all.Revoke();
+        monitorHeartbeatActive = false;
         isStopping = true;
         stopping ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
         activeStopTask = stopping.Task;

@@ -2214,4 +2214,282 @@ public sealed class StopRecoveryTests
         Assert.IsEmpty(empty.Destinations);
         Assert.IsEmpty(empty.Cells);
     }
+
+    [TestMethod]
+    [DataRow("duplicate-cell-muted")]
+    [DataRow("duplicate-auto-reduce")]
+    public async Task C12_DuplicateJsonPropertyIsRejected(string variant)
+    {
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+
+        string dupJson = variant == "duplicate-cell-muted"
+            ? """
+              {"version":1,"name":"dup","autoReduce":true,
+               "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null}],
+               "destinations":[{"name":"V","kind":"VirtualMic","columnMuted":false,"deviceId":"v","targetAppSourceIndex":null}],
+               "cells":[{"sourceIndex":0,"destinationIndex":0,"volumePercent":100,"muted":true,"muted":false,"locked":false}]}
+              """
+            : """
+              {"version":1,"name":"dup","autoReduce":true,"autoReduce":false,"sources":[],"destinations":[],"cells":[]}
+              """;
+
+        h.Presets.Seed("dup", dupJson);
+        await ui.LoadPresetAsync("dup");
+        ui.WaitForReconcileIdle();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, snap.Mode);
+        Assert.IsEmpty(snap.Sources);
+        Assert.IsEmpty(snap.Destinations);
+        Assert.IsEmpty(snap.Cells);
+        Assert.IsNull(snap.PresetName);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(snap.Notice));
+        Assert.AreEqual(dupJson, h.Presets.GetRaw("dup"));
+    }
+
+    [TestMethod]
+    [DataRow("sending", "auto-only")]
+    [DataRow("sending", "suspend-only")]
+    [DataRow("sending", "auto-then-suspend")]
+    [DataRow("sending", "suspend-then-auto")]
+    [DataRow("sending", "duplicate-suspend-and-resume")]
+    [DataRow("starting", "auto-only")]
+    public void C13_SuspendAndResumeVariantsHandleBothKindsOrdersDuplicatesAndManualRestart(
+        string startState, string sequence)
+    {
+        using var startEntered = new ManualResetEventSlim();
+        using var releaseStart = new ManualResetEventSlim();
+        using var stopEntered = new ManualResetEventSlim();
+        using var releaseStop = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        FakeOutputHandle? oldVmic = null;
+        Recording? rec = null;
+
+        try
+        {
+            if (startState == "starting")
+            {
+                int src = ui.AddMicrophoneSource(new("m", "m")).ExistingId!.Value;
+                int dst = ui.AddDestination(Mic("v")).ExistingId!.Value;
+                ui.AddDestination(new("ear", "ear", DestinationKind.Ear, false));
+                ui.SetCellMute(src, dst, false);
+                h.Outputs.Configure = o =>
+                {
+                    if (o.DeviceId == "v")
+                    {
+                        o.StartEntered = startEntered;
+                        o.BlockInStart = releaseStart;
+                    }
+                };
+                ui.StartSend();
+                Await(startEntered);
+                h.Outputs.Configure = null;
+                oldVmic = Output(h, "v");
+            }
+            else
+            {
+                var (src, dst, _) = Start(h);
+                Assert.IsTrue(ui.ToggleListenCell(src, dst).Succeeded);
+                ui.WaitForReconcileIdle();
+                rec = new Recording();
+                ui.StartRecording(rec);
+                oldVmic = Output(h, "v");
+                oldVmic.StopEntered = stopEntered;
+                oldVmic.BlockInStop = releaseStop;
+            }
+
+            // Suspend must return immediately and block starting until resumed AND stop completes.
+            var suspendThread = new Thread(ui.OnPowerSuspend) { IsBackground = true };
+            suspendThread.Start();
+            Assert.IsTrue(suspendThread.Join(Watchdog));
+
+            if (startState == "sending")
+            {
+                Await(stopEntered);
+                Assert.IsFalse(oldVmic!.Permit.TryBegin());
+                Assert.IsFalse(rec!.Permit.TryBegin());
+            }
+
+            // Duplicate suspend must not change stop count or state.
+            if (sequence == "duplicate-suspend-and-resume")
+                ui.OnPowerSuspend();
+
+            // Start is rejected while suspended.
+            Assert.IsFalse(ui.GetSnapshot().CanStartSend);
+            ui.StartSend();
+            Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+
+            // Resume while stop is still in progress: still cannot start until stop completes.
+            if (sequence == "auto-only")
+                ui.OnPowerResume(PowerResumeKind.Automatic);
+            else if (sequence == "suspend-only")
+                ui.OnPowerResume(PowerResumeKind.Suspend);
+            else if (sequence == "auto-then-suspend")
+            {
+                ui.OnPowerResume(PowerResumeKind.Automatic);
+                ui.OnPowerResume(PowerResumeKind.Suspend);
+            }
+            else if (sequence == "suspend-then-auto")
+            {
+                ui.OnPowerResume(PowerResumeKind.Suspend);
+                ui.OnPowerResume(PowerResumeKind.Automatic);
+            }
+            else
+            {
+                ui.OnPowerResume(PowerResumeKind.Automatic);
+                ui.OnPowerResume(PowerResumeKind.Automatic);
+                ui.OnPowerResume(PowerResumeKind.Suspend);
+            }
+
+            Assert.IsFalse(ui.GetSnapshot().CanStartSend);
+            ui.StartSend();
+            Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        }
+        finally
+        {
+            releaseStart.Set();
+            releaseStop.Set();
+        }
+
+        ui.WaitForReconcileIdle();
+        var afterStop = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, afterStop.Mode);
+        Assert.AreEqual(ListeningKind.None, afterStop.Listening.Kind);
+        Assert.IsTrue(afterStop.CanStartSend);
+        Assert.AreEqual(1, oldVmic!.StopCalls);
+        if (rec != null) Assert.AreEqual(1, rec.Stops);
+
+        // Manual start works with fresh parts after resume + stop completion.
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        Assert.AreNotSame(oldVmic, Output(h, "v"));
+    }
+
+    [TestMethod]
+    [DataRow(PowerResumeKind.Automatic)]
+    [DataRow(PowerResumeKind.Suspend)]
+    public void C13_ResumeWithoutPriorSuspendStopsAllAndSharesResultAcrossDuplicates(PowerResumeKind firstKind)
+    {
+        using var stopEntered = new ManualResetEventSlim();
+        using var releaseStop = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+        var oldVmic = Output(h, "v");
+        oldVmic.StopEntered = stopEntered;
+        oldVmic.BlockInStop = releaseStop;
+
+        var otherKind = firstKind == PowerResumeKind.Automatic ? PowerResumeKind.Suspend : PowerResumeKind.Automatic;
+        try
+        {
+            ui.OnPowerResume(firstKind);
+            Await(stopEntered);
+            Assert.IsFalse(oldVmic.Permit.TryBegin());
+
+            // Advance 3s and deliver duplicate / other-kind resume: must NOT extend deadline or double-stop.
+            h.Clock.AdvanceMs(3000);
+            ui.OnPowerResume(otherKind);
+            ui.OnPowerResume(firstKind);
+            Assert.IsTrue(ui.GetSnapshot().IsStopping);
+            Assert.IsNull(ui.GetStopResult(oldVmic));
+        }
+        finally { releaseStop.Set(); }
+
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, oldVmic.StopCalls);
+
+        // Manual restart works after stop completes.
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+    }
+
+    [TestMethod]
+    public void C13_SuspendTimeoutDuringSleepIsDetectedOnResume()
+    {
+        using var stopEntered = new ManualResetEventSlim();
+        using var releaseStop = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+        var oldVmic = Output(h, "v");
+        oldVmic.StopEntered = stopEntered;
+        oldVmic.BlockInStop = releaseStop;
+
+        try
+        {
+            ui.OnPowerSuspend();
+            Await(stopEntered);
+            h.Clock.AdvanceMs(5000);
+            ui.OnPowerResume(PowerResumeKind.Automatic);
+            Until(() => !ui.GetSnapshot().IsStopping);
+
+            Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
+            Assert.AreEqual(StopResult.Timeout, ui.GetStopResult(oldVmic));
+
+            // Duplicate resume must not clear Error state.
+            ui.OnPowerResume(PowerResumeKind.Suspend);
+            Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
+        }
+        finally { releaseStop.Set(); }
+        Until(() => oldVmic.DisposeCalls == 1);
+    }
+
+    [TestMethod]
+    [DataRow(999, false)]
+    [DataRow(1000, false)]
+    [DataRow(1000, true)]
+    public void C13_WatchdogGapBoundaryAndMonitorVsOutputRace(int advanceMs, bool outputFirst)
+    {
+        using var h = new TestHarness(enableMonitorGapStop: true);
+        Start(h);
+        var ui = h.Controller;
+        var vmic = Output(h, "v");
+
+        // Establish a clean baseline heartbeat before advancing the clock.
+        ui.CheckMonitorNow();
+        Assert.IsTrue(vmic.Permit.TryBegin());
+        vmic.Permit.End();
+
+        h.Clock.AdvanceMs(advanceMs);
+
+        if (advanceMs < 1000)
+        {
+            ui.CheckMonitorNow();
+            Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+            Assert.IsTrue(vmic.Permit.TryBegin());
+            vmic.Permit.End();
+            Assert.AreEqual(0, vmic.StopCalls);
+            return;
+        }
+
+        if (outputFirst)
+        {
+            // Output runs before monitor: TryBegin rejects immediately (0 transfers) and wakes monitor without erasing gap.
+            Assert.IsFalse(vmic.Permit.TryBegin());
+            Until(() => ui.GetSnapshot().Mode == AppMode.Stopped && !ui.GetSnapshot().IsStopping);
+        }
+        else
+        {
+            // Monitor runs before output: revokes permit and stops all; subsequent TryBegin rejects (0 transfers).
+            ui.CheckMonitorNow();
+            Assert.IsFalse(vmic.Permit.TryBegin());
+            ui.WaitForReconcileIdle();
+        }
+
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, vmic.StopCalls);
+        Assert.IsFalse(vmic.Permit.TryBegin());
+
+        // Subsequent power notification after watchdog stop must not re-stop or auto-start.
+        ui.OnPowerSuspend();
+        ui.OnPowerResume(PowerResumeKind.Automatic);
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, vmic.StopCalls);
+    }
 }
