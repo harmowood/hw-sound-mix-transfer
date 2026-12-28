@@ -1002,11 +1002,12 @@ public sealed class MainWindowTests
             public bool IsPlaceholder => true;
             public bool ThrowOnStop { get; set; }
             public CaptureStatus Status => new(CaptureState.Running, 0, 0, 0);
-            public void Start() { }
-            public void Stop()
+            public void Start(ITransferPermit permit) { }
+            public StopResult Stop()
             {
                 if (ThrowOnStop)
                     throw new TimeoutException("Output stop timed out.");
+                return StopResult.Success;
             }
             public void Dispose() { }
         }

@@ -1,0 +1,490 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using HwSoundMix.Capture;
+using HwSoundMix.Engine;
+
+namespace HwSoundMix.App.Core;
+
+public sealed partial class AppController
+{
+    private enum PartKind { Engine, Capture, Output, Recording }
+
+    // One owner from before the factory call through the last release. The controller
+    // lock protects membership, stop requests and publication of the final result.
+    private sealed class Part(PartKind kind, int id, int version, TransferPermit permit)
+    {
+        public readonly PartKind Kind = kind;
+        public readonly int Id = id, Version = version;
+        public readonly TransferPermit Permit = permit;
+        public readonly ManualResetEventSlim Stop = new(), Ready = new(), QueueDone = new();
+        public readonly ManualResetEventSlim StopReturned = new();
+        public readonly TaskCompletionSource Prepared = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IDisposable? Handle;
+        public DestinationTarget? Target;
+        public OutputId? Output;
+        public bool Cancelled, Detached;
+        public long? Deadline;
+        public volatile bool QueueStopped;
+        public Exception? StartError;
+        public volatile Completion? Finished;
+        public bool QueueCheckedAfterStop;
+        public Exception? QueueError;
+    }
+
+    private sealed record Completion(StopResult Result, long At);
+    private sealed record ResultBox(StopResult Value);
+    private readonly ConditionalWeakTable<IDisposable, ResultBox> results = new();
+    private readonly HashSet<Part> parts = [];
+    private readonly HashSet<Part> unavailable = [];
+    private readonly AutoResetEvent monitorWake = new(false);
+    private readonly Thread monitorThread;
+    private TaskCompletionSource? stopping;
+    private TransferPermit all = new(), sending = new();
+    private bool recordingWarning;
+    private bool shutdown;
+    private BlockingCollection<Action> registration = new();
+
+    private static Thread Launch(string name, ThreadStart work)
+    {
+        var thread = new Thread(work) { IsBackground = true, Name = "HwSoundMix." + name };
+        thread.Start();
+        return thread;
+    }
+
+    private void StartEngineObservers()
+    {
+        var current = engine;
+        var commands = registration;
+        Launch("Registration", () =>
+        {
+            foreach (Action action in commands.GetConsumingEnumerable())
+            {
+                try { action(); }
+                catch (Exception e)
+                {
+                    lock (stateLock)
+                        if (current == engine && !disposed)
+                            TriggerEngineFailure(e.HResult, "出力の登録を変更できませんでした。");
+                }
+            }
+        });
+        Launch("EngineStatus", () =>
+        {
+            while (true)
+            {
+                Thread.Sleep(50);
+                lock (stateLock)
+                {
+                    if (disposed || engine != current) return;
+                    if (!engineRunning) continue;
+                }
+                var status = current.Status;
+                lock (stateLock)
+                    if (engine == current && engineRunning && status.State == EngineState.Failed)
+                        TriggerEngineFailure(status.ErrorCode, "音声の合成を続けられなくなりました。");
+            }
+        });
+    }
+
+    internal StopResult? GetStopResult(IDisposable part)
+    {
+        lock (stateLock) return results.TryGetValue(part, out var box) ? box.Value : null;
+    }
+
+    private void BeginSessionLocked()
+    {
+        all = new TransferPermit();
+        all.TryActivate();
+        recordingWarning = false;
+    }
+
+    private Part ReserveLocked(PartKind kind, int id = 0, int version = 0, TransferPermit? parent = null)
+    {
+        var p = new Part(kind, id, version, new TransferPermit(parent ?? all));
+        var lifecycle = engineLifecycleLock;
+        if (kind == PartKind.Capture)
+        {
+            Launch("SilenceInput", () =>
+            {
+                p.Stop.Wait();
+                p.Ready.Wait();
+                try
+                {
+                    if (p.Handle is ICaptureHandle input)
+                    {
+                        // Silence first. Coalesce a prompt Stop failure with its
+                        // mandatory post-failure check, without waiting on a stuck Stop.
+                        input.Queue.Stop();
+                        p.QueueCheckedAfterStop = p.StopReturned.Wait(50);
+                        input.StopQueue();
+                        p.QueueStopped = true;
+                    }
+                }
+                catch (Exception e) { p.QueueError = e; }
+                finally { p.QueueDone.Set(); }
+            });
+        }
+        try { Launch("Stop." + kind, () => StopWorker(p, lifecycle)); }
+        catch
+        {
+            p.Ready.Set();
+            p.Stop.Set();
+            throw;
+        }
+        parts.Add(p);
+        return p;
+    }
+
+    private void StopWorker(Part p, Lock lifecycle)
+    {
+        p.Stop.Wait();
+        p.Ready.Wait();
+        StopResult result = StopResult.Success;
+        try
+        {
+            switch (p.Handle)
+            {
+                case MixEngine mixer:
+                    lock (lifecycle) mixer.Stop();
+                    if (mixer.Status.State == EngineState.Failed)
+                        result = new(StopOutcome.Failed, mixer.Status.ErrorCode);
+                    break;
+                case ICaptureHandle input when p.Kind == PartKind.Capture:
+                    try { input.Stop(); }
+                    catch (Exception e) { result = StopResult.Failure(e); }
+                    finally { p.StopReturned.Set(); }
+                    p.QueueDone.Wait();
+                    if (!p.QueueCheckedAfterStop && result.Outcome != StopOutcome.Succeeded)
+                    {
+                        p.QueueStopped = false;
+                        input.StopQueue();
+                        p.QueueStopped = true;
+                    }
+                    else if (p.QueueError != null && result.Outcome == StopOutcome.Succeeded)
+                        result = StopResult.Failure(p.QueueError);
+                    break;
+                case IOutputHandle output:
+                    result = output.Stop();
+                    break;
+                case IRecordingHandle recording:
+                    result = recording.Stop();
+                    break;
+            }
+        }
+        catch (Exception ex) { result = StopResult.Failure(ex); }
+
+        // A transfer already admitted before revocation still owns its handle.
+        p.Permit.WaitForTransfers();
+        if (p.Kind != PartKind.Engine)
+        {
+            try { p.Handle?.Dispose(); }
+            catch (Exception ex) { result = StopResult.Failure(ex); }
+        }
+        p.Finished = new Completion(result, clock.GetTimestamp());
+        lock (stateLock)
+        {
+            CollectLocked(p, p.Finished.At);
+            if (result.Outcome == StopOutcome.Succeeded)
+                unavailable.Remove(p);
+        }
+    }
+
+    private void RequestLocked(Part p, long now, bool signal = true)
+    {
+        p.Permit.Revoke();
+        p.Cancelled = true;
+        p.Deadline ??= now + 5 * clock.Frequency;
+        if (signal) p.Stop.Set();
+        monitorWake.Set();
+    }
+
+    private void MonitorStops()
+    {
+        while (true)
+        {
+            int delay = 50;
+            lock (stateLock)
+            {
+                if (shutdown) return;
+                long now = clock.GetTimestamp();
+                foreach (var p in parts.ToArray())
+                {
+                    if (p.Deadline is not long deadline) continue;
+                    if (now >= deadline) CollectLocked(p, now);
+                    else delay = Math.Min(delay, 1 + (int)((deadline - now) * 1000 / clock.Frequency));
+                }
+            }
+            monitorWake.WaitOne(delay);
+        }
+    }
+
+    private void CollectLocked(Part p, long now)
+    {
+        if (!parts.Contains(p) || p.Deadline is not long deadline) return;
+        var finished = p.Finished;
+        if (finished is null && now < deadline) return;
+        StopResult result = finished != null && finished.At <= deadline ? finished.Result : StopResult.Timeout;
+        parts.Remove(p);
+        if (p.Handle is not null) results.AddOrUpdate(p.Handle, new(result));
+        p.Done.TrySetResult();
+
+        if (result.Outcome != StopOutcome.Succeeded)
+        {
+            int code = result.ErrorCode ?? unchecked((int)0x80004005);
+            if (p.Kind is PartKind.Output or PartKind.Recording)
+            {
+                unavailable.Add(p);
+                MarkUnavailableLocked();
+            }
+            if (p.Kind == PartKind.Capture && p.QueueStopped)
+                MarkSourceRowFailed(p.Id, p.Version, code);
+            else
+            {
+                recordingWarning |= p.Kind == PartKind.Recording;
+                TriggerEngineFailure(code, "停止の処理に失敗しました。停止中に戻してからやり直してください。",
+                    p.Kind == PartKind.Output);
+            }
+        }
+        UpdateStopIndicatorsLocked();
+    }
+
+    private void UpdateStopIndicatorsLocked()
+    {
+        if (isStoppingSend && !parts.Any(p => p.Cancelled && !p.Detached &&
+            p.Target?.Kind == DestinationKind.VirtualMic))
+            isStoppingSend = false;
+
+        if (isStopping && parts.Count == 0)
+        {
+            isStopping = false;
+            stopping?.TrySetResult();
+            stopping = null;
+        }
+        if (!disposed) SignalReconcileLocked();
+    }
+
+    private void StopEverythingLocked()
+    {
+        all.Revoke();
+        isStopping = true;
+        stopping ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        activeStopTask = stopping.Task;
+        var now = clock.GetTimestamp();
+        foreach (var p in parts.OrderBy(p => p.Kind))
+        {
+            p.Detached = false;
+            RequestLocked(p, now);
+        }
+        runtimeCaptures.Clear();
+        runtimeOutputs.Clear();
+        lastSentRoutesByDest.Clear();
+        engineRunning = false;
+        UpdateStopIndicatorsLocked();
+    }
+
+    private void TriggerEngineFailure(int code, string message, bool audioCheckWarning = false)
+    {
+        lock (stateLock)
+        {
+            if (disposed) return;
+            bool first = mode != AppMode.Error;
+            mode = AppMode.Error;
+            isStarting = isStoppingSend = false;
+            errorCode = code;
+            needsAudioCheckWarning |= audioCheckWarning;
+            errorMessage = needsAudioCheckWarning
+                ? "出力の停止に失敗しました。相手へ音が届いていないか確かめてください。"
+                : message;
+            if (recordingWarning) errorMessage += " 録音の終了と保存結果を確認できません。";
+            if (!first) return;
+            listening = ListeningTarget.None;
+            startEpoch++;
+            topologyVersion++;
+            presetRequestGen++;
+            ResetAllMetersLocked();
+            CloseOverlayForErrorLocked();
+            StopEverythingLocked();
+        }
+    }
+
+    // Preparation may be blocked in an external factory. Only its owner touches
+    // the handle until Ready; the deadline can release the reconciler independently.
+    private bool Prepare(Part p, Func<IDisposable> create, Action<IDisposable> start)
+    {
+        void Open()
+        {
+            try
+            {
+                lock (stateLock) if (p.Cancelled) return;
+                p.Handle = create();
+                lock (stateLock) if (p.Cancelled) return;
+                start(p.Handle);
+            }
+            catch (Exception e) { p.StartError = e; }
+            finally
+            {
+                lock (stateLock)
+                {
+                    p.Ready.Set();
+                    if (p.Detached && !p.Done.Task.IsCompleted)
+                        RequestLocked(p, clock.GetTimestamp());
+                    p.Prepared.TrySetResult();
+                }
+            }
+        }
+        try { Launch("Open." + p.Kind, Open); }
+        catch (Exception e)
+        {
+            p.StartError = e;
+            p.Ready.Set();
+            p.Prepared.TrySetResult();
+        }
+        Task.WaitAny(p.Prepared.Task, p.Done.Task);
+        lock (stateLock)
+        {
+            if (p.Cancelled) return false;
+            if (p.StartError is null) return true;
+            RequestLocked(p, clock.GetTimestamp());
+            switch (p.Kind)
+            {
+                case PartKind.Capture: MarkSourceRowFailed(p.Id, p.Version, p.StartError.HResult); break;
+                case PartKind.Output: MarkDestinationFailed(p.Id, p.Version, p.StartError.HResult); break;
+                default: TriggerEngineFailure(p.StartError.HResult, "開始に失敗しました。"); break;
+            }
+            return false;
+        }
+    }
+
+    internal void StartRecording(IRecordingHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        Part p;
+        lock (stateLock)
+        {
+            if (disposed || isStarting || isStopping || mode is not (AppMode.Checking or AppMode.Sending)
+                || parts.Any(x => x.Kind == PartKind.Recording)
+                || unavailable.Any(x => x.Kind == PartKind.Recording)) return;
+            p = ReserveLocked(PartKind.Recording);
+        }
+        if (Prepare(p, () => handle, _ => handle.Start(p.Permit)))
+        {
+            lock (stateLock) if (!p.Cancelled) p.Permit.TryActivate();
+        }
+    }
+
+    internal void StopRecording()
+    {
+        lock (stateLock)
+            foreach (var p in parts.Where(x => x.Kind == PartKind.Recording))
+                RequestLocked(p, clock.GetTimestamp());
+    }
+
+    private static bool SameEndpoint(Part p, DestinationKind kind, string? id) =>
+        p.Target?.Kind == kind && string.Equals(p.Target.DeviceId, id, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsUnavailableLocked(DestinationKind kind, string? id) =>
+        id != null && (unavailable.Any(p => SameEndpoint(p, kind, id))
+            || parts.Any(p => p.Detached && SameEndpoint(p, kind, id)));
+
+    private void MarkUnavailableLocked()
+    {
+        foreach (var d in destinations)
+            if (IsUnavailableLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
+                d.RuntimeState = CaptureState.Failed;
+    }
+
+    // Called directly on a goal change, even when reconciliation is blocked.
+    private void DetachOutputsLocked()
+    {
+        if (disposed || isStopping || mode == AppMode.Error) return;
+        var removed = new List<Part>();
+        long now = clock.GetTimestamp();
+        foreach (var p in parts)
+        {
+            if (p.Kind != PartKind.Output || p.Cancelled) continue;
+            var d = destinations.FirstOrDefault(x => x.Id == p.Id);
+            if (d != null && d.InstanceVersion == p.Version &&
+                d.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                (mode == AppMode.Sending || mode == AppMode.Checking && d.Kind == DestinationKind.Ear))
+                continue;
+            p.Cancelled = true;
+            p.Permit.Revoke();
+            runtimeOutputs.Remove(p.Id);
+            lastSentRoutesByDest.Remove(p.Id);
+            if (destMeters.TryGetValue(p.Id, out var meter)) meter.Reset();
+            if (!p.Ready.IsSet)
+            {
+                p.Detached = true;
+                p.Prepared.TrySetResult();
+                continue;
+            }
+            RequestLocked(p, now, signal: false);
+            removed.Add(p);
+        }
+        if (removed.Count != 0)
+        {
+            var owner = engine;
+            registration.Add(() => RemoveOutputs(owner, removed));
+        }
+        if (isStoppingSend) UpdateStopIndicatorsLocked();
+    }
+
+    private void RemoveOutputs(MixEngine owner, List<Part> removed)
+    {
+        if (removed.Any(p => p.Target?.Kind == DestinationKind.VirtualMic))
+            onBeforeRemoveVirtualMic?.Invoke();
+        foreach (var p in removed)
+        {
+            if (p.Output is not OutputId id) continue;
+            owner.RemoveOutput(id);
+            lock (stateLock)
+                if (owner == engine) registeredEngineOutputs.Remove(id);
+        }
+        foreach (var p in removed) p.Stop.Set();
+    }
+
+    private bool RegisterOutput(ReconcilePlan plan, DesiredOutput dest, Part p, IOutputHandle handle)
+    {
+        var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (stateLock)
+        {
+            if (p.Cancelled) return false;
+            registration.Add(() =>
+            {
+                bool published = false;
+                try
+                {
+                    lock (stateLock)
+                    {
+                        if (p.Cancelled) return;
+                        if (!IsOutputStillDesired(plan, dest))
+                        {
+                            RequestLocked(p, clock.GetTimestamp());
+                            return;
+                        }
+                    }
+                    var id = plan.Engine.AddOutput(handle.Queue);
+                    var status = handle.Status;
+                    lock (stateLock)
+                    {
+                        if (!p.Cancelled && IsOutputStillDesired(plan, dest) && p.Permit.TryActivate())
+                        {
+                            p.Output = id;
+                            registeredEngineOutputs.Add(id);
+                            runtimeOutputs[dest.Id] = new RuntimeOutput(handle, id, dest.InstanceVersion);
+                            destinations.First(x => x.Id == dest.Id).RuntimeState = status.State;
+                            published = true;
+                            return;
+                        }
+                    }
+                    plan.Engine.RemoveOutput(id);
+                    lock (stateLock)
+                        if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
+                }
+                finally { completed.TrySetResult(published); }
+            });
+        }
+        return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+}
