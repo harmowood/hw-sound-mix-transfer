@@ -241,6 +241,50 @@ public sealed class TableTests
     }
 
     [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    public async Task RefreshLastChoice(bool sources, bool removeAll)
+    {
+        using var b = new Bench { Apps = [], Outputs = [Virtual(1), Virtual(2), Virtual(3)] };
+        if (sources)
+        {
+            b.Ui.OpenAddSourceOverlay();
+        }
+        else
+        {
+            // Keep playback devices visible but unavailable after the virtual mics.
+            Ok(b.Ui.AddDestination(Ear(1)));
+            b.Ui.OpenAddDestinationOverlay();
+        }
+        await b.Tasks();
+        var choices = b.S.Overlay.Candidates.Where(c => c.CanSelect).ToArray();
+        Assert.HasCount(3, choices);
+        b.Ui.MoveOverlayTab();
+        b.Ui.MoveOverlayTab();
+        Assert.AreEqual(choices[2].CandidateKey, b.S.Focus.CandidateKey);
+
+        if (sources) b.Mics = removeAll ? [] : [Mic(1), Mic(2)];
+        else b.Outputs = removeAll ? [] : [Virtual(1), Virtual(2)];
+        b.Ui.RefreshOverlay();
+        await b.Tasks();
+
+        Assert.IsTrue(b.S.Overlay.IsOpen);
+        Assert.IsFalse(b.S.Overlay.Candidates.Any(c => c.CandidateKey == choices[2].CandidateKey));
+        if (removeAll)
+        {
+            Assert.IsFalse(b.S.Overlay.Candidates.Any(c => c.CanSelect));
+            Assert.AreEqual(FocusArea.OverlayCloseButton, b.S.Focus.Area);
+        }
+        else
+        {
+            Assert.AreEqual(FocusArea.OverlayCandidate, b.S.Focus.Area);
+            Assert.AreEqual(choices[1].CandidateKey, b.S.Focus.CandidateKey);
+        }
+    }
+
+    [TestMethod]
     [DataRow(AppMode.Stopped, true)]
     [DataRow(AppMode.Stopped, false)]
     [DataRow(AppMode.Checking, true)]
