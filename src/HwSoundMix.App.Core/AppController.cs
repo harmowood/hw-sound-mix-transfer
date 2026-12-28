@@ -602,7 +602,7 @@ public sealed partial class AppController : IDisposable
                 return new ActionResult(false, "送り先が見つかりません。");
 
             if (IsUnavailableLocked(device.Kind, device.Id))
-                return new ActionResult(false, "前の出力の終了を確認できません。");
+                return new ActionResult(false, UnavailableMessage(device.Kind));
 
             if (entry.Kind != device.Kind)
                 return new ActionResult(false, "同じ種類の送り先だけを選べます。");
@@ -1347,6 +1347,8 @@ public sealed partial class AppController : IDisposable
                 cells[(newSourceIds[pc.SourceIndex], newDestIds[pc.DestinationIndex])] =
                     new CellSettings(pc.VolumePercent, pc.Muted, pc.Locked);
             }
+
+            MarkUnavailableLocked();
 
             focus = sources.Count > 0
                 ? new FocusTarget(FocusArea.SourceHeader, sources[0].Id)
