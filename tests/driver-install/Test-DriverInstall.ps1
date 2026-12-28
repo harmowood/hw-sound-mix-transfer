@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)] [string] $PackageRoot,  # .sys、.inf、.catを探すフォルダー
     [Parameter(Mandatory)] [string] $HardwareId,
     [Parameter(Mandatory)] [string] $Devcon,
-    [Parameter(Mandatory)] [string] $Tools,        # hwrec、hwtone、hwmicsendのあるフォルダー
+    [Parameter(Mandatory)] [string] $Tools,        # hwrec、hwprobe、hwtone、hwmicsendのあるフォルダー
     [switch] $VirtualMic                           # 送信プログラムを使う条件も行う
 )
 
@@ -189,6 +189,77 @@ function Test-Sender([string] $Suffix) {
         $record.Code -eq 0 -and $record.Json.frames -eq 240000 -and $record.Json.maxAbs -eq 0) `
         "$(Format-Sent $sent), 2回目の録音 $($record.Json.frames) フレーム, 最大値 $($record.Json.maxAbs)"
 }
+# 受け入れテストの条件23。録音していないときと録音中に、仕様外の要求と乱数の入力を送る。
+function Test-Invalid([string] $Suffix) {
+    $idle = Wait-Tool (Start-Tool 'hwprobe.exe' @('idle', '10'))
+    Add-Result "条件23$Suffix 録音なし" ($idle.Code -eq 0) (Format-Probe $idle)
+
+    $seconds = 40
+    $recorder = Start-Recording "case23$Suffix" $seconds
+    $probe = Wait-Tool (Start-Tool 'hwprobe.exe' @('capture', '10'))
+    $during = -not $recorder.HasExited
+    $record = Wait-Tool $recorder
+    Add-Result "条件23$Suffix 録音中" ($probe.Code -eq 0 -and $during -and $record.Code -eq 0 -and $record.Json.frames -eq $seconds * 48000) `
+        "$(Format-Probe $probe), 録音 $($record.Json.result) $($record.Json.frames) フレーム"
+
+    Test-Normal "条件23$Suffix の後の通常録音" "case23_after$Suffix"
+}
+function Format-Probe($Probe) {
+    $json = $Probe.Json
+    "$($json.result) $($json.error), 決まった検査 $($json.cases)件, 乱数 $($json.randomCalls)件, 期待と違う結果 $($json.failureCount)件 $($json.failures -join ' / ')"
+}
+# 録音がなければ、デバイスは再起動を待たずに止まる。録音を待つ送信プログラムが、取り外しに気づくことを確かめる。
+function Test-LostWhileWaiting {
+    $sender = Start-Sender 1 1
+    Start-Sleep 2
+    $waiting = -not $sender.HasExited
+    pnputil /disable-device $device.InstanceId | Out-Host
+    $disabled = $LASTEXITCODE
+    $sent = Wait-Tool $sender
+    pnputil /enable-device $device.InstanceId | Out-Host
+    $enabled = $LASTEXITCODE
+    $script:micName = Wait-Microphone
+    Add-Result '条件22の一部 録音を待つ間の無効化' ($waiting -and $disabled -eq 0 -and $sent.Code -eq 1 -and $sent.Json.error -eq 'DEVICE_LOST' -and $enabled -eq 0 -and $micName) `
+        "pnputil $disabled,$enabled, 送信 $($sent.Json.error), 有効化の後の録音デバイス $micName"
+    if (-not $micName) { throw '録音デバイスが戻らないため、続けられない' }
+    Test-Normal '条件22の一部 有効化の後の通常録音' 'case22_after'
+}
+function Test-Repeated {
+    $count = 10
+    $failed = @()
+    for ($i = 1; $i -le $count; $i++) {
+        pnputil /disable-device $device.InstanceId | Out-Null
+        $disabled = $LASTEXITCODE
+        pnputil /enable-device $device.InstanceId | Out-Null
+        $enabled = $LASTEXITCODE
+        $script:micName = Wait-Microphone
+        if ($disabled -ne 0 -or $enabled -ne 0 -or -not $micName) { $failed += "$($i)回目 pnputil $disabled,$enabled 録音デバイス $micName" }
+        if (-not $micName) { break }
+    }
+    Add-Result "無効化と有効化を$($count)回" (-not $failed) "失敗 $($failed.Count)件 $($failed -join ' / ')"
+    if (-not $micName) { throw '録音デバイスが戻らないため、続けられない' }
+    Test-Normal "無効化と有効化を$($count)回の後の通常録音" 'repeated'
+}
+# 再起動の代わりにはならないが、Windowsの音声サービスがデバイスを開き直しても使えることを確かめる。
+function Test-ServiceRestart {
+    Restart-Service AudioEndpointBuilder -Force
+    Start-Service Audiosrv
+    $script:micName = Wait-Microphone
+    Add-Result '音声サービスの再起動' ([bool]$micName) "録音デバイス $micName"
+    if (-not $micName) { throw '録音デバイスが戻らないため、続けられない' }
+    Test-Normal '音声サービスの再起動の後の通常録音' 'service'
+}
+# 3秒のテスト音を、1秒の無音を挟んで25回送る。約100秒間。
+function Test-Long {
+    $sender = Start-Sender 1 25
+    Start-Sleep 1
+    $recorder = Start-Recording 'long' 110
+    $sent = Wait-Tool $sender 150
+    $record = Wait-Tool $recorder 150
+    $expected = 25 * 144000 + 24 * 48000
+    Add-Result '約100秒の連続送信' ($sent.Code -eq 0 -and $sent.Json.sentFrames -eq $expected -and $sent.Json.silenceFrames -eq 0 -and $sent.Json.overrunFrames -eq 0 -and
+        $record.Code -eq 0 -and $record.Json.frames -eq 110 * 48000) "$(Format-Sent $sent), 録音 $($record.Json.result) $($record.Json.frames) フレーム"
+}
 # 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
 # 読み込んだドライバーだけを指定でき、入れ直すと対象から外れるため、導入のたびに呼ぶ。
 function Enable-Verifier([string] $Label) {
@@ -257,6 +328,13 @@ try {
     if ($hasControl) {
         Write-Host '== 条件16、18〜21'
         Test-Sender ''
+        Write-Host '== 条件23'
+        Test-Invalid ''
+        Write-Host '== 録音を待つ間の無効化、繰り返し、音声サービスの再起動、連続送信'
+        Test-LostWhileWaiting
+        Test-Repeated
+        Test-ServiceRestart
+        Test-Long
     }
 
     Write-Host '== 録音していないときの無効化、有効化、削除'
@@ -276,7 +354,10 @@ try {
     Install-Driver '再導入'
     Enable-Verifier 'Driver Verifier'
     Test-Recording '録音（Verifier）' 'basic_verifier'
-    if ($hasControl) { Test-Sender '_verifier' }
+    if ($hasControl) {
+        Test-Sender '_verifier'
+        Test-Invalid '_verifier'
+    }
     # 読み込みを外すときの検査（メモリの解放漏れなど）も働くよう、録音していないときに一度削除する。
     verifier /query | Out-Host
     Uninstall-Driver '削除（Verifier）'
