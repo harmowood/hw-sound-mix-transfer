@@ -49,6 +49,8 @@ public sealed partial class AppController
     private bool shutdown;
     private readonly bool enableMonitorGapStop;
     private long lastMonitorTicks;
+    private long monitorSessionId;
+    private long gapDetectedSessionId;
     private volatile bool monitorHeartbeatActive;
     private bool powerSuspended;
     private bool resumeAutomaticSeen;
@@ -112,19 +114,57 @@ public sealed partial class AppController
 
     private void BeginSessionLocked()
     {
+        long session = Interlocked.Increment(ref monitorSessionId);
         Volatile.Write(ref lastMonitorTicks, clock.GetTimestamp());
         monitorHeartbeatActive = enableMonitorGapStop;
         all = enableMonitorGapStop
             ? new TransferPermit(
                 gapExceeded: IsMonitorGapExceeded,
-                onGapDetected: () => monitorWake.Set())
+                onGapDetected: () =>
+                {
+                    RecordGapDetected(session);
+                    monitorWake.Set();
+                })
             : new TransferPermit();
         all.TryActivate();
         recordingWarning = false;
     }
 
+    private void RecordGapDetected(long session)
+    {
+        long prev;
+        do
+        {
+            prev = Volatile.Read(ref gapDetectedSessionId);
+            if (prev >= session) return;
+        } while (Interlocked.CompareExchange(ref gapDetectedSessionId, session, prev) != prev);
+    }
+
     private bool IsMonitorGapExceeded() =>
         monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency;
+
+    private int PollMonitorLocked(long now)
+    {
+        if (monitorHeartbeatActive)
+        {
+            long currentSession = Volatile.Read(ref monitorSessionId);
+            bool detectedByTransfer = Volatile.Read(ref gapDetectedSessionId) == currentSession;
+            long elapsed = now - Volatile.Read(ref lastMonitorTicks);
+            if (detectedByTransfer || elapsed >= clock.Frequency)
+                TriggerWatchdogGapStopLocked();
+            else
+                Volatile.Write(ref lastMonitorTicks, now);
+        }
+
+        int delay = 50;
+        foreach (var p in parts.ToArray())
+        {
+            if (p.Deadline is not long deadline) continue;
+            if (now >= deadline) CollectLocked(p, now);
+            else delay = Math.Min(delay, 1 + (int)((deadline - now) * 1000 / clock.Frequency));
+        }
+        return delay;
+    }
 
     private void DiscardPendingCatalogLocked()
     {
@@ -150,19 +190,13 @@ public sealed partial class AppController
         lock (stateLock)
         {
             if (shutdown || disposed) return;
-            long now = clock.GetTimestamp();
-            if (monitorHeartbeatActive)
-            {
-                long elapsed = now - Volatile.Read(ref lastMonitorTicks);
-                if (elapsed >= clock.Frequency)
-                    TriggerWatchdogGapStopLocked();
-                else
-                    Volatile.Write(ref lastMonitorTicks, now);
-            }
-            foreach (var p in parts.ToArray())
-                if (p.Deadline is long deadline && now >= deadline)
-                    CollectLocked(p, now);
+            PollMonitorLocked(clock.GetTimestamp());
         }
+    }
+
+    public bool IsPowerNotificationRegistrationFailed
+    {
+        get { lock (stateLock) return powerNotificationBlocked && powerNotificationError is not null; }
     }
 
     public void SetPowerNotificationRegistrationFailed(string reason)
@@ -345,7 +379,6 @@ public sealed partial class AppController
                         result = new(StopOutcome.Failed, mixer.Status.ErrorCode);
                     break;
                 case ICaptureHandle input when p.Kind == PartKind.Capture:
-                    CaptureStatus? capObserved = TryReadTerminalStatus(input);
                     try { input.Stop(); }
                     catch (Exception e) { result = StopResult.Failure(e); }
                     finally { p.StopReturned.Set(); }
@@ -358,12 +391,11 @@ public sealed partial class AppController
                     }
                     else if (p.QueueError != null && result.Outcome == StopOutcome.Succeeded)
                         result = StopResult.Failure(p.QueueError);
-                    p.FinalStatus = capObserved ?? TryReadTerminalStatus(input);
+                    p.FinalStatus = TryReadTerminalStatus(input);
                     break;
                 case IOutputHandle output:
-                    CaptureStatus? outObserved = TryReadTerminalStatus(output);
                     result = output.Stop();
-                    p.FinalStatus = outObserved ?? TryReadTerminalStatus(output);
+                    p.FinalStatus = TryReadTerminalStatus(output);
                     break;
                 case IRecordingHandle recording:
                     result = recording.Stop();
@@ -401,25 +433,11 @@ public sealed partial class AppController
     {
         while (true)
         {
-            int delay = 50;
+            int delay;
             lock (stateLock)
             {
                 if (shutdown) return;
-                long now = clock.GetTimestamp();
-                if (monitorHeartbeatActive)
-                {
-                    long elapsed = now - Volatile.Read(ref lastMonitorTicks);
-                    if (elapsed >= clock.Frequency)
-                        TriggerWatchdogGapStopLocked();
-                    else
-                        Volatile.Write(ref lastMonitorTicks, now);
-                }
-                foreach (var p in parts.ToArray())
-                {
-                    if (p.Deadline is not long deadline) continue;
-                    if (now >= deadline) CollectLocked(p, now);
-                    else delay = Math.Min(delay, 1 + (int)((deadline - now) * 1000 / clock.Frequency));
-                }
+                delay = PollMonitorLocked(clock.GetTimestamp());
             }
             monitorWake.WaitOne(delay);
         }
@@ -788,7 +806,7 @@ public sealed partial class AppController
             var st = input.Status;
             return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
         }
-        catch (ObjectDisposedException)
+        catch
         {
             return null;
         }
@@ -801,7 +819,7 @@ public sealed partial class AppController
             var st = output.Status;
             return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
         }
-        catch (ObjectDisposedException)
+        catch
         {
             return null;
         }

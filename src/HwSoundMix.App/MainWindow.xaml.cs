@@ -54,6 +54,8 @@ public partial class MainWindow : Window
 
     internal AppController Controller => controller;
     internal PowerNotificationBridge PowerBridgeForTests => powerBridge;
+    internal Button RetryPowerRegisterButtonForTests => RetryPowerRegisterButton;
+    internal TextBlock FooterNoticeTextForTests => FooterNoticeText;
     internal bool AllowFocusSyncForTests { get; set; }
     internal bool IsSaveAsOverlayOpen => isSaveAsOverlayOpen;
     internal TextBox? SaveAsInputBoxForTests => saveAsInputBox;
@@ -124,6 +126,11 @@ public partial class MainWindow : Window
     {
         pollTimer.Stop();
         powerBridge.Dispose();
+    }
+
+    private void OnRetryPowerRegisterClick(object sender, RoutedEventArgs e)
+    {
+        RetryPowerNotificationRegistration();
     }
 
     internal bool RetryPowerNotificationRegistration()
@@ -837,6 +844,10 @@ public partial class MainWindow : Window
         {
             FooterNoticePanel.Visibility = Visibility.Collapsed;
         }
+
+        bool showRetryPower = controller.IsPowerNotificationRegistrationFailed;
+        RetryPowerRegisterButton.Visibility = showRetryPower ? Visibility.Visible : Visibility.Collapsed;
+        RetryPowerRegisterButton.IsEnabled = showRetryPower && !snap.Overlay.IsOpen && !isSaveAsOverlayOpen;
 
         UndoButton.IsEnabled = snap.CanUndo && !snap.Overlay.IsOpen && !isSaveAsOverlayOpen;
         UndoButton.ToolTip = snap.CanUndo && !string.IsNullOrEmpty(snap.UndoText)
@@ -2157,6 +2168,8 @@ public partial class MainWindow : Window
     private List<UIElement> GetEnabledFooterTabControls()
     {
         var list = new List<UIElement>();
+        if (RetryPowerRegisterButton.Visibility == Visibility.Visible && RetryPowerRegisterButton.IsEnabled)
+            list.Add(RetryPowerRegisterButton);
         if (UndoButton.Visibility == Visibility.Visible && UndoButton.IsEnabled)
             list.Add(UndoButton);
         return list;
