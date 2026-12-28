@@ -31,6 +31,7 @@ public sealed partial class AppController
         public volatile bool QueueStopped;
         public Exception? StartError;
         public volatile Completion? Finished;
+        public CaptureStatus? FinalStatus;
         public bool QueueCheckedAfterStop;
         public Exception? QueueError;
     }
@@ -154,6 +155,7 @@ public sealed partial class AppController
                         result = new(StopOutcome.Failed, mixer.Status.ErrorCode);
                     break;
                 case ICaptureHandle input when p.Kind == PartKind.Capture:
+                    CaptureStatus? capObserved = TryReadTerminalStatus(input);
                     try { input.Stop(); }
                     catch (Exception e) { result = StopResult.Failure(e); }
                     finally { p.StopReturned.Set(); }
@@ -166,9 +168,12 @@ public sealed partial class AppController
                     }
                     else if (p.QueueError != null && result.Outcome == StopOutcome.Succeeded)
                         result = StopResult.Failure(p.QueueError);
+                    p.FinalStatus = capObserved ?? TryReadTerminalStatus(input);
                     break;
                 case IOutputHandle output:
+                    CaptureStatus? outObserved = TryReadTerminalStatus(output);
                     result = output.Stop();
+                    p.FinalStatus = outObserved ?? TryReadTerminalStatus(output);
                     break;
                 case IRecordingHandle recording:
                     result = recording.Stop();
@@ -239,6 +244,14 @@ public sealed partial class AppController
         p.Stop.Set();
         if (p.Handle is not null) results.AddOrUpdate(p.Handle, new(result));
         p.Done.TrySetResult();
+
+        if (p.FinalStatus is { State: CaptureState.Lost or CaptureState.Failed } terminal)
+        {
+            if (p.Kind == PartKind.Capture)
+                ApplyCaptureTerminalStateLocked(p.Id, p.Version, terminal);
+            else if (p.Kind == PartKind.Output)
+                ApplyOutputTerminalStateLocked(p.Id, p.Version, terminal);
+        }
 
         if (result.Outcome != StopOutcome.Succeeded)
         {
@@ -533,6 +546,17 @@ public sealed partial class AppController
                             return;
                         }
                     }
+                    var preStatus = handle.Status;
+                    if (preStatus.State is CaptureState.Lost or CaptureState.Failed)
+                    {
+                        lock (stateLock)
+                        {
+                            ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, preStatus);
+                            if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
+                            MarkTopologyChangedLocked();
+                        }
+                        return;
+                    }
                     var id = plan.Engine.AddOutput(handle.Queue);
                     var status = handle.Status;
                     lock (stateLock)
@@ -555,5 +579,68 @@ public sealed partial class AppController
             });
         }
         return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+
+    private static CaptureStatus? TryReadTerminalStatus(ICaptureHandle input)
+    {
+        try
+        {
+            var st = input.Status;
+            return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private static CaptureStatus? TryReadTerminalStatus(IOutputHandle output)
+    {
+        try
+        {
+            var st = output.Status;
+            return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private void ApplyCaptureTerminalStateLocked(int sourceId, int instanceVersion, CaptureStatus st)
+    {
+        SourceEntry? src = sources.FirstOrDefault(s => s.Id == sourceId);
+        if (src is null || src.InstanceVersion != instanceVersion)
+            return;
+
+        if (src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+        {
+            src.RuntimeState = st.State;
+            src.ErrorCode = st.ErrorCode;
+        }
+
+        if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
+            m.Reset();
+        if (listening.Kind == ListeningKind.Cell && listening.SourceId == sourceId)
+            listening = ListeningTarget.None;
+    }
+
+    private void ApplyOutputTerminalStateLocked(int destId, int instanceVersion, CaptureStatus st)
+    {
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null || dest.InstanceVersion != instanceVersion)
+            return;
+
+        if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+        {
+            dest.RuntimeState = st.State;
+            dest.ErrorCode = st.ErrorCode;
+        }
+
+        if (destMeters.TryGetValue(destId, out MeterTracker? m))
+            m.Reset();
+        if (dest.Kind == DestinationKind.Ear ||
+            (listening.Kind != ListeningKind.None && listening.DestinationId == destId))
+            listening = ListeningTarget.None;
     }
 }
