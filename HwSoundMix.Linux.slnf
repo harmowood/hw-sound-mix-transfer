@@ -18,6 +18,7 @@
       "tests\\driver-install\\Probe\\Probe.csproj",
       "tests\\driver-install\\Recorder\\Recorder.csproj",
       "tests\\HwSoundMix.M2.Acceptance.Tests\\HwSoundMix.M2.Acceptance.Tests.csproj",
+      "tests\\HwSoundMix.M3.Acceptance.Tests\\HwSoundMix.M3.Acceptance.Tests.csproj",
       "tests\\HwSoundMix.MicLink.Tests\\HwSoundMix.MicLink.Tests.csproj",
       "tests\\HwSoundMix.Mixing.Tests\\HwSoundMix.Mixing.Tests.csproj",
       "tests\\HwSoundMix.TestTone.Tests\\HwSoundMix.TestTone.Tests.csproj"

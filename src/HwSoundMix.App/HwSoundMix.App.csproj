@@ -9,6 +9,7 @@
     <RootNamespace>HwSoundMix.App</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="HwSoundMix.M3.Wpf.Acceptance.Tests" />
     <InternalsVisibleTo Include="HwSoundMix.App.Tests" />
     <ProjectReference Include="../HwSoundMix.App.Core/HwSoundMix.App.Core.csproj" />
     <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
