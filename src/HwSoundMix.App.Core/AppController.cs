@@ -1299,10 +1299,11 @@ public sealed partial class AppController : IDisposable
                 }
                 else
                 {
-                    bool found = !string.IsNullOrWhiteSpace(ps.MicrophoneId) &&
-                        mics.Any(m => string.Equals(m.Id, ps.MicrophoneId, StringComparison.OrdinalIgnoreCase));
-                    target = found
-                        ? SourceTarget.ForMicrophone(ps.MicrophoneId!)
+                    List<Microphone> matchedMics = string.IsNullOrWhiteSpace(ps.MicrophoneId)
+                        ? []
+                        : mics.Where(m => string.Equals(m.Id, ps.MicrophoneId, StringComparison.OrdinalIgnoreCase)).ToList();
+                    target = matchedMics.Count == 1
+                        ? SourceTarget.ForMicrophone(matchedMics[0].Id)
                         : SourceTarget.UnassignedMicrophone(ps.MicrophoneId);
                 }
 
@@ -1318,9 +1319,12 @@ public sealed partial class AppController : IDisposable
                 int id = nextRowColId++;
                 newDestIds[i] = id;
 
-                OutputDeviceInfo? matched = pd.Kind == DestinationKind.VirtualMic
-                    ? vmics.FirstOrDefault(v => string.Equals(v.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
-                    : playbacks.FirstOrDefault(p => string.Equals(p.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase));
+                List<OutputDeviceInfo> matchedDests = string.IsNullOrWhiteSpace(pd.DeviceId)
+                    ? []
+                    : (pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks)
+                        .Where(x => string.Equals(x.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                OutputDeviceInfo? matched = matchedDests.Count == 1 ? matchedDests[0] : null;
 
                 DestinationTarget target = matched is not null
                     ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
