@@ -15,6 +15,7 @@
       "tests\\HwSoundMix.Capture.Tests\\HwSoundMix.Capture.Tests.csproj",
       "tests\\HwSoundMix.Engine.Check\\HwSoundMix.Engine.Check.csproj",
       "tests\\HwSoundMix.Engine.Tests\\HwSoundMix.Engine.Tests.csproj",
+      "tests\\driver-install\\Probe\\Probe.csproj",
       "tests\\driver-install\\Recorder\\Recorder.csproj",
       "tests\\HwSoundMix.M2.Acceptance.Tests\\HwSoundMix.M2.Acceptance.Tests.csproj",
       "tests\\HwSoundMix.MicLink.Tests\\HwSoundMix.MicLink.Tests.csproj",

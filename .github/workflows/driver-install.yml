@@ -12,6 +12,11 @@ on:
       driver_ref:
         description: 仮想マイクのソースを読むブランチかコミット
         default: main
+      configuration:
+        description: ドライバーのビルド種別
+        type: choice
+        options: [Debug, Release]
+        default: Debug
 
 permissions:
   contents: read
@@ -22,11 +27,12 @@ defaults:
 
 jobs:
   install:
-    name: ${{ inputs.target }}
+    name: ${{ inputs.target }} ${{ inputs.configuration }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       TARGET: ${{ inputs.target }}
+      CONFIGURATION: ${{ inputs.configuration }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +55,7 @@ jobs:
           global-json-file: global.json
       - name: Build tools
         run: |
-          foreach ($project in 'tests/driver-install/Recorder', 'src/HwSoundMix.TestTone.Cli', 'src/HwSoundMix.MicSend.Cli') {
+          foreach ($project in 'tests/driver-install/Recorder', 'tests/driver-install/Probe', 'src/HwSoundMix.TestTone.Cli', 'src/HwSoundMix.MicSend.Cli') {
             dotnet publish $project -c Release -o tools
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
@@ -63,11 +69,11 @@ jobs:
             Copy-Item ..\mic\driver\virtual-mic .\audio\virtualmic -Recurse
             $sample = 'virtualmic'
           }
-          .\Build-Samples.ps1 -RunMode NuGet -Samples "audio.$sample" -Configurations Debug -Platforms x64 -Verbose
+          .\Build-Samples.ps1 -RunMode NuGet -Samples "audio.$sample" -Configurations $env:CONFIGURATION -Platforms x64 -Verbose
           if (Test-Path _logs) { Get-ChildItem _logs -Recurse -Include *.err | ForEach-Object { Get-Content $_ } }
           # Build-Samples.ps1は、ビルドの失敗を終了コードで返さない。
           foreach ($type in 'sys', 'cat') {
-            if (-not (Test-Path ".\audio\$sample\x64\Debug\package\*.$type")) { throw "ドライバーをビルドできなかった（.$($type)がない）" }
+            if (-not (Test-Path ".\audio\$sample\x64\$env:CONFIGURATION\package\*.$type")) { throw "ドライバーをビルドできなかった（.$($type)がない）" }
           }
       - name: Install, record and remove
         run: |
@@ -83,7 +89,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: recordings-${{ env.TARGET }}
+          name: recordings-${{ env.TARGET }}-${{ env.CONFIGURATION }}
           path: ${{ runner.temp }}/recordings/*.wav
           retention-days: 7
           if-no-files-found: ignore
