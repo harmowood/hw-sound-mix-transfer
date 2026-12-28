@@ -4,6 +4,30 @@ namespace HwSoundMix.M3.Acceptance.Tests;
 public sealed class RecoveryRoutingTests
 {
     [TestMethod]
+    public void RepeatedFullStopsReleaseOutputSlots()
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        for (int cycle = 0; cycle <= MixFormat.MaxOutputs + 1; cycle++)
+        {
+            if (cycle > 0)
+            {
+                r.Ui.StopAll();
+                r.Idle();
+                Assert.AreEqual(AppMode.Stopped, r.S.Mode, $"Stop {cycle}: {r.S.ErrorMessage}");
+            }
+
+            r.Ui.StartSend();
+            r.Idle();
+            Assert.AreEqual(AppMode.Sending, r.S.Mode, $"Start {cycle}: {r.S.ErrorMessage}");
+            r.Sound("v1", .25f);
+            r.Sound("v2", .25f);
+            r.Sound("e1", -.125f);
+            Assert.IsNull(r.S.ErrorMessage, $"Start {cycle}");
+        }
+    }
+
+    [TestMethod]
     [DataRow(ListeningKind.None)]
     [DataRow(ListeningKind.Cell)]
     [DataRow(ListeningKind.Destination)]
