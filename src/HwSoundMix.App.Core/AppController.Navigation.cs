@@ -549,6 +549,7 @@ public sealed partial class AppController
         foreach (Microphone mic in mics)
         {
             SourceEntry? added = sources.FirstOrDefault(s =>
+                !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                 s.Target.Kind == SourceKind.Microphone &&
                 string.Equals(s.Target.MicrophoneId, mic.Id, StringComparison.OrdinalIgnoreCase));
 
@@ -582,6 +583,7 @@ public sealed partial class AppController
         foreach (PlayingApp app in apps)
         {
             SourceEntry? added = sources.FirstOrDefault(s =>
+                !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                 s.Target.Kind == SourceKind.App &&
                 s.Target.AppKey == app.Key);
 
@@ -630,6 +632,7 @@ public sealed partial class AppController
             foreach (OutputDeviceInfo v in vmics)
             {
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, v.Id, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, v.Id);
@@ -666,6 +669,7 @@ public sealed partial class AppController
             foreach (OutputDeviceInfo p in playbacks)
             {
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, p.Id, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, p.Id);
@@ -716,6 +720,7 @@ public sealed partial class AppController
             if (c.IsMicrophone)
             {
                 SourceEntry? added = sources.FirstOrDefault(s =>
+                    !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.Microphone &&
                     string.Equals(s.Target.MicrophoneId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool canSelect = added is null && !srcLimit;
@@ -731,6 +736,7 @@ public sealed partial class AppController
             else if (c.IsApp)
             {
                 SourceEntry? added = sources.FirstOrDefault(s =>
+                    !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.App &&
                     s.Target.AppKey == c.AppKey);
                 bool canSelect = added is null && !srcLimit;
@@ -745,6 +751,7 @@ public sealed partial class AppController
             else if (c.IsVirtualMic)
             {
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, c.DeviceId);
@@ -766,6 +773,7 @@ public sealed partial class AppController
             else if (c.IsPlaybackDevice)
             {
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
+                    !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, c.DeviceId);
