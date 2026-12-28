@@ -306,18 +306,31 @@ internal sealed class DemoOutputHandle(string deviceId, DestinationKind kind) : 
         }
     }
 
-    public void Start()
+    public void Start(ITransferPermit permit)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             state = CaptureState.Running;
             drainTimer?.Dispose();
-            drainTimer = new Timer(_ => Queue.Read(scratch), null, 10, 10);
+            drainTimer = new Timer(_ =>
+            {
+                Queue.Read(scratch);
+                if (!permit.TryBegin()) return;
+                try { scratch.AsSpan().Clear(); } // Demo consumes the block without a device.
+                finally { permit.End(); }
+            }, null, 10, 10);
         }
     }
 
-    public void Stop()
+    private static void DrainCallbacks(Timer? timer)
+    {
+        if (timer is null) return;
+        using var done = new ManualResetEvent(false);
+        if (timer.Dispose(done)) done.WaitOne();
+    }
+
+    public StopResult Stop()
     {
         Timer? t;
         lock (gate)
@@ -327,7 +340,8 @@ internal sealed class DemoOutputHandle(string deviceId, DestinationKind kind) : 
             if (state is CaptureState.Starting or CaptureState.Running)
                 state = CaptureState.Stopped;
         }
-        t?.Dispose();
+        DrainCallbacks(t);
+        return StopResult.Success;
     }
 
     public void SimulateLost()
@@ -339,7 +353,7 @@ internal sealed class DemoOutputHandle(string deviceId, DestinationKind kind) : 
             drainTimer = null;
             state = CaptureState.Lost;
         }
-        t?.Dispose();
+        DrainCallbacks(t);
     }
 
     public void Dispose()
@@ -354,7 +368,7 @@ internal sealed class DemoOutputHandle(string deviceId, DestinationKind kind) : 
             drainTimer = null;
             state = CaptureState.Stopped;
         }
-        t?.Dispose();
+        DrainCallbacks(t);
     }
 }
 

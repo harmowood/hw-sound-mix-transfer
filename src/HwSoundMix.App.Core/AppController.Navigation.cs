@@ -1268,8 +1268,12 @@ public sealed partial class AppController
         };
     }
 
-    private static string? BuildDestStatusText(DestinationEntry d)
+    private string? BuildDestStatusText(DestinationEntry d)
     {
+        if (IsUnavailableLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
+            return d.Kind == DestinationKind.Ear
+                ? "前の出力の終了を確認できません。再生機器を確認し、終了後に選び直してください"
+                : "前の出力の終了を確認できません。相手側を確認し、終了後に選び直してください";
         if (!d.Target.IsAssigned)
             return "機器を選んでください";
 

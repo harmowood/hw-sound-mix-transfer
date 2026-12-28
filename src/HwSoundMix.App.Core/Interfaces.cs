@@ -37,8 +37,8 @@ public interface IOutputHandle : IDisposable
     AudioQueue Queue { get; }
     CaptureStatus Status { get; }
     bool IsPlaceholder { get; }
-    void Start();
-    void Stop();
+    void Start(ITransferPermit permit);
+    StopResult Stop();
 }
 
 public interface IOutputFactory
@@ -121,7 +121,7 @@ public sealed class PlaceholderOutputHandle : IOutputHandle
         }
     }
 
-    public void Start()
+    public void Start(ITransferPermit permit)
     {
         lock (gate)
         {
@@ -130,14 +130,10 @@ public sealed class PlaceholderOutputHandle : IOutputHandle
         }
     }
 
-    public void Stop()
+    public StopResult Stop()
     {
-        lock (gate)
-        {
-            if (disposed)
-                return;
-            state = CaptureState.Stopped;
-        }
+        lock (gate) state = CaptureState.Stopped;
+        return StopResult.Success;
     }
 
     public void Dispose()
