@@ -1,6 +1,6 @@
 # M3 停止と復旧の設計
 
-[開発計画](../development-plan.md) · [操作画面の設計](m3-ui.md) · [Issue #16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16) · 版2（2026-12-28、初回レビューの6件を反映、再レビュー前）
+[開発計画](../development-plan.md) · [操作画面の設計](m3-ui.md) · [Issue #16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16) · 版2（2026-12-28、Claude Codeのレビューと再レビューを経てOK）
 
 **目的**　利用者が止めた音や、失った音源・送り先の音を、復旧をきっかけに勝手に流さない。緊急時は［すべて停止］の1回で、このミキサーからの送信、モニター、録音と音の取得を止める。元アプリの会話終了、直接再生、録音の操作は利用者が行う。
 
