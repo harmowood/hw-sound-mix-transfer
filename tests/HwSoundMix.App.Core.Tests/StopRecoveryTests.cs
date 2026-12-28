@@ -698,7 +698,10 @@ public sealed class StopRecoveryTests
             // Do NOT call ui.Poll(); EngineStatus observer thread must detect failure on its own.
             h.CurrentTimer.FailNextWait(unchecked((int)0x80004005));
             if (overlapUserStop)
+            {
+                Until(() => oldEngine.Status.State == EngineState.Failed);
                 ui.StopAll();
+            }
 
             Await(stopEntered);
             Until(() => ui.GetSnapshot().Mode == AppMode.Error);
@@ -1069,6 +1072,404 @@ public sealed class StopRecoveryTests
             Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
             Assert.AreEqual(StopResult.Timeout, ui.GetStopResult(oldVmic));
             Assert.AreEqual(CaptureState.Failed, ui.GetSnapshot().Destinations.Single(d => d.Id == peerId).RuntimeState);
+        }
+        finally { release.Set(); }
+    }
+
+    [TestMethod]
+    public void R10_BlockedRemoveOutputThenStopAllTimesOutAndRecovers()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var h = new TestHarness(onBeforeRemoveVirtualMic: () =>
+        {
+            entered.Set();
+            release.Wait();
+        });
+        Start(h);
+        var ui = h.Controller;
+        var oldVmic = Output(h, "v");
+
+        try
+        {
+            ui.StopSend();
+            Await(entered);
+
+            ui.StopAll();
+            // Output Stop runs without waiting for RemoveOutputs.
+            Until(() => oldVmic.StopCalls == 1 && oldVmic.DisposeCalls == 1);
+            // Stop must NOT finish as Stopped while RemoveOutputs is still blocked.
+            Assert.IsTrue(ui.GetSnapshot().IsStopping);
+            Assert.IsNull(ui.GetStopResult(oldVmic));
+
+            h.Clock.AdvanceMs(5000);
+            Until(() => !ui.GetSnapshot().IsStopping);
+            Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
+            Assert.AreEqual(StopResult.Timeout, ui.GetStopResult(oldVmic));
+
+            // ReturnToStoppedFromError replaces registration thread so StartCheck succeeds while old RemoveOutputs is still blocked.
+            ui.ReturnToStoppedFromError();
+            ui.StartCheck();
+            ui.WaitForReconcileIdle();
+            var snap = ui.GetSnapshot();
+            Assert.AreEqual(AppMode.Checking, snap.Mode);
+            Assert.IsFalse(snap.IsStarting);
+        }
+        finally { release.Set(); }
+    }
+
+    [TestMethod]
+    public async Task R11_DetachedOutputCleanupRefreshesOpenAddOverlay()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        var lateInfo = Mic("late");
+        h.DestCatalog.VirtualMics.Add(lateInfo);
+        Start(h);
+        var ui = h.Controller;
+
+        h.Outputs.Configure = o =>
+        {
+            if (o.DeviceId == "late")
+            {
+                o.StartEntered = entered;
+                o.BlockInStart = release;
+            }
+        };
+
+        int lateId = ui.AddDestination(lateInfo).ExistingId!.Value;
+        try
+        {
+            Await(entered);
+            h.Outputs.Configure = null;
+            ui.RemoveDestination(lateId);
+
+            ui.OpenAddDestinationOverlay();
+            await ui.WaitForIdleTasksAsync();
+            var before = ui.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == "late");
+            Assert.IsFalse(before.CanSelect);
+
+            release.Set();
+            Until(() => ui.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == "late").CanSelect);
+            var after = ui.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == "late");
+            Assert.IsTrue(after.CanSelect);
+            Assert.IsNull(after.DisabledReason);
+        }
+        finally { release.Set(); }
+    }
+
+    [TestMethod]
+    [DataRow("capture-create", false)]
+    [DataRow("capture-create", true)]
+    [DataRow("capture-start", false)]
+    [DataRow("capture-start", true)]
+    [DataRow("output-create", false)]
+    [DataRow("output-create", true)]
+    [DataRow("output-start", false)]
+    [DataRow("output-start", true)]
+    [DataRow("add-output", false)]
+    [DataRow("add-output", true)]
+    [DataRow("remove-output", false)]
+    [DataRow("remove-output", true)]
+    [DataRow("engine-start", false)]
+    [DataRow("engine-start", true)]
+    public void C06_StopAllWhileOperationBlockedHandlesReleaseAndTimeout(string phase, bool expire)
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        bool blockRemove = false;
+        bool blockEngineStart = false;
+
+        using var h = new TestHarness(onBeforeRemoveVirtualMic: () =>
+        {
+            if (blockRemove)
+            {
+                entered.Set();
+                release.Wait();
+            }
+        });
+        var ui = h.Controller;
+
+        FakeCaptureHandle? oldCapture = null;
+        FakeOutputHandle? oldVmic = null;
+        FakeOutputHandle? oldEar = null;
+        FakeCaptureHandle? lateCapture = null;
+        FakeOutputHandle? lateOutput = null;
+
+        try
+        {
+            if (phase == "engine-start")
+            {
+                int s = ui.AddMicrophoneSource(new("m", "m")).ExistingId!.Value;
+                int v = ui.AddDestination(Mic("v")).ExistingId!.Value;
+                int e = ui.AddDestination(new("ear", "ear", DestinationKind.Ear, false)).ExistingId!.Value;
+                ui.SetCellMute(s, v, false);
+                ui.SetCellMute(s, e, false);
+                blockEngineStart = true;
+                h.ConfigureTimer = t =>
+                {
+                    if (blockEngineStart)
+                    {
+                        t.TryOpenEntered = entered;
+                        t.BlockInTryOpen = release;
+                    }
+                };
+                ui.StartSend();
+                Await(entered);
+                blockEngineStart = false;
+                h.ConfigureTimer = null;
+                oldCapture = h.Captures.LatestFor("mic:m");
+            }
+            else
+            {
+                Start(h);
+                oldCapture = h.Captures.LatestFor("mic:m");
+                oldVmic = Output(h, "v");
+                oldEar = Output(h, "ear");
+
+                switch (phase)
+                {
+                    case "capture-create":
+                        h.Captures.Configure = c => { if (c.Tag == "mic:late") { lateCapture = c; entered.Set(); release.Wait(); } };
+                        ui.AddMicrophoneSource(new("late", "late"));
+                        break;
+                    case "capture-start":
+                        h.Captures.Configure = c => { if (c.Tag == "mic:late") { lateCapture = c; c.StartEntered = entered; c.BlockInStart = release; } };
+                        ui.AddMicrophoneSource(new("late", "late"));
+                        break;
+                    case "output-create":
+                        h.Outputs.Configure = o => { if (o.DeviceId == "late") { lateOutput = o; entered.Set(); release.Wait(); } };
+                        ui.AddDestination(Mic("late"));
+                        break;
+                    case "output-start":
+                        h.Outputs.Configure = o => { if (o.DeviceId == "late") { lateOutput = o; o.StartEntered = entered; o.BlockInStart = release; } };
+                        ui.AddDestination(Mic("late"));
+                        break;
+                    case "add-output":
+                        h.Outputs.Configure = o => { if (o.DeviceId == "late") lateOutput = o; };
+                        h.OnAddOutput = () => { entered.Set(); release.Wait(); };
+                        ui.AddDestination(Mic("late"));
+                        break;
+                    case "remove-output":
+                        blockRemove = true;
+                        ui.StopSend();
+                        break;
+                }
+
+                Await(entered);
+                h.Captures.Configure = null;
+                h.Outputs.Configure = null;
+                h.OnAddOutput = null;
+                blockRemove = false;
+            }
+
+            // StopAll must return immediately without blocking on the stuck operation.
+            var stopThread = new Thread(ui.StopAll) { IsBackground = true };
+            stopThread.Start();
+            Assert.IsTrue(stopThread.Join(Watchdog));
+
+            // Every unblocked old part stops, disposes, and has its permit revoked.
+            if (oldCapture != null)
+                Until(() => oldCapture.StopCalls == 1 && oldCapture.DisposeCalls == 1);
+            if (oldEar != null)
+            {
+                Until(() => oldEar.StopCalls == 1 && oldEar.DisposeCalls == 1);
+                Assert.IsFalse(oldEar.Permit.TryBegin());
+            }
+            if (oldVmic != null)
+            {
+                Until(() => oldVmic.StopCalls == 1 && oldVmic.DisposeCalls == 1);
+                Assert.IsFalse(oldVmic.Permit.TryBegin());
+            }
+
+            if (!expire)
+            {
+                release.Set();
+                Until(() => !ui.GetSnapshot().IsStopping);
+                Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+
+                ui.StartSend();
+                ui.WaitForReconcileIdle();
+                Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+            }
+            else
+            {
+                h.Clock.AdvanceMs(5000);
+                Until(() => !ui.GetSnapshot().IsStopping);
+                Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
+
+                // After ReturnToStoppedFromError, StartCheck succeeds even while the old operation is still stuck.
+                ui.ReturnToStoppedFromError();
+                ui.StartCheck();
+                ui.WaitForReconcileIdle();
+                Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+                Assert.IsFalse(ui.GetSnapshot().IsStarting);
+
+                // Release late: late output is disposed once with revoked permit and does not alter new state.
+                release.Set();
+                if (lateOutput != null)
+                {
+                    Until(() => lateOutput.DisposeCalls == 1);
+                    Assert.AreEqual(1, lateOutput.DisposeCalls);
+                    if (lateOutput.Permit != null) Assert.IsFalse(lateOutput.Permit.TryBegin());
+                }
+                else if (lateCapture != null)
+                {
+                    Until(() => lateCapture.DisposeCalls == 1);
+                }
+
+                Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+            }
+        }
+        finally { release.Set(); }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void C15_EngineStopExceptionTriggersErrorAloneAndWithOutputException(bool failOutput)
+    {
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+        var eng = h.CurrentEngine;
+        var cap = h.Captures.LatestFor("mic:m")!;
+        var vmic = Output(h, "v");
+        var ear = Output(h, "ear");
+
+        h.CurrentTimer.ThrowOnSignalStop = new InvalidOperationException("engine stop failed");
+        if (failOutput)
+            vmic.ThrowOnStop = new IOException("output stop failed");
+
+        ui.StopAll();
+        Until(() => !ui.GetSnapshot().IsStopping);
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Error, snap.Mode);
+        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(eng)?.Outcome);
+        Assert.AreEqual(1, cap.StopCalls);
+        Assert.AreEqual(1, vmic.StopCalls);
+        Assert.AreEqual(1, ear.StopCalls);
+        if (failOutput)
+        {
+            Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(vmic)?.Outcome);
+            Assert.IsTrue(snap.NeedsAudioCheckWarning);
+            StringAssert.Contains(snap.ErrorMessage, "相手へ音が届いていないか確かめてください");
+        }
+        else
+        {
+            Assert.AreEqual(StopResult.Success, ui.GetStopResult(vmic));
+        }
+    }
+
+    [TestMethod]
+    public void C15_CaptureAndOutputStopExceptionsTogetherTriggerErrorAndFailRow()
+    {
+        using var h = new TestHarness();
+        var (srcId, _, _) = Start(h);
+        var ui = h.Controller;
+        var cap = h.Captures.LatestFor("mic:m")!;
+        var vmic = Output(h, "v");
+        var ear = Output(h, "ear");
+
+        cap.ThrowOnStop = new InvalidOperationException("cap stop failed");
+        vmic.ThrowOnStop = new IOException("output stop failed");
+
+        ui.StopAll();
+        Until(() => !ui.GetSnapshot().IsStopping);
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Error, snap.Mode);
+        Assert.IsTrue(snap.NeedsAudioCheckWarning);
+        Assert.AreEqual(CaptureState.Failed, snap.Sources.Single(s => s.Id == srcId).RuntimeState);
+        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(cap)?.Outcome);
+        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(vmic)?.Outcome);
+        Assert.AreEqual(StopResult.Success, ui.GetStopResult(ear));
+        StringAssert.Contains(snap.ErrorMessage, "相手へ音が届いていないか確かめてください");
+    }
+
+    [TestMethod]
+    public void R12_UnregisterExceptionAllowsReopenAfterReturnToStopped()
+    {
+        bool throwOnRemove = true;
+        using var h = new TestHarness(onBeforeRemoveVirtualMic: () =>
+        {
+            if (throwOnRemove) throw new InvalidOperationException("remove failed");
+        });
+        var (_, peerId, _) = Start(h);
+        var ui = h.Controller;
+        var oldVmic = Output(h, "v");
+
+        ui.StopSend();
+        Until(() => ui.GetSnapshot().Mode == AppMode.Error && !ui.GetSnapshot().IsStopping);
+        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(oldVmic)?.Outcome);
+        Assert.AreEqual(1, oldVmic.StopCalls);
+        Assert.AreEqual(1, oldVmic.DisposeCalls);
+
+        throwOnRemove = false;
+        ui.ReturnToStoppedFromError();
+        var destAfterRecover = ui.GetSnapshot().Destinations.Single(d => d.Id == peerId);
+        Assert.AreNotEqual(CaptureState.Failed, destAfterRecover.RuntimeState);
+        Assert.IsNull(destAfterRecover.StatusText);
+
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        Assert.AreEqual(2, h.Outputs.Created.Count(o => o.DeviceId == "v"));
+        Assert.AreNotSame(oldVmic, Output(h, "v"));
+    }
+
+    [TestMethod]
+    public void R12_UnregisterExceptionAfterTimeoutClearsUnavailableWithoutBreakingNewState()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        bool blockAndThrow = true;
+        using var h = new TestHarness(onBeforeRemoveVirtualMic: () =>
+        {
+            if (blockAndThrow)
+            {
+                entered.Set();
+                release.Wait();
+                throw new InvalidOperationException("late remove failed");
+            }
+        });
+        var (_, peerId, _) = Start(h);
+        var ui = h.Controller;
+        var oldVmic = Output(h, "v");
+
+        try
+        {
+            ui.StopSend();
+            Await(entered);
+            blockAndThrow = false;
+
+            ui.StopAll();
+            Until(() => oldVmic.StopCalls == 1 && oldVmic.DisposeCalls == 1);
+
+            h.Clock.AdvanceMs(5000);
+            Until(() => !ui.GetSnapshot().IsStopping);
+            Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
+            Assert.AreEqual(StopResult.Timeout, ui.GetStopResult(oldVmic));
+
+            ui.ReturnToStoppedFromError();
+            ui.StartCheck();
+            ui.WaitForReconcileIdle();
+            Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+
+            // Still unavailable before the stuck removal returns.
+            Assert.IsFalse(ui.ReselectDestination(peerId, Mic("v")).Succeeded);
+
+            // Unblock so removal throws after timeout -> unavailable clears, new state stays Checking.
+            release.Set();
+            Until(() => ui.ReselectDestination(peerId, Mic("v")).Succeeded);
+            Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+
+            ui.StartSend();
+            ui.WaitForReconcileIdle();
+            Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+            Assert.AreEqual(2, h.Outputs.Created.Count(o => o.DeviceId == "v"));
         }
         finally { release.Set(); }
     }
