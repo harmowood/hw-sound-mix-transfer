@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="HwSoundMix.M3.Acceptance.Tests" />
     <InternalsVisibleTo Include="HwSoundMix.App.Core.Tests" />
     <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
     <ProjectReference Include="../HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
