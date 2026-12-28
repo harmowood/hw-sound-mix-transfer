@@ -164,7 +164,8 @@ public sealed partial class AppController : IDisposable
             if (mode != AppMode.Stopped)
                 return;
 
-            powerResumeSeen = false;
+            if (resumeAutomaticSeen || resumeSuspendSeen)
+                startedSinceResume = true;
             BeginSessionLocked();
             mode = AppMode.Checking;
             isStarting = true;
@@ -184,7 +185,8 @@ public sealed partial class AppController : IDisposable
             if (mode is not (AppMode.Stopped or AppMode.Checking))
                 return;
 
-            powerResumeSeen = false;
+            if (resumeAutomaticSeen || resumeSuspendSeen)
+                startedSinceResume = true;
             bool fromStopped = mode == AppMode.Stopped;
             if (fromStopped) BeginSessionLocked();
             sending = new TransferPermit(all);

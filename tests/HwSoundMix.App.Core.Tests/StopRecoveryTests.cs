@@ -2492,4 +2492,93 @@ public sealed class StopRecoveryTests
         Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
         Assert.AreEqual(1, vmic.StopCalls);
     }
+
+    [TestMethod]
+    public async Task C13_R1_SuspendWhileOverlayLoadingDoesNotLeaveOverlayStuckLoading()
+    {
+        using var fetchEntered = new ManualResetEventSlim();
+        using var releaseFetch = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        h.SourceCatalog.Microphones.Add(new("m2", "m2"));
+        h.SourceCatalog.GetMicrophonesEntered = fetchEntered;
+        h.SourceCatalog.BlockInGetMicrophones = releaseFetch;
+        Start(h);
+        var ui = h.Controller;
+
+        try
+        {
+            ui.OpenAddSourceOverlay();
+            Await(fetchEntered);
+            Assert.IsTrue(ui.GetSnapshot().Overlay.IsLoading);
+
+            ui.OnPowerSuspend();
+            releaseFetch.Set();
+            await ui.WaitForIdleTasksAsync();
+
+            var snap = ui.GetSnapshot();
+            Assert.IsFalse(snap.Overlay.IsLoading);
+            Assert.AreEqual(OverlayKind.None, snap.Overlay.Kind);
+        }
+        finally
+        {
+            releaseFetch.Set();
+            h.SourceCatalog.GetMicrophonesEntered = null;
+            h.SourceCatalog.BlockInGetMicrophones = null;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(PowerResumeKind.Automatic, PowerResumeKind.Suspend)]
+    [DataRow(PowerResumeKind.Suspend, PowerResumeKind.Automatic)]
+    public void C13_R2_SecondResumeKindAfterManualStartDoesNotStopButSameKindDoes(
+        PowerResumeKind firstKind, PowerResumeKind secondKind)
+    {
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+
+        // Suspend -> first resume kind -> stop completes -> user manually starts.
+        ui.OnPowerSuspend();
+        ui.OnPowerResume(firstKind);
+        ui.WaitForReconcileIdle();
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        var activeVmic = Output(h, "v");
+
+        // The other kind from the same resume wave arrives late: must NOT stop.
+        ui.OnPowerResume(secondKind);
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        Assert.AreEqual(0, activeVmic.StopCalls);
+
+        // The already-seen kind arriving again after manual start is a new resume without suspend: MUST stop all.
+        ui.OnPowerResume(firstKind);
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, activeVmic.StopCalls);
+    }
+
+    [TestMethod]
+    public void C13_R3_PowerRegistrationFailureReasonPersistsAcrossStopAllUntilRegistered()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        const string reason = "スリープ・復帰の通知を登録できませんでした（エラーコード: 5）。再登録するまで開始できません。";
+
+        ui.SetPowerNotificationRegistrationFailed(reason);
+        Assert.AreEqual(reason, ui.GetSnapshot().Notice);
+        Assert.IsFalse(ui.GetSnapshot().CanStartSend);
+
+        // StopAll must NOT clear the registration failure reason while still unregistered.
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(reason, ui.GetSnapshot().Notice);
+        Assert.IsFalse(ui.GetSnapshot().CanStartSend);
+
+        // Once registration succeeds, the reason clears and start is allowed again.
+        ui.SetPowerNotificationRegistered();
+        Assert.IsNull(ui.GetSnapshot().Notice);
+        Assert.IsTrue(ui.GetSnapshot().CanStartSend);
+    }
 }

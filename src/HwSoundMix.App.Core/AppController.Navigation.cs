@@ -1275,7 +1275,7 @@ public sealed partial class AppController
             CanOpenSettings: !overlayOpen && mode != AppMode.Error,
             presetName,
             [.. presetNames],
-            notice,
+            powerNotificationBlocked ? (powerNotificationError ?? notice) : notice,
             overlaySnap,
             focus);
     }

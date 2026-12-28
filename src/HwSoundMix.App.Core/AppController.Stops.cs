@@ -51,9 +51,12 @@ public sealed partial class AppController
     private long lastMonitorTicks;
     private volatile bool monitorHeartbeatActive;
     private bool powerSuspended;
-    private bool powerResumeSeen;
+    private bool resumeAutomaticSeen;
+    private bool resumeSuspendSeen;
+    private bool startedSinceResume;
     private bool powerStopPending;
     private bool powerNotificationBlocked;
+    private string? powerNotificationError;
     private bool isShuttingDown;
     private BlockingCollection<Action> registration = new();
 
@@ -123,6 +126,14 @@ public sealed partial class AppController
     private bool IsMonitorGapExceeded() =>
         monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency;
 
+    private void DiscardPendingCatalogLocked()
+    {
+        catalogRequestGen++;
+        relationRequestGen++;
+        if (overlayKind is not (OverlayKind.None or OverlayKind.Settings))
+            CloseOverlayLocked(restorePreFocus: true);
+    }
+
     private void TriggerWatchdogGapStopLocked()
     {
         all.Revoke();
@@ -130,8 +141,7 @@ public sealed partial class AppController
         if (disposed || mode == AppMode.Error) return;
         powerStopPending = true;
         if (mode == AppMode.Stopped && isStopping) return;
-        catalogRequestGen++;
-        relationRequestGen++;
+        DiscardPendingCatalogLocked();
         StopAllLocked(clearNotice: false, bumpPresetGen: true);
     }
 
@@ -161,6 +171,7 @@ public sealed partial class AppController
         {
             if (disposed) return;
             powerNotificationBlocked = true;
+            powerNotificationError = reason;
             notice = reason;
         }
     }
@@ -170,7 +181,10 @@ public sealed partial class AppController
         lock (stateLock)
         {
             if (disposed || isShuttingDown) return;
+            if (string.Equals(notice, powerNotificationError, StringComparison.Ordinal))
+                notice = null;
             powerNotificationBlocked = false;
+            powerNotificationError = null;
         }
     }
 
@@ -190,13 +204,14 @@ public sealed partial class AppController
             if (disposed) return;
             bool alreadySuspended = powerSuspended;
             powerSuspended = true;
-            powerResumeSeen = false;
+            resumeAutomaticSeen = false;
+            resumeSuspendSeen = false;
+            startedSinceResume = false;
             if (alreadySuspended) return;
 
             all.Revoke();
             monitorHeartbeatActive = false;
-            catalogRequestGen++;
-            relationRequestGen++;
+            DiscardPendingCatalogLocked();
             presetRequestGen++;
 
             if (mode == AppMode.Error) return;
@@ -216,27 +231,62 @@ public sealed partial class AppController
         lock (stateLock)
         {
             if (disposed || isShuttingDown) return;
-            if (powerResumeSeen && !powerSuspended) return;
 
-            bool wasSuspended = powerSuspended;
-            powerSuspended = false;
-            powerResumeSeen = true;
+            bool thisKindSeen = kind == PowerResumeKind.Automatic ? resumeAutomaticSeen : resumeSuspendSeen;
+            bool otherKindSeen = kind == PowerResumeKind.Automatic ? resumeSuspendSeen : resumeAutomaticSeen;
 
-            catalogRequestGen++;
-            relationRequestGen++;
+            if (powerSuspended)
+            {
+                powerSuspended = false;
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                startedSinceResume = false;
+
+                DiscardPendingCatalogLocked();
+                presetRequestGen++;
+
+                long now = clock.GetTimestamp();
+                foreach (var p in parts.ToArray())
+                    if (p.Deadline is long deadline && now >= deadline)
+                        CollectLocked(p, now);
+                return;
+            }
+
+            // Same resume wave before manual start: ignore duplicates / second kind.
+            if (!startedSinceResume && (thisKindSeen || otherKindSeen))
+            {
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                return;
+            }
+
+            // Other kind from the same resume wave arriving late after manual start: do not stop.
+            if (startedSinceResume && !thisKindSeen && otherKindSeen)
+            {
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                return;
+            }
+
+            // New resume without prior suspend (either first ever, or already-seen kind repeating after manual start).
+            resumeAutomaticSeen = kind == PowerResumeKind.Automatic;
+            resumeSuspendSeen = kind == PowerResumeKind.Suspend;
+            startedSinceResume = false;
+
+            DiscardPendingCatalogLocked();
             presetRequestGen++;
 
-            long now = clock.GetTimestamp();
+            long ts = clock.GetTimestamp();
             foreach (var p in parts.ToArray())
-                if (p.Deadline is long deadline && now >= deadline)
-                    CollectLocked(p, now);
+                if (p.Deadline is long deadline && ts >= deadline)
+                    CollectLocked(p, ts);
 
-            if (!wasSuspended && mode != AppMode.Error && !(mode == AppMode.Stopped && (isStopping || parts.Count == 0)))
+            if (mode != AppMode.Error && !(mode == AppMode.Stopped && (isStopping || parts.Count == 0)))
             {
                 powerStopPending = true;
                 StopAllLocked(clearNotice: false, bumpPresetGen: true);
             }
-            else if (!wasSuspended && isStopping)
+            else if (isStopping)
             {
                 powerStopPending = true;
             }
