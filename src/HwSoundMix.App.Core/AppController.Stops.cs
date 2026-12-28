@@ -31,6 +31,7 @@ public sealed partial class AppController
         public volatile bool QueueStopped;
         public Exception? StartError;
         public volatile Completion? Finished;
+        public CaptureStatus? FinalStatus;
         public bool QueueCheckedAfterStop;
         public Exception? QueueError;
     }
@@ -46,7 +47,23 @@ public sealed partial class AppController
     private TransferPermit all = new(), sending = new();
     private bool recordingWarning;
     private bool shutdown;
+    private readonly bool enableMonitorGapStop;
+    private long lastMonitorTicks;
+    private long monitorSessionId;
+    private long gapDetectedSessionId;
+    private volatile bool monitorHeartbeatActive;
+    private bool powerSuspended;
+    private bool resumeAutomaticSeen;
+    private bool resumeSuspendSeen;
+    private bool startedSinceResume;
+    private bool powerStopPending;
+    private bool powerNotificationBlocked;
+    private string? powerNotificationError;
+    private bool isShuttingDown;
     private BlockingCollection<Action> registration = new();
+
+    private bool CanStartByPowerLocked =>
+        !isShuttingDown && !powerNotificationBlocked && !powerSuspended && !powerStopPending;
 
     private static Thread Launch(string name, ThreadStart work)
     {
@@ -97,9 +114,217 @@ public sealed partial class AppController
 
     private void BeginSessionLocked()
     {
-        all = new TransferPermit();
+        long session = Interlocked.Increment(ref monitorSessionId);
+        Volatile.Write(ref lastMonitorTicks, clock.GetTimestamp());
+        monitorHeartbeatActive = enableMonitorGapStop;
+        all = enableMonitorGapStop
+            ? new TransferPermit(
+                gapExceeded: IsMonitorGapExceeded,
+                onGapDetected: () =>
+                {
+                    RecordGapDetected(session);
+                    monitorWake.Set();
+                })
+            : new TransferPermit();
         all.TryActivate();
         recordingWarning = false;
+    }
+
+    private void RecordGapDetected(long session)
+    {
+        long prev;
+        do
+        {
+            prev = Volatile.Read(ref gapDetectedSessionId);
+            if (prev >= session) return;
+        } while (Interlocked.CompareExchange(ref gapDetectedSessionId, session, prev) != prev);
+    }
+
+    private bool IsMonitorGapExceeded() =>
+        monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency;
+
+    private int PollMonitorLocked(long now)
+    {
+        if (monitorHeartbeatActive)
+        {
+            long currentSession = Volatile.Read(ref monitorSessionId);
+            bool detectedByTransfer = Volatile.Read(ref gapDetectedSessionId) == currentSession;
+            long elapsed = now - Volatile.Read(ref lastMonitorTicks);
+            if (detectedByTransfer || elapsed >= clock.Frequency)
+                TriggerWatchdogGapStopLocked();
+            else
+                Volatile.Write(ref lastMonitorTicks, now);
+        }
+
+        int delay = 50;
+        foreach (var p in parts.ToArray())
+        {
+            if (p.Deadline is not long deadline) continue;
+            if (now >= deadline) CollectLocked(p, now);
+            else delay = Math.Min(delay, 1 + (int)((deadline - now) * 1000 / clock.Frequency));
+        }
+        return delay;
+    }
+
+    private void DiscardPendingCatalogLocked()
+    {
+        catalogRequestGen++;
+        relationRequestGen++;
+        if (overlayKind is not (OverlayKind.None or OverlayKind.Settings))
+            CloseOverlayLocked(restorePreFocus: true);
+    }
+
+    private void TriggerWatchdogGapStopLocked()
+    {
+        all.Revoke();
+        monitorHeartbeatActive = false;
+        if (disposed || mode == AppMode.Error) return;
+        powerStopPending = true;
+        if (mode == AppMode.Stopped && isStopping) return;
+        DiscardPendingCatalogLocked();
+        StopAllLocked(clearNotice: false, bumpPresetGen: true);
+    }
+
+    internal void CheckMonitorNow()
+    {
+        lock (stateLock)
+        {
+            if (shutdown || disposed) return;
+            PollMonitorLocked(clock.GetTimestamp());
+        }
+    }
+
+    public bool IsPowerNotificationRegistrationFailed
+    {
+        get { lock (stateLock) return powerNotificationBlocked && powerNotificationError is not null; }
+    }
+
+    public void SetPowerNotificationRegistrationFailed(string reason)
+    {
+        lock (stateLock)
+        {
+            if (disposed) return;
+            powerNotificationBlocked = true;
+            powerNotificationError = reason;
+            notice = reason;
+        }
+    }
+
+    public void SetPowerNotificationRegistered()
+    {
+        lock (stateLock)
+        {
+            if (disposed || isShuttingDown) return;
+            if (string.Equals(notice, powerNotificationError, StringComparison.Ordinal))
+                notice = null;
+            powerNotificationBlocked = false;
+            powerNotificationError = null;
+        }
+    }
+
+    public void BeginShutdown()
+    {
+        lock (stateLock)
+        {
+            isShuttingDown = true;
+            powerNotificationBlocked = true;
+        }
+    }
+
+    public void OnPowerSuspend()
+    {
+        lock (stateLock)
+        {
+            if (disposed) return;
+            bool alreadySuspended = powerSuspended;
+            powerSuspended = true;
+            resumeAutomaticSeen = false;
+            resumeSuspendSeen = false;
+            startedSinceResume = false;
+            if (alreadySuspended) return;
+
+            all.Revoke();
+            monitorHeartbeatActive = false;
+            DiscardPendingCatalogLocked();
+            presetRequestGen++;
+
+            if (mode == AppMode.Error) return;
+            if (mode == AppMode.Stopped && (isStopping || parts.Count == 0))
+            {
+                if (isStopping) powerStopPending = true;
+                return;
+            }
+
+            powerStopPending = true;
+            StopAllLocked(clearNotice: false, bumpPresetGen: true);
+        }
+    }
+
+    public void OnPowerResume(PowerResumeKind kind)
+    {
+        lock (stateLock)
+        {
+            if (disposed || isShuttingDown) return;
+
+            bool thisKindSeen = kind == PowerResumeKind.Automatic ? resumeAutomaticSeen : resumeSuspendSeen;
+            bool otherKindSeen = kind == PowerResumeKind.Automatic ? resumeSuspendSeen : resumeAutomaticSeen;
+
+            if (powerSuspended)
+            {
+                powerSuspended = false;
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                startedSinceResume = false;
+
+                DiscardPendingCatalogLocked();
+                presetRequestGen++;
+
+                long now = clock.GetTimestamp();
+                foreach (var p in parts.ToArray())
+                    if (p.Deadline is long deadline && now >= deadline)
+                        CollectLocked(p, now);
+                return;
+            }
+
+            // Same resume wave before manual start: ignore duplicates / second kind.
+            if (!startedSinceResume && (thisKindSeen || otherKindSeen))
+            {
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                return;
+            }
+
+            // Other kind from the same resume wave arriving late after manual start: do not stop.
+            if (startedSinceResume && !thisKindSeen && otherKindSeen)
+            {
+                if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
+                else resumeSuspendSeen = true;
+                return;
+            }
+
+            // New resume without prior suspend (either first ever, or already-seen kind repeating after manual start).
+            resumeAutomaticSeen = kind == PowerResumeKind.Automatic;
+            resumeSuspendSeen = kind == PowerResumeKind.Suspend;
+            startedSinceResume = false;
+
+            DiscardPendingCatalogLocked();
+            presetRequestGen++;
+
+            long ts = clock.GetTimestamp();
+            foreach (var p in parts.ToArray())
+                if (p.Deadline is long deadline && ts >= deadline)
+                    CollectLocked(p, ts);
+
+            if (mode != AppMode.Error && !(mode == AppMode.Stopped && (isStopping || parts.Count == 0)))
+            {
+                powerStopPending = true;
+                StopAllLocked(clearNotice: false, bumpPresetGen: true);
+            }
+            else if (isStopping)
+            {
+                powerStopPending = true;
+            }
+        }
     }
 
     private Part ReserveLocked(PartKind kind, int id = 0, int version = 0, TransferPermit? parent = null)
@@ -166,9 +391,11 @@ public sealed partial class AppController
                     }
                     else if (p.QueueError != null && result.Outcome == StopOutcome.Succeeded)
                         result = StopResult.Failure(p.QueueError);
+                    p.FinalStatus = TryReadTerminalStatus(input);
                     break;
                 case IOutputHandle output:
                     result = output.Stop();
+                    p.FinalStatus = TryReadTerminalStatus(output);
                     break;
                 case IRecordingHandle recording:
                     result = recording.Stop();
@@ -206,17 +433,11 @@ public sealed partial class AppController
     {
         while (true)
         {
-            int delay = 50;
+            int delay;
             lock (stateLock)
             {
                 if (shutdown) return;
-                long now = clock.GetTimestamp();
-                foreach (var p in parts.ToArray())
-                {
-                    if (p.Deadline is not long deadline) continue;
-                    if (now >= deadline) CollectLocked(p, now);
-                    else delay = Math.Min(delay, 1 + (int)((deadline - now) * 1000 / clock.Frequency));
-                }
+                delay = PollMonitorLocked(clock.GetTimestamp());
             }
             monitorWake.WaitOne(delay);
         }
@@ -239,6 +460,14 @@ public sealed partial class AppController
         p.Stop.Set();
         if (p.Handle is not null) results.AddOrUpdate(p.Handle, new(result));
         p.Done.TrySetResult();
+
+        if (p.FinalStatus is { State: CaptureState.Lost or CaptureState.Failed } terminal)
+        {
+            if (p.Kind == PartKind.Capture)
+                ApplyCaptureTerminalStateLocked(p.Id, p.Version, terminal);
+            else if (p.Kind == PartKind.Output)
+                ApplyOutputTerminalStateLocked(p.Id, p.Version, terminal);
+        }
 
         if (result.Outcome != StopOutcome.Succeeded)
         {
@@ -274,6 +503,7 @@ public sealed partial class AppController
         if (isStopping && parts.Count == 0)
         {
             isStopping = false;
+            powerStopPending = false;
             stopping?.TrySetResult();
             stopping = null;
         }
@@ -283,6 +513,7 @@ public sealed partial class AppController
     private void StopEverythingLocked()
     {
         all.Revoke();
+        monitorHeartbeatActive = false;
         isStopping = true;
         stopping ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
         activeStopTask = stopping.Task;
@@ -533,6 +764,17 @@ public sealed partial class AppController
                             return;
                         }
                     }
+                    var preStatus = handle.Status;
+                    if (preStatus.State is CaptureState.Lost or CaptureState.Failed)
+                    {
+                        lock (stateLock)
+                        {
+                            ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, preStatus);
+                            if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
+                            MarkTopologyChangedLocked();
+                        }
+                        return;
+                    }
                     var id = plan.Engine.AddOutput(handle.Queue);
                     var status = handle.Status;
                     lock (stateLock)
@@ -555,5 +797,68 @@ public sealed partial class AppController
             });
         }
         return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+
+    private static CaptureStatus? TryReadTerminalStatus(ICaptureHandle input)
+    {
+        try
+        {
+            var st = input.Status;
+            return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static CaptureStatus? TryReadTerminalStatus(IOutputHandle output)
+    {
+        try
+        {
+            var st = output.Status;
+            return st.State is CaptureState.Lost or CaptureState.Failed ? st : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ApplyCaptureTerminalStateLocked(int sourceId, int instanceVersion, CaptureStatus st)
+    {
+        SourceEntry? src = sources.FirstOrDefault(s => s.Id == sourceId);
+        if (src is null || src.InstanceVersion != instanceVersion)
+            return;
+
+        if (src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+        {
+            src.RuntimeState = st.State;
+            src.ErrorCode = st.ErrorCode;
+        }
+
+        if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
+            m.Reset();
+        if (listening.Kind == ListeningKind.Cell && listening.SourceId == sourceId)
+            listening = ListeningTarget.None;
+    }
+
+    private void ApplyOutputTerminalStateLocked(int destId, int instanceVersion, CaptureStatus st)
+    {
+        DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
+        if (dest is null || dest.InstanceVersion != instanceVersion)
+            return;
+
+        if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+        {
+            dest.RuntimeState = st.State;
+            dest.ErrorCode = st.ErrorCode;
+        }
+
+        if (destMeters.TryGetValue(destId, out MeterTracker? m))
+            m.Reset();
+        if (dest.Kind == DestinationKind.Ear ||
+            (listening.Kind != ListeningKind.None && listening.DestinationId == destId))
+            listening = ListeningTarget.None;
     }
 }

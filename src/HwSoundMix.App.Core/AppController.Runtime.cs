@@ -527,10 +527,17 @@ public sealed partial class AppController
                 h => ((ICaptureHandle)h).Start())) return false;
 
             var handle = (ICaptureHandle)p.Handle!;
-            var state = handle.Status.State;
+            var status = handle.Status;
             lock (stateLock)
             {
                 if (p.Cancelled) return false;
+                if (status.State is CaptureState.Lost or CaptureState.Failed)
+                {
+                    ApplyCaptureTerminalStateLocked(ds.Id, ds.InstanceVersion, status);
+                    RequestLocked(p, clock.GetTimestamp());
+                    MarkTopologyChangedLocked();
+                    return false;
+                }
                 if (!IsSourceStillDesired(plan.StartEpoch, ds))
                 {
                     RequestLocked(p, clock.GetTimestamp());
@@ -545,7 +552,7 @@ public sealed partial class AppController
                 if (!p.Cancelled && IsSourceStillDesired(plan.StartEpoch, ds))
                 {
                     runtimeCaptures[ds.Id] = new RuntimeCapture(handle, id, ds.InstanceVersion);
-                    sources.First(x => x.Id == ds.Id).RuntimeState = state;
+                    sources.First(x => x.Id == ds.Id).RuntimeState = status.State;
                     published = true;
                 }
                 else if (!p.Cancelled)
