@@ -24,6 +24,9 @@ public sealed partial class AppController
         public DestinationTarget? Target;
         public OutputId? Output;
         public bool Cancelled, Detached;
+        public bool UnregisterPending;
+        public long UnregisteredAt;
+        public Exception? UnregisterError;
         public long? Deadline;
         public volatile bool QueueStopped;
         public Exception? StartError;
@@ -185,7 +188,7 @@ public sealed partial class AppController
         lock (stateLock)
         {
             CollectLocked(p, p.Finished.At);
-            if (result.Outcome == StopOutcome.Succeeded && unavailable.Remove(p))
+            if (result.Outcome == StopOutcome.Succeeded && !p.UnregisterPending && unavailable.Remove(p))
                 RefreshOverlayCandidateStatesLocked();
         }
     }
@@ -223,8 +226,15 @@ public sealed partial class AppController
     {
         if (!parts.Contains(p) || p.Deadline is not long deadline) return;
         var finished = p.Finished;
-        if (finished is null && now < deadline) return;
-        StopResult result = finished != null && finished.At <= deadline ? finished.Result : StopResult.Timeout;
+        bool complete = finished is not null && !p.UnregisterPending;
+        if (!complete && now < deadline) return;
+        StopResult result;
+        if (!complete || Math.Max(finished!.At, p.UnregisteredAt) > deadline)
+            result = StopResult.Timeout;
+        else if (p.UnregisterError is not null && finished.Result.Outcome == StopOutcome.Succeeded)
+            result = StopResult.Failure(p.UnregisterError);
+        else
+            result = finished.Result;
         parts.Remove(p);
         p.Stop.Set();
         if (p.Handle is not null) results.AddOrUpdate(p.Handle, new(result));
@@ -233,12 +243,13 @@ public sealed partial class AppController
         if (result.Outcome != StopOutcome.Succeeded)
         {
             int code = result.ErrorCode ?? unchecked((int)0x80004005);
-            if (p.Kind is PartKind.Output or PartKind.Recording)
+            bool outputConfirmed = p.Finished?.Result.Outcome == StopOutcome.Succeeded && !p.UnregisterPending;
+            if (p.Kind is PartKind.Output or PartKind.Recording && !outputConfirmed)
             {
                 unavailable.Add(p);
                 MarkUnavailableLocked();
             }
-            if (p.Kind == PartKind.Capture && p.QueueStopped)
+            if (p.Kind == PartKind.Capture && p.QueueStopped && !p.UnregisterPending && p.UnregisterError is null)
                 MarkSourceRowFailed(p.Id, p.Version, code);
             else
             {
@@ -246,6 +257,10 @@ public sealed partial class AppController
                 TriggerEngineFailure(code, "停止の処理に失敗しました。停止中に戻してからやり直してください。",
                     p.Kind == PartKind.Output);
             }
+        }
+        else if (p.Detached && p.Kind == PartKind.Output)
+        {
+            RefreshOverlayCandidateStatesLocked();
         }
         UpdateStopIndicatorsLocked();
     }
@@ -444,6 +459,7 @@ public sealed partial class AppController
                 p.Prepared.TrySetResult();
                 continue;
             }
+            p.UnregisterPending = true;
             RequestLocked(p, now, signal: false);
             removed.Add(p);
         }
@@ -457,6 +473,7 @@ public sealed partial class AppController
 
     private void RemoveOutputs(MixEngine owner, List<Part> removed)
     {
+        Exception? error = null;
         try
         {
             if (removed.Any(p => p.Target?.Kind == DestinationKind.VirtualMic))
@@ -469,8 +486,29 @@ public sealed partial class AppController
                     if (owner == engine) registeredEngineOutputs.Remove(id);
             }
         }
+        catch (Exception ex)
+        {
+            error = ex;
+            throw;
+        }
         finally
         {
+            long at = clock.GetTimestamp();
+            lock (stateLock)
+            {
+                foreach (var p in removed)
+                {
+                    p.UnregisterPending = false;
+                    p.UnregisteredAt = at;
+                    if (error is not null) p.UnregisterError ??= error;
+                    if (p.Finished is not null)
+                    {
+                        CollectLocked(p, Math.Max(p.Finished.At, at));
+                        if (p.Finished.Result.Outcome == StopOutcome.Succeeded && unavailable.Remove(p))
+                            RefreshOverlayCandidateStatesLocked();
+                    }
+                }
+            }
             foreach (var p in removed) p.Stop.Set();
         }
     }

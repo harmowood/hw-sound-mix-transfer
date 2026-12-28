@@ -186,6 +186,7 @@ internal sealed class FakeEngineTimer : IEngineTimer
 
     public ManualResetEventSlim? StopEntered { get; set; }
     public ManualResetEventSlim? BlockInStop { get; set; }
+    public Exception? ThrowOnSignalStop { get; set; }
 
     public void SignalStop()
     {
@@ -196,6 +197,10 @@ internal sealed class FakeEngineTimer : IEngineTimer
             stopSignaled = true;
             Monitor.PulseAll(sync);
         }
+        Exception? ex = ThrowOnSignalStop;
+        ThrowOnSignalStop = null;
+        if (ex is not null)
+            throw ex;
     }
 
     public void Dispose()
