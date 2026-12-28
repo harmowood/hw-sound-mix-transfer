@@ -14,6 +14,7 @@
   <Project Path="tests/HwSoundMix.Capture.Tests/HwSoundMix.Capture.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Engine.Check/HwSoundMix.Engine.Check.csproj" />
   <Project Path="tests/HwSoundMix.Engine.Tests/HwSoundMix.Engine.Tests.csproj" />
+  <Project Path="tests/driver-install/Probe/Probe.csproj" />
   <Project Path="tests/driver-install/Recorder/Recorder.csproj" />
   <Project Path="tests/HwSoundMix.M2.Acceptance.Tests/HwSoundMix.M2.Acceptance.Tests.csproj" />
   <Project Path="tests/HwSoundMix.MicLink.Tests/HwSoundMix.MicLink.Tests.csproj" />
