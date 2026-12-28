@@ -632,16 +632,20 @@ public sealed partial class AppController
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, v.Id, StringComparison.OrdinalIgnoreCase));
+                bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, v.Id);
 
-                bool canSelect = added is null && !atLimit;
-                string? reason = added is not null
-                    ? $"「{added.Name}」として使用中"
+                bool canSelect = added is null && !atLimit && !isUnavailable;
+                string? reason = isUnavailable
+                    ? UnavailableMessage(DestinationKind.VirtualMic)
+                    : added is not null ? $"「{added.Name}」として使用中"
                     : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
                     CandidateKey: $"vmic:{v.Id}",
                     DisplayName: v.Name,
-                    DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText: isUnavailable
+                        ? UnavailableMessage(DestinationKind.VirtualMic)
+                        : added is not null ? $"「{added.Name}」として使用中" : null,
                     IsMicrophone: false,
                     IsApp: false,
                     IsVirtualMic: true,
@@ -664,17 +668,21 @@ public sealed partial class AppController
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, p.Id, StringComparison.OrdinalIgnoreCase));
+                bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, p.Id);
 
-                bool canSelect = added is null && !atLimit && !earExists;
-                string? reason = added is not null
-                    ? $"「{added.Name}」として使用中"
+                bool canSelect = added is null && !atLimit && !earExists && !isUnavailable;
+                string? reason = isUnavailable
+                    ? UnavailableMessage(DestinationKind.Ear)
+                    : added is not null ? $"「{added.Name}」として使用中"
                     : earExists ? "「自分の耳」は1列だけ追加できます。"
                     : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
                     CandidateKey: $"ear:{p.Id}",
                     DisplayName: p.Name,
-                    DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText: isUnavailable
+                        ? UnavailableMessage(DestinationKind.Ear)
+                        : added is not null ? $"「{added.Name}」として使用中" : null,
                     IsMicrophone: false,
                     IsApp: false,
                     IsVirtualMic: false,
@@ -739,14 +747,20 @@ public sealed partial class AppController
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
-                bool canSelect = added is null && !dstLimit;
+                bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, c.DeviceId);
+                bool canSelect = added is null && !dstLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
-                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText = isUnavailable
+                        ? UnavailableMessage(DestinationKind.VirtualMic)
+                        : added is not null ? $"「{added.Name}」として使用中" : null,
                     CanSelect = canSelect,
-                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
+                    DisabledReason = isUnavailable
+                        ? UnavailableMessage(DestinationKind.VirtualMic)
+                        : added is not null ? $"「{added.Name}」として使用中"
+                        : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
             }
             else if (c.IsPlaybackDevice)
@@ -754,15 +768,19 @@ public sealed partial class AppController
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
-                bool canSelect = added is null && !dstLimit && !earExists;
+                bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, c.DeviceId);
+                bool canSelect = added is null && !dstLimit && !earExists && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
-                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText = isUnavailable
+                        ? UnavailableMessage(DestinationKind.Ear)
+                        : added is not null ? $"「{added.Name}」として使用中" : null,
                     CanSelect = canSelect,
-                    DisabledReason = added is not null
-                        ? $"「{added.Name}」として使用中"
+                    DisabledReason = isUnavailable
+                        ? UnavailableMessage(DestinationKind.Ear)
+                        : added is not null ? $"「{added.Name}」として使用中"
                         : earExists ? "「自分の耳」は1列だけ追加できます。"
                         : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
@@ -1270,10 +1288,10 @@ public sealed partial class AppController
 
     private string? BuildDestStatusText(DestinationEntry d)
     {
-        if (IsUnavailableLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
-            return d.Kind == DestinationKind.Ear
-                ? "前の出力の終了を確認できません。再生機器を確認し、終了後に選び直してください"
-                : "前の出力の終了を確認できません。相手側を確認し、終了後に選び直してください";
+        string? devId = d.Target.DeviceId ?? d.Target.SavedDeviceId;
+        if (IsUnconfirmedLocked(d.Kind, devId) ||
+            (d.RuntimeState == CaptureState.Failed && IsUnavailableLocked(d.Kind, devId)))
+            return UnavailableMessage(d.Kind);
         if (!d.Target.IsAssigned)
             return "機器を選んでください";
 

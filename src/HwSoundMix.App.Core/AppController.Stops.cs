@@ -185,8 +185,8 @@ public sealed partial class AppController
         lock (stateLock)
         {
             CollectLocked(p, p.Finished.At);
-            if (result.Outcome == StopOutcome.Succeeded)
-                unavailable.Remove(p);
+            if (result.Outcome == StopOutcome.Succeeded && unavailable.Remove(p))
+                RefreshOverlayCandidateStatesLocked();
         }
     }
 
@@ -226,6 +226,7 @@ public sealed partial class AppController
         if (finished is null && now < deadline) return;
         StopResult result = finished != null && finished.At <= deadline ? finished.Result : StopResult.Timeout;
         parts.Remove(p);
+        p.Stop.Set();
         if (p.Handle is not null) results.AddOrUpdate(p.Handle, new(result));
         p.Done.TrySetResult();
 
@@ -383,15 +384,24 @@ public sealed partial class AppController
     private static bool SameEndpoint(Part p, DestinationKind kind, string? id) =>
         p.Target?.Kind == kind && string.Equals(p.Target.DeviceId, id, StringComparison.OrdinalIgnoreCase);
 
+    private bool IsUnconfirmedLocked(DestinationKind kind, string? id) =>
+        id != null && unavailable.Any(p => SameEndpoint(p, kind, id));
+
     private bool IsUnavailableLocked(DestinationKind kind, string? id) =>
-        id != null && (unavailable.Any(p => SameEndpoint(p, kind, id))
+        id != null && (IsUnconfirmedLocked(kind, id)
             || parts.Any(p => p.Detached && SameEndpoint(p, kind, id)));
+
+    private static string UnavailableMessage(DestinationKind kind) =>
+        kind == DestinationKind.Ear
+            ? "前の出力の終了を確認できません。再生機器を確認し、終了後に選び直してください"
+            : "前の出力の終了を確認できません。相手側を確認し、終了後に選び直してください";
 
     private void MarkUnavailableLocked()
     {
         foreach (var d in destinations)
-            if (IsUnavailableLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
+            if (IsUnconfirmedLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
                 d.RuntimeState = CaptureState.Failed;
+        RefreshOverlayCandidateStatesLocked();
     }
 
     // Called directly on a goal change, even when reconciliation is blocked.
@@ -402,7 +412,22 @@ public sealed partial class AppController
         long now = clock.GetTimestamp();
         foreach (var p in parts)
         {
-            if (p.Kind != PartKind.Output || p.Cancelled) continue;
+            if (p.Cancelled) continue;
+            if (p.Kind == PartKind.Capture)
+            {
+                if (p.Ready.IsSet) continue;
+                var s = sources.FirstOrDefault(x => x.Id == p.Id);
+                if (s != null && s.InstanceVersion == p.Version &&
+                    s.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                    mode is AppMode.Checking or AppMode.Sending)
+                    continue;
+                p.Cancelled = true;
+                p.Permit.Revoke();
+                p.Detached = true;
+                p.Prepared.TrySetResult();
+                continue;
+            }
+            if (p.Kind != PartKind.Output) continue;
             var d = destinations.FirstOrDefault(x => x.Id == p.Id);
             if (d != null && d.InstanceVersion == p.Version &&
                 d.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
@@ -432,16 +457,22 @@ public sealed partial class AppController
 
     private void RemoveOutputs(MixEngine owner, List<Part> removed)
     {
-        if (removed.Any(p => p.Target?.Kind == DestinationKind.VirtualMic))
-            onBeforeRemoveVirtualMic?.Invoke();
-        foreach (var p in removed)
+        try
         {
-            if (p.Output is not OutputId id) continue;
-            owner.RemoveOutput(id);
-            lock (stateLock)
-                if (owner == engine) registeredEngineOutputs.Remove(id);
+            if (removed.Any(p => p.Target?.Kind == DestinationKind.VirtualMic))
+                onBeforeRemoveVirtualMic?.Invoke();
+            foreach (var p in removed)
+            {
+                if (p.Output is not OutputId id) continue;
+                owner.RemoveOutput(id);
+                lock (stateLock)
+                    if (owner == engine) registeredEngineOutputs.Remove(id);
+            }
         }
-        foreach (var p in removed) p.Stop.Set();
+        finally
+        {
+            foreach (var p in removed) p.Stop.Set();
+        }
     }
 
     private bool RegisterOutput(ReconcilePlan plan, DesiredOutput dest, Part p, IOutputHandle handle)

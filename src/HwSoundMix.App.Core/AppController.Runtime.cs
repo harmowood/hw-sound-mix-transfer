@@ -267,8 +267,14 @@ public sealed partial class AppController
 
                 onBeforeReconcileStep?.Invoke();
 
-                try { ReconcileOnce(); }
-                catch (Exception e) { TriggerEngineFailure(e.HResult, "音声の設定に失敗しました。"); }
+                MixEngine? stepEngine = null;
+                try { ReconcileOnce(out stepEngine); }
+                catch (Exception e)
+                {
+                    lock (stateLock)
+                        if (stepEngine == null || stepEngine == engine)
+                            TriggerEngineFailure(e.HResult, "音声の設定に失敗しました。");
+                }
 
                 lock (stateLock)
                 {
@@ -282,8 +288,9 @@ public sealed partial class AppController
         }
     }
 
-    private void ReconcileOnce()
+    private void ReconcileOnce(out MixEngine? stepEngine)
     {
+        stepEngine = null;
         ReconcilePlan plan;
         lock (stateLock)
         {
@@ -295,6 +302,7 @@ public sealed partial class AppController
                 return;
 
             plan = CaptureReconcilePlanLocked();
+            stepEngine = plan.Engine;
         }
 
         // Fast-path: engine already running, same sources & outputs registered -> atomic SetRoutes per output!
@@ -466,13 +474,19 @@ public sealed partial class AppController
             var keep = runtimeCaptures.Values.Select(x => x.EngineSourceId).ToHashSet();
             orphaned = registeredEngineSources.Where(x => !keep.Contains(x)).ToArray();
         }
-        foreach (var id in orphaned)
+        try
         {
-            plan.Engine.RemoveSource(id);
-            lock (stateLock)
-                if (engine == plan.Engine) registeredEngineSources.Remove(id);
+            foreach (var id in orphaned)
+            {
+                plan.Engine.RemoveSource(id);
+                lock (stateLock)
+                    if (engine == plan.Engine) registeredEngineSources.Remove(id);
+            }
         }
-        foreach (var item in removed) item.Part.Stop.Set();
+        finally
+        {
+            foreach (var item in removed) item.Part.Stop.Set();
+        }
         foreach (var item in removed) item.Part.Done.Task.Wait();
         return IsPlanTopologyCurrent(plan);
     }
@@ -505,17 +519,28 @@ public sealed partial class AppController
                 }
             }
             var id = plan.Engine.AddSource(handle.Queue);
+            bool published = false;
             lock (stateLock)
             {
                 if (plan.Engine == engine) registeredEngineSources.Add(id);
-                if (p.Cancelled) return false;
-                if (!IsSourceStillDesired(plan.StartEpoch, ds))
+                if (!p.Cancelled && IsSourceStillDesired(plan.StartEpoch, ds))
+                {
+                    runtimeCaptures[ds.Id] = new RuntimeCapture(handle, id, ds.InstanceVersion);
+                    sources.First(x => x.Id == ds.Id).RuntimeState = state;
+                    published = true;
+                }
+                else if (!p.Cancelled)
                 {
                     RequestLocked(p, clock.GetTimestamp());
-                    return false;
                 }
-                runtimeCaptures[ds.Id] = new RuntimeCapture(handle, id, ds.InstanceVersion);
-                sources.First(x => x.Id == ds.Id).RuntimeState = state;
+            }
+            if (!published)
+            {
+                try { plan.Engine.RemoveSource(id); }
+                catch (ObjectDisposedException) { }
+                lock (stateLock)
+                    if (plan.Engine == engine) registeredEngineSources.Remove(id);
+                return false;
             }
             if (!IsPlanTopologyCurrent(plan)) return false;
         }
@@ -637,7 +662,9 @@ public sealed partial class AppController
         }
         catch (Exception ex)
         {
-            TriggerEngineFailure(ex.HResult, "自動音量調整の設定に失敗しました。");
+            lock (stateLock)
+                if (plan.Engine == engine)
+                    TriggerEngineFailure(ex.HResult, "自動音量調整の設定に失敗しました。");
         }
     }
 
