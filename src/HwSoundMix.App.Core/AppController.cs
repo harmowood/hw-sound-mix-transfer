@@ -9,7 +9,7 @@ public sealed partial class AppController : IDisposable
     private const string AppsUnsupportedMessage = "アプリの音を選ぶにはWindows 11が必要です";
 
     private readonly Lock stateLock = new();
-    private readonly Lock engineLifecycleLock = new();
+    private Lock engineLifecycleLock = new();
 
     private readonly Func<MixEngine> engineFactory;
     private readonly ICaptureFactory captureFactory;
@@ -44,7 +44,6 @@ public sealed partial class AppController : IDisposable
     private int nextRowColId = 1;
     private long startEpoch;
     private long topologyVersion;
-    private long stopSeq;
     private long catalogRequestGen;
     private long presetRequestGen;
     private long relationRequestGen;
@@ -139,6 +138,8 @@ public sealed partial class AppController : IDisposable
             IsBackground = true,
             Name = "HwSoundMix.App.Reconciler"
         };
+        StartEngineObservers();
+        monitorThread = Launch("Deadlines", MonitorStops);
         reconcilerThread.Start();
     }
 
@@ -159,6 +160,7 @@ public sealed partial class AppController : IDisposable
             if (mode != AppMode.Stopped)
                 return;
 
+            BeginSessionLocked();
             mode = AppMode.Checking;
             isStarting = true;
             isStoppingSend = false;
@@ -178,9 +180,11 @@ public sealed partial class AppController : IDisposable
                 return;
 
             bool fromStopped = mode == AppMode.Stopped;
+            if (fromStopped) BeginSessionLocked();
+            sending = new TransferPermit(all);
+            sending.TryActivate();
             mode = AppMode.Sending;
             isStarting = fromStopped || isStarting || !engineRunning;
-            isStoppingSend = false;
             notice = null;
             if (fromStopped)
                 startEpoch++;
@@ -198,6 +202,7 @@ public sealed partial class AppController : IDisposable
                 return;
 
             mode = AppMode.Checking;
+            sending.Revoke();
             isStoppingSend = true;
             notice = null;
             if (overlayKind != OverlayKind.None && focus.Area == FocusArea.StopSendingButton)
@@ -224,55 +229,34 @@ public sealed partial class AppController : IDisposable
         isStoppingSend = false;
         listening = ListeningTarget.None;
         startEpoch++;
-        long stopEpoch = startEpoch;
         topologyVersion++;
         if (bumpPresetGen)
             presetRequestGen++;
-        isStopping = true;
-        long myStopSeq = ++stopSeq;
         if (clearNotice)
             notice = null;
 
         ResetAllMetersLocked();
 
-        MixEngine engineToStop = engine;
-        var capturesToStop = runtimeCaptures
-            .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
-            .ToList();
-        var outputsToStop = runtimeOutputs
-            .Select(kv => (kv.Key, kv.Value.InstanceVersion, kv.Value.Handle))
-            .ToList();
-        runtimeCaptures.Clear();
-        runtimeOutputs.Clear();
-        lastSentRoutesByDest.Clear();
-        engineRunning = false;
-
-        Task prevStop = activeStopTask;
-        Task newStop = Task.Run(() => ExecuteStopAllAsync(prevStop, engineToStop, capturesToStop, outputsToStop, stopEpoch, myStopSeq));
-        activeStopTask = newStop;
+        StopEverythingLocked();
     }
 
     public void ReturnToStoppedFromError()
     {
         MixEngine oldEngine;
-        List<ICaptureHandle> oldCaptures;
-        List<IOutputHandle> oldOutputs;
-
         lock (stateLock)
         {
             if (disposed || mode != AppMode.Error || isStopping)
                 return;
 
             oldEngine = engine;
-            oldCaptures = runtimeCaptures.Values.Select(v => v.Handle).ToList();
-            oldOutputs = runtimeOutputs.Values.Select(v => v.Handle).ToList();
-            runtimeCaptures.Clear();
-            runtimeOutputs.Clear();
-            lastSentRoutesByDest.Clear();
             registeredEngineSources.Clear();
             registeredEngineOutputs.Clear();
-
+            registration.CompleteAdding();
+            registration = new();
+            engineLifecycleLock = new Lock();
             engine = engineFactory();
+            StartEngineObservers();
+            recordingWarning = false;
             engineRunning = false;
             lastAppliedAutoReduce = true;
 
@@ -294,14 +278,9 @@ public sealed partial class AppController : IDisposable
                 focus = new FocusTarget(FocusArea.AddSourceButton);
         }
 
-        // Dispose replaced components off stateLock (non-blocking for UI).
-        Task.Run(() =>
+        Launch("ReleaseEngine", () =>
         {
             try { oldEngine.Dispose(); } catch { }
-            foreach (ICaptureHandle c in oldCaptures)
-                try { c.Dispose(); } catch { }
-            foreach (IOutputHandle o in oldOutputs)
-                try { o.Dispose(); } catch { }
         });
     }
 
@@ -621,6 +600,9 @@ public sealed partial class AppController : IDisposable
             DestinationEntry? entry = destinations.FirstOrDefault(d => d.Id == destId);
             if (entry is null)
                 return new ActionResult(false, "送り先が見つかりません。");
+
+            if (IsUnavailableLocked(device.Kind, device.Id))
+                return new ActionResult(false, UnavailableMessage(device.Kind));
 
             if (entry.Kind != device.Kind)
                 return new ActionResult(false, "同じ種類の送り先だけを選べます。");
@@ -1366,6 +1348,8 @@ public sealed partial class AppController : IDisposable
                     new CellSettings(pc.VolumePercent, pc.Muted, pc.Locked);
             }
 
+            MarkUnavailableLocked();
+
             focus = sources.Count > 0
                 ? new FocusTarget(FocusArea.SourceHeader, sources[0].Id)
                 : new FocusTarget(FocusArea.AddSourceButton);
@@ -1429,42 +1413,28 @@ public sealed partial class AppController : IDisposable
 
     public void Dispose()
     {
-        MixEngine eng;
-        List<ICaptureHandle> caps;
-        List<IOutputHandle> outs;
-        Task stopTask;
-
+        Task pending;
         lock (stateLock)
         {
-            if (disposed)
-                return;
+            if (disposed) return;
+            if (mode != AppMode.Error) StopAllLocked(false, true);
             disposed = true;
-            startEpoch++;
-            mode = AppMode.Stopped;
-            listening = ListeningTarget.None;
-            stopTask = activeStopTask;
+            pending = activeStopTask;
+            registration.CompleteAdding();
             reconcileSignal.Set();
         }
-
-        reconcilerThread.Join(TimeSpan.FromSeconds(5));
-        try { stopTask.Wait(TimeSpan.FromSeconds(5)); } catch { }
-
+        pending.Wait(TimeSpan.FromSeconds(5));
         lock (stateLock)
         {
-            eng = engine;
-            caps = runtimeCaptures.Values.Select(v => v.Handle).ToList();
-            outs = runtimeOutputs.Values.Select(v => v.Handle).ToList();
-            runtimeCaptures.Clear();
-            runtimeOutputs.Clear();
+            shutdown = true;
+            monitorWake.Set();
         }
-
-        try { eng.Dispose(); } catch { }
-        foreach (ICaptureHandle c in caps)
-            try { c.Dispose(); } catch { }
-        foreach (IOutputHandle o in outs)
-            try { o.Dispose(); } catch { }
-
-        reconcileSignal.Dispose();
+        if (reconcilerThread.Join(TimeSpan.FromSeconds(5))) reconcileSignal.Dispose();
+        monitorThread.Join();
+        if (pending.IsCompleted && GetStopResult(engine)?.Outcome != StopOutcome.Unconfirmed)
+        {
+            try { engine.Dispose(); } catch { }
+        }
     }
 
     // Internal test helpers
@@ -1473,7 +1443,11 @@ public sealed partial class AppController : IDisposable
         Task s, c, p, r;
         lock (stateLock)
         {
-            s = activeStopTask;
+            // This helper waits for dispatched stops. A factory or Start may
+            // be intentionally paused by the caller until those stops arrive.
+            s = parts.Any(x => x.Cancelled && !x.Ready.IsSet)
+                ? Task.WhenAll(parts.Where(x => x.Cancelled && x.Ready.IsSet).Select(x => x.Done.Task))
+                : activeStopTask;
             c = activeCatalogTask;
             p = activePresetTask;
             r = activeRelationTask;
