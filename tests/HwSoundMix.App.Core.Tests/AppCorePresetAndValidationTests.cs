@@ -540,6 +540,174 @@ public sealed class AppCorePresetAndValidationTests
         }
     }
 
+    [TestMethod]
+    public void C14_UnsupportedAppsRejectsAddAndReselectWithoutMutatingState()
+    {
+        using var h = new TestHarness(preConfigure: x =>
+        {
+            x.SourceCatalog.SupportsApps = false;
+            x.SourceCatalog.Microphones.Add(new Microphone("mic-1", "マイク1"));
+        });
+
+        h.Controller.OpenAddSourceOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        string expectedMsg = h.Controller.GetSnapshot().Overlay.AppsUnsupportedMessage!;
+        Assert.AreEqual("アプリの音を選ぶにはWindows 11が必要です", expectedMsg);
+        h.Controller.CloseOverlay();
+
+        int mic1Id = h.Controller.AddMicrophoneSource(new Microphone("mic-1", "マイク1")).ExistingId!.Value;
+        int mic2Id = h.Controller.AddMicrophoneSource(new Microphone("mic-2", "マイク2")).ExistingId!.Value;
+        h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false));
+
+        // Seed a preset to verify in-flight preset load is NOT cancelled by rejected calls.
+        h.Presets.Seed("saved", PresetSerializer.Serialize(new PresetData(
+            "saved",
+            false,
+            [new PresetSourceData("保存マイク", SourceKind.Microphone, false, "mic-1", null)],
+            [],
+            [])));
+
+        // Remove mic2 so Undo is available, then start sending so Reselect would mutate RowMuted if not rejected.
+        h.Controller.RemoveSource(mic2Id);
+        h.Controller.StartSend();
+        h.Controller.WaitForReconcileIdle();
+        h.Controller.SetFocus(new FocusTarget(FocusArea.SourceHeader, mic1Id));
+
+        var readEntered = new ManualResetEventSlim(false);
+        var readRelease = new ManualResetEventSlim(false);
+        h.Presets.ReadEntered = readEntered;
+        h.Presets.BlockInRead = readRelease;
+
+        Task loadTask = h.Controller.LoadPresetAsync("saved");
+        Assert.IsTrue(readEntered.Wait(5_000));
+
+        AppSnapshot before = h.Controller.GetSnapshot();
+        Assert.IsTrue(before.CanUndo);
+        Assert.IsFalse(before.Sources[0].RowMuted);
+
+        var app = new PlayingApp(new ProcessKey(100, 1_000_000), "chat.exe");
+        ActionResult addResult = h.Controller.AddAppSource(app);
+        Assert.IsFalse(addResult.Succeeded);
+        Assert.AreEqual(expectedMsg, addResult.Message);
+
+        ActionResult reselectResult = h.Controller.ReselectSourceToApp(mic1Id, app);
+        Assert.IsFalse(reselectResult.Succeeded);
+        Assert.AreEqual(expectedMsg, reselectResult.Message);
+
+        AppSnapshot after = h.Controller.GetSnapshot();
+        Assert.HasCount(before.Sources.Count, after.Sources);
+        Assert.AreEqual(SourceKind.Microphone, after.Sources[0].Kind);
+        Assert.AreEqual("mic-1", after.Sources[0].Target.MicrophoneId);
+        Assert.IsFalse(after.Sources[0].RowMuted);
+        Assert.AreEqual(before.Focus, after.Focus);
+        Assert.AreEqual(before.Notice, after.Notice);
+        Assert.IsTrue(after.CanUndo);
+
+        // Release in-flight preset load and confirm it was NOT invalidated by the rejected app operations.
+        readRelease.Set();
+        Assert.IsTrue(loadTask.Wait(5_000));
+        AppSnapshot loaded = h.Controller.GetSnapshot();
+        Assert.AreEqual("saved", loaded.PresetName);
+        Assert.HasCount(1, loaded.Sources);
+        Assert.AreEqual("保存マイク", loaded.Sources[0].Name);
+    }
+
+    [TestMethod]
+    public void C26_RefreshOverlayMovesFocusByPreviousOrderAcrossAllOverlayKinds()
+    {
+        using var h = new TestHarness();
+        h.SourceCatalog.Microphones.AddRange([
+            new Microphone("m1", "マイク1"),
+            new Microphone("m2", "マイク2"),
+            new Microphone("m3", "マイク3"),
+            new Microphone("m4", "マイク4")
+        ]);
+
+        // 1. AddSource: selected item and its immediate neighbor disappear -> jumps to next remaining selectable (m4)
+        h.Controller.OpenAddSourceOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        h.Controller.SetFocus(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: "mic:m2"));
+        h.SourceCatalog.Microphones.RemoveAll(m => m.Id is "m2" or "m3");
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m4", h.Controller.GetSnapshot().Focus.CandidateKey);
+
+        // 2. AddSource: last item disappears -> moves to previous selectable (m3, not first m1)
+        h.SourceCatalog.Microphones.Clear();
+        h.SourceCatalog.Microphones.AddRange([
+            new Microphone("m1", "マイク1"),
+            new Microphone("m3", "マイク3"),
+            new Microphone("m4", "マイク4")
+        ]);
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m4", h.Controller.GetSnapshot().Focus.CandidateKey);
+        h.SourceCatalog.Microphones.RemoveAll(m => m.Id == "m4");
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m3", h.Controller.GetSnapshot().Focus.CandidateKey);
+
+        // 3. AddSource: selected item stays in list but becomes unselectable (already added) -> moves to next, else previous
+        h.SourceCatalog.Microphones.Add(new Microphone("m4", "マイク4"));
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m3", h.Controller.GetSnapshot().Focus.CandidateKey);
+        Assert.IsTrue(h.Controller.AddMicrophoneSource(new Microphone("m3", "マイク3")).Succeeded);
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m4", h.Controller.GetSnapshot().Focus.CandidateKey);
+
+        // 4. AddSource: all remaining items disappear -> moves to Close button
+        h.SourceCatalog.Microphones.Clear();
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual(FocusArea.OverlayCloseButton, h.Controller.GetSnapshot().Focus.Area);
+        h.Controller.CloseOverlay();
+
+        // 5. ReselectSource: selected item disappears -> moves to next selectable
+        int srcId = h.Controller.GetSnapshot().Sources[0].Id;
+        h.SourceCatalog.Microphones.AddRange([
+            new Microphone("m1", "マイク1"),
+            new Microphone("m2", "マイク2"),
+            new Microphone("m4", "マイク4")
+        ]);
+        h.Controller.OpenReselectSourceOverlay(srcId);
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        h.Controller.SetFocus(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: "mic:m2"));
+        h.SourceCatalog.Microphones.RemoveAll(m => m.Id == "m2");
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("mic:m4", h.Controller.GetSnapshot().Focus.CandidateKey);
+        h.Controller.CloseOverlay();
+
+        // 6. AddDestination: last item disappears -> moves to previous selectable (v2, not v1)
+        h.DestCatalog.VirtualMics.AddRange([
+            new OutputDeviceInfo("v1", "通話1", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("v2", "通話2", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("v3", "通話3", DestinationKind.VirtualMic, false)
+        ]);
+        h.Controller.OpenAddDestinationOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        h.Controller.SetFocus(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: "vmic:v3"));
+        h.DestCatalog.VirtualMics.RemoveAll(v => v.Id == "v3");
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("vmic:v2", h.Controller.GetSnapshot().Focus.CandidateKey);
+        h.Controller.CloseOverlay();
+
+        // 7. ReselectDestination: selected item disappears -> moves to next selectable
+        int dstId = h.Controller.AddDestination(new OutputDeviceInfo("v1", "通話1", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        h.DestCatalog.VirtualMics.Add(new OutputDeviceInfo("v3", "通話3", DestinationKind.VirtualMic, false));
+        h.Controller.OpenReselectDestinationOverlay(dstId);
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        h.Controller.SetFocus(new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: "vmic:v2"));
+        h.DestCatalog.VirtualMics.RemoveAll(v => v.Id == "v2");
+        h.Controller.RefreshOverlay();
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        Assert.AreEqual("vmic:v3", h.Controller.GetSnapshot().Focus.CandidateKey);
+        h.Controller.CloseOverlay();
+    }
+
     private sealed class ThrowOnBackgroundSupportsAppsCatalog(
         ManualResetEventSlim entered,
         ManualResetEventSlim release) : ISourceCatalog

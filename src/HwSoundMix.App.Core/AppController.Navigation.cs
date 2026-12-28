@@ -58,6 +58,7 @@ public sealed partial class AppController
         int? targetId;
         long gen;
         string? focusedCandidateKey;
+        string[]? previousCandidateKeys;
 
         lock (stateLock)
         {
@@ -67,13 +68,16 @@ public sealed partial class AppController
             kind = overlayKind;
             targetId = overlayTargetId;
             focusedCandidateKey = focus.Area == FocusArea.OverlayCandidate ? focus.CandidateKey : null;
+            previousCandidateKeys = focusedCandidateKey is not null
+                ? overlayCandidates.Select(c => c.CandidateKey).ToArray()
+                : null;
             overlayLoading = true;
             overlayLoadFailures = CatalogLoadFailure.None;
             catalogRequestGen++;
             gen = catalogRequestGen;
         }
 
-        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, focusedCandidateKey));
+        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, focusedCandidateKey, previousCandidateKeys));
         lock (stateLock)
             activeCatalogTask = task;
     }
@@ -436,12 +440,17 @@ public sealed partial class AppController
             gen = catalogRequestGen;
         }
 
-        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, previousCandidateKey: null));
+        Task task = Task.Run(() => FetchOverlayCandidates(kind, targetId, gen, previousCandidateKey: null, previousCandidateKeys: null));
         lock (stateLock)
             activeCatalogTask = task;
     }
 
-    private void FetchOverlayCandidates(OverlayKind kind, int? targetId, long gen, string? previousCandidateKey)
+    private void FetchOverlayCandidates(
+        OverlayKind kind,
+        int? targetId,
+        long gen,
+        string? previousCandidateKey,
+        IReadOnlyList<string>? previousCandidateKeys)
     {
         try
         {
@@ -469,7 +478,7 @@ public sealed partial class AppController
                     overlayCandidates = BuildSourceCandidatesLocked(mics, apps);
                     overlayLoadFailures = failures;
                     overlayLoading = false;
-                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
+                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey, previousCandidateKeys);
                 }
             }
             else if (kind is OverlayKind.AddDestination or OverlayKind.ReselectDestination)
@@ -509,7 +518,7 @@ public sealed partial class AppController
                     overlayCandidates = BuildDestinationCandidatesLocked(vmics, playbacks, filterKind);
                     overlayLoadFailures = failures;
                     overlayLoading = false;
-                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey);
+                    UpdateOverlayFocusAfterRefreshLocked(previousCandidateKey, previousCandidateKeys);
                 }
             }
         }
@@ -785,7 +794,9 @@ public sealed partial class AppController
         focus = new FocusTarget(FocusArea.OverlayCloseButton);
     }
 
-    private void UpdateOverlayFocusAfterRefreshLocked(string? previousCandidateKey)
+    private void UpdateOverlayFocusAfterRefreshLocked(
+        string? previousCandidateKey,
+        IReadOnlyList<string>? previousCandidateKeys)
     {
         if (focus.Area is FocusArea.StopAllButton or FocusArea.StopSendingButton)
             return;
@@ -797,6 +808,43 @@ public sealed partial class AppController
             {
                 focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: previousCandidateKey);
                 return;
+            }
+
+            if (previousCandidateKeys is not null)
+            {
+                int prevIdx = -1;
+                for (int i = 0; i < previousCandidateKeys.Count; i++)
+                {
+                    if (previousCandidateKeys[i] == previousCandidateKey)
+                    {
+                        prevIdx = i;
+                        break;
+                    }
+                }
+
+                if (prevIdx >= 0)
+                {
+                    var selectableKeys = new HashSet<string>(
+                        overlayCandidates.Where(c => c.CanSelect).Select(c => c.CandidateKey));
+
+                    for (int i = prevIdx + 1; i < previousCandidateKeys.Count; i++)
+                    {
+                        if (selectableKeys.Contains(previousCandidateKeys[i]))
+                        {
+                            focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: previousCandidateKeys[i]);
+                            return;
+                        }
+                    }
+
+                    for (int i = prevIdx - 1; i >= 0; i--)
+                    {
+                        if (selectableKeys.Contains(previousCandidateKeys[i]))
+                        {
+                            focus = new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: previousCandidateKeys[i]);
+                            return;
+                        }
+                    }
+                }
             }
         }
 
@@ -1162,7 +1210,7 @@ public sealed partial class AppController
                 overlayTargetId,
                 overlayLoading,
                 supportsApps,
-                supportsApps ? null : "アプリの音を選ぶにはWindows 11が必要です",
+                supportsApps ? null : AppsUnsupportedMessage,
                 limitMsg,
                 [.. overlayCandidates],
                 overlayLoadFailures,
