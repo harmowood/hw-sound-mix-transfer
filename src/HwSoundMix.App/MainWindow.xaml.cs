@@ -4,6 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HwSoundMix.App.Controls;
@@ -22,6 +23,7 @@ public partial class MainWindow : Window
     private readonly bool ownsController;
     private readonly Func<Task>? onShutdownRequestedAsync;
     private readonly DispatcherTimer pollTimer;
+    private readonly PowerNotificationBridge powerBridge;
 
     private readonly Dictionary<int, SourceHeaderControl> sourceHeaders = [];
     private readonly Dictionary<int, DestinationHeaderControl> destHeaders = [];
@@ -51,6 +53,7 @@ public partial class MainWindow : Window
     private bool syncingScrollFromBody;
 
     internal AppController Controller => controller;
+    internal PowerNotificationBridge PowerBridgeForTests => powerBridge;
     internal bool AllowFocusSyncForTests { get; set; }
     internal bool IsSaveAsOverlayOpen => isSaveAsOverlayOpen;
     internal TextBox? SaveAsInputBoxForTests => saveAsInputBox;
@@ -65,11 +68,24 @@ public partial class MainWindow : Window
         bool isDemoMode = false,
         bool ownsController = true,
         Func<Task>? onShutdownRequestedAsync = null)
+        : this(controller, isDemoMode, ownsController, onShutdownRequestedAsync, powerNotificationRegistrar: null)
+    {
+    }
+
+    internal MainWindow(
+        AppController controller,
+        bool isDemoMode,
+        bool ownsController,
+        Func<Task>? onShutdownRequestedAsync,
+        IPowerNotificationRegistrar? powerNotificationRegistrar)
     {
         this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
         this.isDemoMode = isDemoMode;
         this.ownsController = ownsController;
         this.onShutdownRequestedAsync = onShutdownRequestedAsync;
+        powerBridge = new PowerNotificationBridge(
+            this.controller,
+            powerNotificationRegistrar ?? new WindowsPowerNotificationRegistrar());
 
         if (Application.Current is null || !Application.Current.Resources.Contains("BgBrush"))
             ThemeManager.Apply(Resources, AppThemeMode.Light, 1.0);
@@ -88,6 +104,7 @@ public partial class MainWindow : Window
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnWindowPreviewKeyDown;
         PreviewTextInput += OnWindowPreviewTextInput;
+        SourceInitialized += OnWindowSourceInitialized;
         Closing += OnWindowClosing;
         Closed += OnWindowClosed;
 
@@ -103,7 +120,26 @@ public partial class MainWindow : Window
     }
 
     internal void StopPollingForTests() => pollTimer.Stop();
-    internal void StopPollingForShutdown() => pollTimer.Stop();
+    internal void StopPollingForShutdown()
+    {
+        pollTimer.Stop();
+        powerBridge.Dispose();
+    }
+
+    internal bool RetryPowerNotificationRegistration()
+    {
+        bool ok = powerBridge.RetryRegister();
+        ApplySnapshot(controller.GetSnapshot());
+        return ok;
+    }
+
+    private void OnWindowSourceInitialized(object? sender, EventArgs e)
+    {
+        nint hwnd = new WindowInteropHelper(this).Handle;
+        HwndSource? source = HwndSource.FromHwnd(hwnd);
+        powerBridge.Attach(hwnd, source);
+        ApplySnapshot(controller.GetSnapshot());
+    }
 
     internal void ApplyTheme(AppThemeMode themeMode, double textScaleFactor = 1.0)
     {
@@ -301,6 +337,7 @@ public partial class MainWindow : Window
             return;
 
         pollTimer.Stop();
+        powerBridge.Dispose();
 
         if (onShutdownRequestedAsync is not null)
         {
@@ -330,6 +367,7 @@ public partial class MainWindow : Window
     {
         closed = true;
         pollTimer.Stop();
+        powerBridge.Dispose();
     }
 
     private void ApplySnapshot(AppSnapshot snap)

@@ -89,7 +89,8 @@ public sealed partial class AppController : IDisposable
             new RealSourceCatalog(),
             new PlaceholderDestinationCatalog(),
             new LocalFilePresetStore(),
-            new SystemClock())
+            new SystemClock(),
+            enableMonitorGapStop: true)
     {
     }
 
@@ -107,7 +108,8 @@ public sealed partial class AppController : IDisposable
             sourceCatalog ?? throw new ArgumentNullException(nameof(sourceCatalog)),
             destinationCatalog ?? throw new ArgumentNullException(nameof(destinationCatalog)),
             presetStore ?? throw new ArgumentNullException(nameof(presetStore)),
-            clock ?? new SystemClock())
+            clock ?? new SystemClock(),
+            enableMonitorGapStop: clock is null or SystemClock)
     {
     }
 
@@ -120,7 +122,8 @@ public sealed partial class AppController : IDisposable
         IPresetStore presetStore,
         IClock clock,
         Action? onBeforeReconcileStep = null,
-        Action? onBeforeRemoveVirtualMic = null)
+        Action? onBeforeRemoveVirtualMic = null,
+        bool enableMonitorGapStop = false)
     {
         this.engineFactory = engineFactory;
         this.captureFactory = captureFactory;
@@ -131,6 +134,7 @@ public sealed partial class AppController : IDisposable
         this.clock = clock;
         this.onBeforeReconcileStep = onBeforeReconcileStep;
         this.onBeforeRemoveVirtualMic = onBeforeRemoveVirtualMic;
+        this.enableMonitorGapStop = enableMonitorGapStop;
 
         engine = engineFactory();
         reconcilerThread = new Thread(ReconcileLoop)
@@ -155,11 +159,12 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
                 return;
             if (mode != AppMode.Stopped)
                 return;
 
+            powerResumeSeen = false;
             BeginSessionLocked();
             mode = AppMode.Checking;
             isStarting = true;
@@ -174,11 +179,12 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
                 return;
             if (mode is not (AppMode.Stopped or AppMode.Checking))
                 return;
 
+            powerResumeSeen = false;
             bool fromStopped = mode == AppMode.Stopped;
             if (fromStopped) BeginSessionLocked();
             sending = new TransferPermit(all);
@@ -264,6 +270,7 @@ public sealed partial class AppController : IDisposable
             isStarting = false;
             isStopping = false;
             isStoppingSend = false;
+            powerStopPending = false;
             errorMessage = null;
             errorCode = null;
             needsAudioCheckWarning = false;
