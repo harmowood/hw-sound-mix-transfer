@@ -10,8 +10,13 @@ internal sealed class FakeClock : IClock
 {
     private long ticks;
     public long Frequency => 10_000_000;
+    public Func<long, long>? InterceptGetTimestamp { get; set; }
 
-    public long GetTimestamp() => Interlocked.Read(ref ticks);
+    public long GetTimestamp()
+    {
+        long current = Interlocked.Read(ref ticks);
+        return InterceptGetTimestamp is { } intercept ? intercept(current) : current;
+    }
 
     public void AdvanceMs(double ms) =>
         Interlocked.Add(ref ticks, (long)Math.Round(ms * 10_000));
@@ -235,6 +240,7 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
     public Exception? ThrowOnStart { get; set; }
     public Exception? ThrowOnStop { get; set; }
     public Exception? ThrowOnStopQueue { get; set; }
+    public Exception? ThrowOnStatus { get; set; }
 
     public FakeCaptureHandle(string tag)
     {
@@ -245,6 +251,8 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
     {
         get
         {
+            if (ThrowOnStatus is not null)
+                throw ThrowOnStatus;
             lock (gate)
                 return new CaptureStatus(state, errorCode, 0, 0);
         }
@@ -372,6 +380,9 @@ internal sealed class FakeOutputHandle : IOutputHandle
     public ManualResetEventSlim? StopEntered { get; set; }
     public Exception? ThrowOnStart { get; set; }
     public Exception? ThrowOnStop { get; set; }
+    public Exception? ThrowOnStatus { get; set; }
+    public ManualResetEventSlim? StatusEntered { get; set; }
+    public ManualResetEventSlim? BlockInStatus { get; set; }
 
     public FakeOutputHandle(string deviceId, DestinationKind kind)
     {
@@ -383,6 +394,10 @@ internal sealed class FakeOutputHandle : IOutputHandle
     {
         get
         {
+            StatusEntered?.Set();
+            BlockInStatus?.Wait();
+            if (ThrowOnStatus is not null)
+                throw ThrowOnStatus;
             lock (gate)
                 return new CaptureStatus(state, errorCode, 0, 0);
         }

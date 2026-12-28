@@ -1,6 +1,11 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Interop;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Demo;
+using HwSoundMix.App.Theme;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace HwSoundMix.App.Tests;
@@ -160,5 +165,80 @@ public sealed class PowerNotificationAndShutdownTests
 
         string whenStopped = App.FormatUnhandledExceptionMessage(stoppedSnap);
         StringAssert.Contains(whenStopped, "音声を停止しました");
+    }
+
+    [TestMethod]
+    public void C13_RetryPowerRegisterButtonAppearsOnlyOnFailureRetriesAndFitsThemesAndTextScale()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var registrar = new FakePowerRegistrar();
+            registrar.Results.Enqueue((nint.Zero, 5));
+            registrar.Results.Enqueue((nint.Zero, 14));
+            registrar.Results.Enqueue((new nint(0x9999), 0));
+
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            var window = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                powerNotificationRegistrar: registrar);
+            window.StopPollingForTests();
+
+            var retryBtn = window.RetryPowerRegisterButtonForTests;
+            // Hidden when registration has not failed.
+            Assert.AreEqual(Visibility.Collapsed, retryBtn.Visibility);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(AutomationProperties.GetName(retryBtn)));
+
+            // First registration fails (error 5) -> button becomes visible with reason.
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            Assert.AreEqual(Visibility.Visible, retryBtn.Visibility);
+            Assert.IsTrue(retryBtn.IsEnabled);
+            StringAssert.Contains(window.FooterNoticeTextForTests.Text, "5");
+
+            // Check rendering and non-clipping across Light/Dark themes and text scales (1.0x, 1.5x, 2.0x).
+            foreach (var (theme, scale) in new[]
+            {
+                (AppThemeMode.Light, 1.0),
+                (AppThemeMode.Dark, 1.0),
+                (AppThemeMode.Light, 1.5),
+                (AppThemeMode.Dark, 2.0)
+            })
+            {
+                window.ApplyTheme(theme, scale);
+                var bmp = StaTestRunner.RenderWindowOffscreen(window, 1000, 700);
+                Assert.IsGreaterThan(0, bmp.PixelWidth);
+                Assert.IsGreaterThan(0, retryBtn.ActualWidth);
+                Assert.IsGreaterThan(0, retryBtn.ActualHeight);
+                var root = (FrameworkElement)window.Content;
+                Point topLeft = retryBtn.TransformToAncestor(root).Transform(new Point(0, 0));
+                Assert.IsGreaterThanOrEqualTo(0, topLeft.X);
+                Assert.IsGreaterThanOrEqualTo(0, topLeft.Y);
+                Assert.IsLessThanOrEqualTo(root.ActualWidth + 1.0, topLeft.X + retryBtn.ActualWidth);
+                Assert.IsLessThanOrEqualTo(root.ActualHeight + 1.0, topLeft.Y + retryBtn.ActualHeight);
+            }
+
+            // Invoke via AutomationPeer (keyboard/accessibility activation): 2nd attempt fails (error 14) -> button stays, reason updates!
+            var peer = new ButtonAutomationPeer(retryBtn);
+            var invoker = (IInvokeProvider)peer.GetPattern(PatternInterface.Invoke);
+            invoker.Invoke();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+            Assert.AreEqual(Visibility.Visible, retryBtn.Visibility);
+            StringAssert.Contains(window.FooterNoticeTextForTests.Text, "14");
+            Assert.IsFalse(demo.Controller.GetSnapshot().CanStartCheck);
+
+            // 3rd attempt succeeds -> button collapses and user can start!
+            invoker.Invoke();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+            Assert.AreEqual(Visibility.Collapsed, retryBtn.Visibility);
+            Assert.IsTrue(demo.Controller.GetSnapshot().CanStartCheck);
+            demo.Controller.StartCheck();
+            Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Checking && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+
+            window.Close();
+            Assert.AreEqual(1, registrar.UnregisterCalls);
+            Assert.AreEqual(new nint(0x9999), registrar.LastUnregisteredHandle);
+        });
     }
 }

@@ -2581,4 +2581,89 @@ public sealed class StopRecoveryTests
         Assert.IsNull(ui.GetSnapshot().Notice);
         Assert.IsTrue(ui.GetSnapshot().CanStartSend);
     }
+
+    [TestMethod]
+    [DataRow("output-throws")]
+    [DataRow("capture-throws")]
+    [DataRow("output-blocks")]
+    public void R12_StatusErrorOrHangNeverPreventsStopCall(string variant)
+    {
+        using var statusEntered = new ManualResetEventSlim();
+        using var releaseStatus = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+        var cap = h.Captures.LatestFor("mic:m")!;
+        var vmic = Output(h, "v");
+
+        try
+        {
+            if (variant == "output-throws")
+                vmic.ThrowOnStatus = new System.Runtime.InteropServices.COMException("status com error");
+            else if (variant == "capture-throws")
+                cap.ThrowOnStatus = new System.Runtime.InteropServices.COMException("status com error");
+            else
+            {
+                vmic.StatusEntered = statusEntered;
+                vmic.BlockInStatus = releaseStatus;
+            }
+
+            ui.StopAll();
+            if (variant == "output-blocks")
+            {
+                Await(statusEntered);
+                Assert.AreEqual(1, vmic.StopCalls);
+                releaseStatus.Set();
+            }
+
+            ui.WaitForReconcileIdle();
+            Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+            Assert.AreEqual(1, cap.StopCalls);
+            Assert.AreEqual(1, vmic.StopCalls);
+            Assert.AreEqual(1, cap.DisposeCalls);
+            Assert.AreEqual(1, vmic.DisposeCalls);
+        }
+        finally { releaseStatus.Set(); }
+    }
+
+    [TestMethod]
+    public void R13_GapDetectedByOutputStopsEvenIfMonitorReadEarlierTimestampAndDoesNotStopNextSession()
+    {
+        using var h = new TestHarness(enableMonitorGapStop: true);
+        Start(h);
+        var ui = h.Controller;
+        var vmic = Output(h, "v");
+
+        ui.CheckMonitorNow();
+        h.Clock.AdvanceMs(999);
+
+        // Simulate exact race: monitor reads 999ms; before monitor writes lastMonitorTicks,
+        // clock reaches 1000ms and output TryBegin detects the gap and revokes the permit.
+        bool raced = false;
+        h.Clock.InterceptGetTimestamp = current =>
+        {
+            if (raced) return current;
+            raced = true;
+            h.Clock.InterceptGetTimestamp = null;
+            h.Clock.AdvanceMs(1);
+            Assert.IsFalse(vmic.Permit.TryBegin());
+            return current; // Monitor receives the earlier 999ms timestamp!
+        };
+
+        ui.CheckMonitorNow();
+        ui.CheckMonitorNow();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, vmic.StopCalls);
+
+        // Next manual session must NOT be stopped by the previous session's gap detection record.
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        ui.CheckMonitorNow();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        var newVmic = Output(h, "v");
+        Assert.IsTrue(newVmic.Permit.TryBegin());
+        newVmic.Permit.End();
+    }
 }
