@@ -1,6 +1,6 @@
 # M3 操作画面の受け入れテスト
 
-[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15) の機器を使わない範囲。[操作画面の設計の確認条件](m3-ui.md#確認条件)から期待値を決めた。2026-12-28、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `0d95d76`。ソリューションのビルドは警告・エラーとも0件。全408件中406件が合格し、条件14と26で各1件が失敗した。新規108件を5回繰り返し、毎回 App.Core は100件中98件合格、WPF は8件全件合格。失敗した2件は毎回同じで、スキップは0件。
+[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15) の機器を使わない範囲。[操作画面の設計の確認条件](m3-ui.md#確認条件)から期待値を決めた。2026-12-28、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `6b0df4a`。ソリューションのビルドは警告・エラーとも0件で、全414件に合格した。操作画面の受け入れテスト112件（App.Core 104件、WPF 8件）を5回繰り返し、毎回全件合格、スキップ0件だった。
 
 [App.Core のテスト](../../tests/HwSoundMix.M3.Acceptance.Tests/) は `net10.0`。[WPF のテスト](../../tests/HwSoundMix.M3.Wpf.Acceptance.Tests/) は `net10.0-windows` で、キーの振り分け、読み上げ用の名前、音量バーの UI Automation に絞った。Linux 用フィルターは Windows でビルドし、Linux 上の実行は未確認。
 
@@ -36,7 +36,7 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 | 11 保存・読み込み | `LoadWhileSending` で全保存項目、フォルダーとプロセスIDの除外、送信停止、アプリと不在機器の未割り当てを確認 | 実保存先 |
 | 12 破損 | `BadFile` で不正なJSON、−5、205、102%を拒否。元データを残して空に戻る | 実ファイル破損 |
 | 13 保存失敗 | `FailedSave` で書き込み・置換に相当する2種類の例外後も旧データ、操作状態、出力を保持 | 偽の保存先での検査。実ファイルの置換の原子性や異常終了時の復旧は未確認 |
-| 14 追加制限 | `UniqueTargets`、`OverlayCapacity` で重複、耳の2列目、同名アプリの起動時刻、17行目・9列目を確認。`UnsupportedApps` は一覧と理由の表示に合格、**直接追加で失敗** | 下記の仕様解釈 |
+| 14 追加制限 | `UniqueTargets`、`OverlayCapacity` で重複、耳の2列目、同名アプリの起動時刻、17行目・9列目を確認。`UnsupportedApps` でアプリ非対応時の案内、マイク選択、アプリの直接追加の拒否を確認 | 実際の非対応環境 |
 | 15 元に戻す | `UndoMuted`、`InvalidateUndo` で行・列の音量とロックを保持し、復元時は消音。追加、選び直し、読み込み後は復元不可 | 無効化の3操作は行で確認 |
 | 16 注意 | `WarningsFollowAppRow` で親子と自己返送を警告。アプリ変更時は指定を残し、削除・マイク変更時は解除 | Windows の実プロセスの親子判定 |
 | 17 リスニング | `ListenAgainstIndependentEngine` で通常経路、マス、列を切り替え、各種ミュートと音量を変更。耳は参照エンジンと一致、仮想マイクはビット単位で一致 | 切り替え後の計画適用1回と全ブロックの出力を確認。ブロック間に発行されて一度も合成されなかった計画は観測外 |
@@ -48,16 +48,16 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 | 23 停止例外 | `StopFailures` の20通りで取得2件、出力、合成の単独・複合障害、取得キューの停止失敗、全員への停止要求と警告を確認 | 合成の例外は偽タイマーの停止通知で発生。実際の時間切れは条件10 |
 | 24 強い自動調整 | `ListenAgainstIndependentEngine` で +4 から −0.125 へ切り替え。調整中の表示と条件17と同じ出力比較に合格 | 条件17と同じ |
 | 25 選択位置 | `KeyboardJourney`、`ReselectColumnAndClose` で空から連続追加、移動、行・列の選び直し、削除後の次・前・角への移動を確認 | コントローラー上の選択位置。実際のキーボードフォーカスは手動 |
-| 26 追加・設定 | `StopWithOverlay`、`OverlayKeys`、`OverlayCapacity`、`ReselectColumnAndClose`、`ErrorClosesOverlay` で3状態、停止と経路、キー制限、上限、エラー復帰を確認。`RefreshMissingChoice` は**選択中の候補消失時に失敗** | 実ウィンドウの重なり、すべてのTab順は手動 |
+| 26 追加・設定 | `StopWithOverlay`、`OverlayKeys`、`OverlayCapacity`、`ReselectColumnAndClose`、`ErrorClosesOverlay` で3状態、停止と経路、キー制限、上限、エラー復帰を確認。`RefreshMissingChoice` で更新後の選択維持と次の候補への移動、`RefreshLastChoice` で音源・送り先とも最後の候補が消えたら前の［追加］、選べる候補がなくなれば［閉じる］への移動を確認 | 実ウィンドウの重なり、すべてのTab順は手動 |
 
-## 再現した失敗
+## 見つけて直した不具合
 
-- **条件14**　`dotnet test tests/HwSoundMix.M3.Acceptance.Tests --filter FullyQualifiedName~UnsupportedApps`。一覧の `SupportsApps` を偽にすると、アプリを選べず、Windows 11 が必要という案内も出る。一覧を閉じて [AddAppSource](../../src/HwSoundMix.App.Core/AppController.cs) を直接呼ぶと成功する。「追加できないものは追加されず」を公開操作にも適用してテストした。[音源と送り先を選ぶ](m3-ui.md#音源と送り先を選ぶ)には一覧での動作が書かれている。直接呼び出しも拒否するかは要確認。通常の画面から追加できたという結果ではない。
-- **条件26**　`dotnet test tests/HwSoundMix.M3.Acceptance.Tests --filter FullyQualifiedName~RefreshMissingChoice`。マイク1・2・3の順で2に移り、同じ一覧の更新では2を維持する。2を取り除いて更新すると、[音源の追加と設定の画面](m3-ui.md#音源の追加と設定の画面)の「次の［追加］」は3だが、実際には1を選ぶ。[更新後の選択処理](../../src/HwSoundMix.App.Core/AppController.Navigation.cs)は元の候補がないと先頭の選択可能な項目に戻る。
+- **条件14**　アプリ非対応時は一覧での選択に加えて、直接の追加も拒否する解釈に決めた（2026-12-28、Claude Code）。以前は `AddAppSource` が成功していたが、修正後は `UnsupportedApps` に合格した。
+- **条件26**　一覧の更新で選択中のマイク2が消えると、次のマイク3ではなく先頭のマイク1へ戻っていた。修正後は `RefreshMissingChoice` でマイク3へ移ることを確認した。
 
 ## 意図的な不具合の検出
 
-1種類ずつ本体に入れて該当テストだけを実行し、毎回元のバイト列に戻した。`git diff -- src` で残る変更はテスト用の `InternalsVisibleTo` 3行だけ。
+初回の検証（基準コミット `0d95d76`）で1種類ずつ本体に入れて該当テストだけを実行し、毎回元のバイト列に戻した。`git diff -- src` で当時残った変更はテスト用の `InternalsVisibleTo` 3行だけだった。
 
 | 変更 | 失敗したテスト |
 | --- | --- |
