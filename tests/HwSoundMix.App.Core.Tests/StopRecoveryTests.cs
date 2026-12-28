@@ -1922,4 +1922,296 @@ public sealed class StopRecoveryTests
             Assert.AreEqual(0, newVmic.StopCalls);
         }
     }
+
+    [TestMethod]
+    public async Task C11_StartupAndPresetLoadNeverAutoStartAndLeaveUnmatchedDevicesUnassigned()
+    {
+        using var h = new TestHarness(preConfigure: harness =>
+        {
+            harness.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
+            harness.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
+            harness.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
+            harness.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+        });
+        var ui = h.Controller;
+
+        // Startup with saved preset present: Stopped, empty table, 0 captures/outputs started.
+        var startup = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, startup.Mode);
+        Assert.IsEmpty(startup.Sources);
+        Assert.IsEmpty(startup.Destinations);
+        Assert.IsEmpty(h.Captures.Created);
+        Assert.IsEmpty(h.Outputs.Created);
+
+        // 1. Load normal preset: still 0 captures/outputs started; app is unassigned; devices assigned.
+        await ui.LoadPresetAsync("v1-normal");
+        var loaded = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, loaded.Mode);
+        Assert.IsEmpty(h.Captures.Created);
+        Assert.IsEmpty(h.Outputs.Created);
+        Assert.IsTrue(loaded.Sources[0].Target.IsAssigned);
+        Assert.IsFalse(loaded.Sources[1].Target.IsAssigned);
+        Assert.IsTrue(loaded.Destinations[0].Target.IsAssigned);
+        Assert.IsTrue(loaded.Destinations[1].Target.IsAssigned);
+
+        // Checking mode must NOT open virtual mic (only mic + ear).
+        ui.StartCheck();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+        Assert.AreEqual(1, h.Captures.Created.Count(c => c.Tag == "mic:syn-mic-1"));
+        Assert.AreEqual(1, h.Outputs.Created.Count(o => o.DeviceId == "syn-ear-1"));
+        Assert.AreEqual(0, h.Outputs.Created.Count(o => o.DeviceId == "syn-vmic-1"));
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+
+        // 2. Missing devices -> all unassigned.
+        h.SourceCatalog.Microphones.Clear();
+        h.DestCatalog.VirtualMics.Clear();
+        h.DestCatalog.PlaybackDevices.Clear();
+        await ui.LoadPresetAsync("v1-normal");
+        var missing = ui.GetSnapshot();
+        Assert.IsTrue(missing.Sources.All(s => !s.Target.IsAssigned));
+        Assert.IsTrue(missing.Destinations.All(d => !d.Target.IsAssigned));
+
+        // 3. Ambiguous (non-unique) device IDs -> unassigned.
+        h.SourceCatalog.Microphones.Add(new("syn-mic-1", "A1"));
+        h.SourceCatalog.Microphones.Add(new("SYN-MIC-1", "A2"));
+        h.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "V1", DestinationKind.VirtualMic, false));
+        h.DestCatalog.VirtualMics.Add(new("SYN-VMIC-1", "V2", DestinationKind.VirtualMic, false));
+        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "E1", DestinationKind.Ear, false));
+        h.DestCatalog.PlaybackDevices.Add(new("SYN-EAR-1", "E2", DestinationKind.Ear, false));
+        await ui.LoadPresetAsync("v1-normal");
+        var ambiguous = ui.GetSnapshot();
+        Assert.IsTrue(ambiguous.Sources.All(s => !s.Target.IsAssigned));
+        Assert.IsTrue(ambiguous.Destinations.All(d => !d.Target.IsAssigned));
+
+        // 4. Catalog fetch failures -> unassigned, no crash, no auto-start.
+        h.SourceCatalog.ThrowOnGetMicrophones = new IOException("mic list failed");
+        h.DestCatalog.ThrowOnGetVirtualMics = new IOException("vmic list failed");
+        h.DestCatalog.ThrowOnGetPlaybackDevices = new IOException("ear list failed");
+        await ui.LoadPresetAsync("v1-normal");
+        var failedCatalog = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, failedCatalog.Mode);
+        Assert.IsTrue(failedCatalog.Sources.All(s => !s.Target.IsAssigned));
+        Assert.IsTrue(failedCatalog.Destinations.All(d => !d.Target.IsAssigned));
+        Assert.AreEqual(1, h.Captures.Created.Count);
+        Assert.AreEqual(1, h.Outputs.Created.Count);
+    }
+
+    [TestMethod]
+    [DataRow("corrupt-json")]
+    [DataRow("wrong-version")]
+    [DataRow("out-of-range-volume")]
+    [DataRow("missing-cell-muted")]
+    [DataRow("missing-row-muted")]
+    [DataRow("missing-column-muted")]
+    [DataRow("duplicate-mic")]
+    [DataRow("duplicate-cell")]
+    [DataRow("missing-cells")]
+    [DataRow("source-field-contradiction")]
+    public async Task C12_InvalidPresetWhileSendingStopsAllClearsTableNotifiesAndPreservesFile(string caseName)
+    {
+        using var h = new TestHarness();
+        Start(h);
+        var ui = h.Controller;
+        var oldCap = h.Captures.LatestFor("mic:m")!;
+        var oldVmic = Output(h, "v");
+        var oldEar = Output(h, "ear");
+
+        string badJson = caseName switch
+        {
+            "corrupt-json" => "{ not valid json",
+            "wrong-version" => """
+                {"version":2,"name":"bad","autoReduce":true,"sources":[],"destinations":[],"cells":[]}
+                """,
+            "out-of-range-volume" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null}],
+                 "destinations":[{"name":"V","kind":"VirtualMic","columnMuted":false,"deviceId":"v","targetAppSourceIndex":null}],
+                 "cells":[{"sourceIndex":0,"destinationIndex":0,"volumePercent":205,"muted":true,"locked":false}]}
+                """,
+            "missing-cell-muted" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null}],
+                 "destinations":[{"name":"V","kind":"VirtualMic","columnMuted":false,"deviceId":"v","targetAppSourceIndex":null}],
+                 "cells":[{"sourceIndex":0,"destinationIndex":0,"volumePercent":100,"locked":false}]}
+                """,
+            "missing-row-muted" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","microphoneId":"m","appExeName":null}],
+                 "destinations":[],
+                 "cells":[]}
+                """,
+            "missing-column-muted" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[],
+                 "destinations":[{"name":"V","kind":"VirtualMic","deviceId":"v","targetAppSourceIndex":null}],
+                 "cells":[]}
+                """,
+            "duplicate-mic" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[
+                   {"name":"M1","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null},
+                   {"name":"M2","kind":"Microphone","rowMuted":false,"microphoneId":"M","appExeName":null}
+                 ],
+                 "destinations":[],
+                 "cells":[]}
+                """,
+            "duplicate-cell" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null}],
+                 "destinations":[{"name":"V","kind":"VirtualMic","columnMuted":false,"deviceId":"v","targetAppSourceIndex":null}],
+                 "cells":[
+                   {"sourceIndex":0,"destinationIndex":0,"volumePercent":100,"muted":true,"locked":false},
+                   {"sourceIndex":0,"destinationIndex":0,"volumePercent":100,"muted":false,"locked":false}
+                 ]}
+                """,
+            "missing-cells" => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":null}],
+                 "destinations":[
+                   {"name":"V","kind":"VirtualMic","columnMuted":false,"deviceId":"v","targetAppSourceIndex":null},
+                   {"name":"E","kind":"Ear","columnMuted":false,"deviceId":"ear","targetAppSourceIndex":null}
+                 ],
+                 "cells":[{"sourceIndex":0,"destinationIndex":0,"volumePercent":100,"muted":true,"locked":false}]}
+                """,
+            _ => """
+                {"version":1,"name":"bad","autoReduce":true,
+                 "sources":[{"name":"M","kind":"Microphone","rowMuted":false,"microphoneId":"m","appExeName":"oops.exe"}],
+                 "destinations":[],
+                 "cells":[]}
+                """
+        };
+
+        h.Presets.Seed("bad", badJson);
+        await ui.LoadPresetAsync("bad");
+        ui.WaitForReconcileIdle();
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Stopped, snap.Mode);
+        Assert.IsEmpty(snap.Sources);
+        Assert.IsEmpty(snap.Destinations);
+        Assert.IsEmpty(snap.Cells);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(snap.Notice));
+        Assert.AreEqual(badJson, h.Presets.GetRaw("bad"));
+        Assert.AreEqual(1, oldCap.StopCalls);
+        Assert.AreEqual(1, oldVmic.StopCalls);
+        Assert.AreEqual(1, oldEar.StopCalls);
+    }
+
+    [TestMethod]
+    public async Task C12_SaveFailureAndStaleLoadDoNotChangeTableOrRunningState()
+    {
+        using var readEntered = new ManualResetEventSlim();
+        using var releaseRead = new ManualResetEventSlim();
+        using var h = new TestHarness();
+        var (srcId, _, _) = Start(h);
+        var ui = h.Controller;
+        var vmic = Output(h, "v");
+
+        await ui.SavePresetAsync("keep");
+        string savedBefore = h.Presets.GetRaw("keep")!;
+
+        // Save failure leaves table, running state, and existing file intact.
+        ui.RenameSource(srcId, "modified");
+        h.Presets.ThrowOnWrite = new IOException("disk full");
+        await ui.SavePresetAsync("keep");
+        h.Presets.ThrowOnWrite = null;
+
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        Assert.AreEqual("modified", ui.GetSnapshot().Sources.Single().Name);
+        Assert.AreEqual(savedBefore, h.Presets.GetRaw("keep"));
+        Assert.AreEqual(0, vmic.StopCalls);
+
+        // Stale load (even of broken JSON) is discarded if table changed while reading.
+        h.Presets.Seed("stale-bad", "{ broken");
+        h.Presets.ReadEntered = readEntered;
+        h.Presets.BlockInRead = releaseRead;
+        try
+        {
+            Task staleLoad = ui.LoadPresetAsync("stale-bad");
+            Await(readEntered);
+            ui.RenameSource(srcId, "after-edit");
+            releaseRead.Set();
+            await staleLoad;
+        }
+        finally
+        {
+            releaseRead.Set();
+            h.Presets.ReadEntered = null;
+            h.Presets.BlockInRead = null;
+        }
+
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(AppMode.Sending, snap.Mode);
+        Assert.AreEqual("after-edit", snap.Sources.Single().Name);
+        Assert.AreEqual(0, vmic.StopCalls);
+    }
+
+    [TestMethod]
+    public async Task C12_Loads0d95d76FixturesVerbatimAndMatchesRoutesVolumeMuteLock()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        h.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
+        h.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
+        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+
+        h.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
+        h.Presets.Seed("v1-unassigned", PresetV1Fixtures.Unassigned);
+        h.Presets.Seed("v1-empty", PresetV1Fixtures.Empty);
+
+        // 1. Normal fixture
+        await ui.LoadPresetAsync("v1-normal");
+        var normal = ui.GetSnapshot();
+        Assert.AreEqual("v1-normal", normal.PresetName);
+        Assert.IsFalse(normal.AutoReduce);
+        Assert.HasCount(2, normal.Sources);
+        Assert.HasCount(2, normal.Destinations);
+        Assert.AreEqual("マイクA", normal.Sources[0].Name);
+        Assert.IsTrue(normal.Sources[0].Target.IsAssigned);
+        Assert.IsFalse(normal.Sources[0].RowMuted);
+        Assert.AreEqual("sample-app.exe", normal.Sources[1].Name);
+        Assert.IsFalse(normal.Sources[1].Target.IsAssigned);
+        Assert.IsTrue(normal.Sources[1].RowMuted);
+        Assert.AreEqual("通話先A", normal.Destinations[0].Name);
+        Assert.IsTrue(normal.Destinations[0].Target.IsAssigned);
+        Assert.IsFalse(normal.Destinations[0].ColumnMuted);
+        Assert.AreEqual(normal.Sources[1].Id, normal.Destinations[0].TargetAppSourceId);
+        Assert.AreEqual("自分の耳", normal.Destinations[1].Name);
+        Assert.IsTrue(normal.Destinations[1].Target.IsAssigned);
+        Assert.IsTrue(normal.Destinations[1].ColumnMuted);
+        Assert.IsNull(normal.Destinations[1].TargetAppSourceId);
+
+        var c00 = normal.Cells[(normal.Sources[0].Id, normal.Destinations[0].Id)];
+        var c01 = normal.Cells[(normal.Sources[0].Id, normal.Destinations[1].Id)];
+        var c10 = normal.Cells[(normal.Sources[1].Id, normal.Destinations[0].Id)];
+        var c11 = normal.Cells[(normal.Sources[1].Id, normal.Destinations[1].Id)];
+        Assert.AreEqual((135, false, true), (c00.VolumePercent, c00.CellMuted, c00.Locked));
+        Assert.AreEqual((100, true, false), (c01.VolumePercent, c01.CellMuted, c01.Locked));
+        Assert.AreEqual((100, true, false), (c10.VolumePercent, c10.CellMuted, c10.Locked));
+        Assert.AreEqual((80, false, false), (c11.VolumePercent, c11.CellMuted, c11.Locked));
+
+        // 2. Unassigned fixture
+        await ui.LoadPresetAsync("v1-unassigned");
+        var unassigned = ui.GetSnapshot();
+        Assert.AreEqual("v1-unassigned", unassigned.PresetName);
+        Assert.IsTrue(unassigned.AutoReduce);
+        Assert.HasCount(2, unassigned.Sources);
+        Assert.HasCount(2, unassigned.Destinations);
+        Assert.IsTrue(unassigned.Sources.All(s => !s.Target.IsAssigned));
+        Assert.IsTrue(unassigned.Destinations.All(d => !d.Target.IsAssigned));
+        Assert.AreEqual(unassigned.Sources[1].Id, unassigned.Destinations[0].TargetAppSourceId);
+        var u01 = unassigned.Cells[(unassigned.Sources[0].Id, unassigned.Destinations[1].Id)];
+        Assert.AreEqual((90, false, true), (u01.VolumePercent, u01.CellMuted, u01.Locked));
+
+        // 3. Empty fixture
+        await ui.LoadPresetAsync("v1-empty");
+        var empty = ui.GetSnapshot();
+        Assert.AreEqual("v1-empty", empty.PresetName);
+        Assert.IsTrue(empty.AutoReduce);
+        Assert.IsEmpty(empty.Sources);
+        Assert.IsEmpty(empty.Destinations);
+        Assert.IsEmpty(empty.Cells);
+    }
 }
