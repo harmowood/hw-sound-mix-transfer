@@ -163,13 +163,15 @@ int Control(uint code, byte[] input, int outputLength, out int returned)
     return Code(Native.DeviceIoControl(device, code, input, input.Length, output, outputLength, out returned, 0));
 }
 
-// 成功なら56バイトの正しいStatus、失敗なら0バイト。
+// 成功なら56バイトの正しいStatus。失敗したときの長さは、Windowsが書き込まないことがあるため、ここでは確かめない。
 void CheckReply(string name, int code, int returned)
 {
-    if (returned != (code == 0 ? StatusSize : 0))
+    if (code != 0)
+        return;
+    if (returned != StatusSize)
         Fail($"{name}: 応答が{returned}バイト");
-    else if (code == 0 && (Field(0) != StatusSize || Field(4) != 1 || Field(8) > 1 || Field(16) > Capacity ||
-        Field(20) != Capacity || Field(24) > MaxFrames || Field(28) != 0))
+    else if (Field(0) != StatusSize || Field(4) != 1 || Field(8) > 1 || Field(16) > Capacity ||
+        Field(20) != Capacity || Field(24) > MaxFrames || Field(28) != 0)
         Fail($"{name}: 応答の内容が不正");
 }
 
