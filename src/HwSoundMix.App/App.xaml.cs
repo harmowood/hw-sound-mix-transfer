@@ -61,7 +61,12 @@ public partial class App : Application
         appController = null;
         demoRuntime = null;
 
-        try { ctrl?.StopAll(); } catch { }
+        try
+        {
+            ctrl?.BeginShutdown();
+            ctrl?.StopAll();
+        }
+        catch { }
 
         // Wait bounded time (up to 6s) off the UI thread so stops complete and demo temp files are cleaned up!
         Task disposeTask = Task.Run(() =>
@@ -89,7 +94,12 @@ public partial class App : Application
         appController = null;
         demoRuntime = null;
 
-        try { ctrl?.StopAll(); } catch { }
+        try
+        {
+            ctrl?.BeginShutdown();
+            ctrl?.StopAll();
+        }
+        catch { }
         Task disposeTask = Task.Run(() =>
         {
             if (demo is not null)
@@ -120,6 +130,11 @@ public partial class App : Application
             mainWindow.RefreshThemeMetrics();
     }
 
+    internal static string FormatUnhandledExceptionMessage(AppSnapshot? snapshot) =>
+        snapshot is null || snapshot.IsStopping || snapshot.Mode == AppMode.Error
+            ? "画面の処理で予期しないエラーが起きました。停止を要求しました。相手へ音が届いていないか確かめてください。アプリを開き直してください。"
+            : "画面の処理で予期しないエラーが起きたため、音声を停止しました。アプリを開き直してください。";
+
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
@@ -129,10 +144,18 @@ public partial class App : Application
             return;
 
         mainWindow?.StopPollingForShutdown();
-        try { appController?.StopAll(); } catch { }
+        try
+        {
+            appController?.BeginShutdown();
+            appController?.StopAll();
+        }
+        catch { }
+
+        AppSnapshot? snap = null;
+        try { snap = appController?.GetSnapshot(); } catch { }
 
         MessageBox.Show(
-            "画面の処理で予期しないエラーが起きたため、音声を停止しました。アプリを開き直してください。",
+            FormatUnhandledExceptionMessage(snap),
             "HW Sound Mix & Transfer",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);

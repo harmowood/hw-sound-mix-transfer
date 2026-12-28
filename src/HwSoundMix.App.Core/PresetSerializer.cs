@@ -38,6 +38,7 @@ internal static class PresetSerializer
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
         Converters = { new JsonStringEnumConverter() }
     };
 
