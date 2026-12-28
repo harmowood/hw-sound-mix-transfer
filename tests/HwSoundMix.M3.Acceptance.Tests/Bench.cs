@@ -113,6 +113,20 @@ internal sealed class Port(string id, bool input, Pause? opening) : ICaptureHand
     public bool Disposed;
     private int session;
 
+    private ITransferPermit? permit;
+
+    void IOutputHandle.Start(ITransferPermit transferPermit)
+    {
+        permit = transferPermit;
+        Start();
+    }
+
+    StopResult IOutputHandle.Stop()
+    {
+        Stop();
+        return StopResult.Success;
+    }
+
     public void Start()
     {
         opening?.Visit();
@@ -124,7 +138,7 @@ internal sealed class Port(string id, bool input, Pause? opening) : ICaptureHand
         Interlocked.Increment(ref Stops);
         Closing.Visit();
         if (StopError != null) throw StopError;
-        Queue.Stop();
+        if (input) Queue.Stop();
         State = CaptureState.Stopped;
     }
     public void StopQueue()
@@ -143,7 +157,17 @@ internal sealed class Port(string id, bool input, Pause? opening) : ICaptureHand
     {
         var samples = new float[480];
         Queue.Read(samples);
-        return samples;
+        if (input) return samples;
+        // The independent reference engine attaches queues directly, without Start.
+        if (permit is null)
+        {
+            var reference = new TransferPermit();
+            reference.TryActivate();
+            permit = reference;
+        }
+        if (!permit.TryBegin()) return new float[480];
+        try { return samples; }
+        finally { permit.End(); }
     }
     public void Dispose() => Disposed = true;
 }

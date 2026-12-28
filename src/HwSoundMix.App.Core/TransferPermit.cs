@@ -1,0 +1,80 @@
+namespace HwSoundMix.App.Core;
+
+public interface ITransferPermit
+{
+    bool TryBegin();
+    void End();
+}
+
+public enum StopOutcome { Unconfirmed, Succeeded, Failed }
+
+public readonly record struct StopResult(StopOutcome Outcome, int? ErrorCode)
+{
+    public static StopResult Success => new(StopOutcome.Succeeded, null);
+    internal static StopResult Timeout => new(StopOutcome.Unconfirmed, unchecked((int)0x800705B4));
+    internal static StopResult Failure(Exception ex) => new(StopOutcome.Failed, ex.HResult);
+}
+
+internal interface IRecordingHandle : IDisposable
+{
+    void Start(ITransferPermit permit);
+    StopResult Stop();
+}
+
+// One short critical section across the entire tree. No callbacks or I/O under the lock.
+internal sealed class TransferPermit : ITransferPermit
+{
+    private readonly object gate;
+    private readonly TransferPermit? parent;
+    private bool active, revoked;
+    private int inFlight;
+
+    public TransferPermit(TransferPermit? parent = null)
+    {
+        this.parent = parent;
+        gate = parent?.gate ?? new object();
+    }
+
+    private bool Enabled => active && !revoked && (parent is null || parent.Enabled);
+    public int InFlight { get { lock (gate) return inFlight; } }
+
+    public bool TryActivate()
+    {
+        lock (gate)
+        {
+            if (revoked || parent is { Enabled: false }) return false;
+            return active = true;
+        }
+    }
+
+    public void Revoke()
+    {
+        lock (gate) revoked = true;
+    }
+
+    public bool TryBegin()
+    {
+        lock (gate)
+        {
+            if (!Enabled) return false;
+            for (var p = this; p != null; p = p.parent) p.inFlight++;
+            return true;
+        }
+    }
+
+    public void WaitForTransfers()
+    {
+        lock (gate)
+            while (inFlight != 0) Monitor.Wait(gate);
+    }
+
+    public void End()
+    {
+        lock (gate)
+        {
+            if (inFlight == 0) throw new InvalidOperationException("No transfer is in progress.");
+            for (var p = this; p != null; p = p.parent) p.inFlight--;
+            if (revoked && inFlight == 0) Monitor.PulseAll(gate);
+        }
+    }
+}

@@ -184,13 +184,23 @@ internal sealed class FakeEngineTimer : IEngineTimer
         }
     }
 
+    public ManualResetEventSlim? StopEntered { get; set; }
+    public ManualResetEventSlim? BlockInStop { get; set; }
+    public Exception? ThrowOnSignalStop { get; set; }
+
     public void SignalStop()
     {
+        StopEntered?.Set();
+        BlockInStop?.Wait();
         lock (sync)
         {
             stopSignaled = true;
             Monitor.PulseAll(sync);
         }
+        Exception? ex = ThrowOnSignalStop;
+        ThrowOnSignalStop = null;
+        if (ex is not null)
+            throw ex;
     }
 
     public void Dispose()
@@ -378,8 +388,13 @@ internal sealed class FakeOutputHandle : IOutputHandle
         }
     }
 
-    public void Start()
+    public ITransferPermit Permit { get; private set; } = null!;
+    public Action? OnDispose { get; set; }
+    public StopResult Result { get; set; } = StopResult.Success;
+
+    public void Start(ITransferPermit permit)
     {
+        Permit = permit;
         StartEntered?.Set();
         BlockInStart?.Wait();
 
@@ -394,7 +409,7 @@ internal sealed class FakeOutputHandle : IOutputHandle
         }
     }
 
-    public void Stop()
+    public StopResult Stop()
     {
         StopEntered?.Set();
         BlockInStop?.Wait();
@@ -410,6 +425,7 @@ internal sealed class FakeOutputHandle : IOutputHandle
             if (state is CaptureState.Starting or CaptureState.Running)
                 state = CaptureState.Stopped;
         }
+        return Result;
     }
 
     public void SimulateLost(int code = unchecked((int)0x88890004))
@@ -432,6 +448,7 @@ internal sealed class FakeOutputHandle : IOutputHandle
 
     public void Dispose()
     {
+        OnDispose?.Invoke();
         lock (gate)
             DisposeCalls++;
     }
@@ -577,6 +594,7 @@ internal sealed class TestHarness : IDisposable
     public MixEngine CurrentEngine => Engines[^1];
 
     public Action<FakeEngineTimer>? ConfigureTimer { get; set; }
+    public Action? OnAddOutput { get; set; }
     public Action? OnEnginePlanApply { get; set; }
     public TimeSpan EngineStopTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -602,6 +620,7 @@ internal sealed class TestHarness : IDisposable
                     },
                     stopTimeout: EngineStopTimeout,
                     useMmcss: false,
+                    onAddOutputBeforePlanSwap: () => OnAddOutput?.Invoke(),
                     onAfterPlanApply: () => OnEnginePlanApply?.Invoke());
                 Engines.Add(eng);
                 return eng;
