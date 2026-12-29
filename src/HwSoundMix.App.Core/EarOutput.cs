@@ -1,0 +1,504 @@
+using HwSoundMix.Engine;
+using HwSoundMix.Mixing;
+
+namespace HwSoundMix.App.Core;
+
+internal sealed class EarOutput : LiveOutputBase
+{
+    private const int BytesPerStereoFloatFrame = 8;
+
+    private readonly string deviceId;
+    private readonly Func<IRenderStream> streamFactory;
+    private readonly Func<OutputBlockReader> readerFactory;
+
+    public EarOutput(
+        string deviceId,
+        Func<IRenderStream>? streamFactory = null,
+        IClock? clock = null,
+        Func<OutputBlockReader>? readerFactory = null)
+        : base(clock, "HwSoundMix.EarOutput")
+    {
+        this.deviceId = deviceId ?? string.Empty;
+        this.streamFactory = streamFactory ?? (() => new WindowsRenderStream());
+        this.readerFactory = readerFactory ?? (() => new OutputBlockReader());
+    }
+
+    // Optional test hooks (null in production, zero allocation when unused).
+    internal Action? OnAfterFillBeforePermit { get; set; }
+    internal Action? OnAfterInitialPrefillBeforeStart { get; set; }
+
+    protected override StopResult RunAfterRegistered(LiveOutputContext context)
+    {
+        if (!DestinationValidator.IsValidDeviceId(deviceId))
+        {
+            context.MarkFailed(RenderNative.EInvalidArg);
+            return StopResult.Success;
+        }
+
+        if (!context.ShouldContinue())
+            return StopResult.Success;
+
+        IRenderStream stream = streamFactory();
+        bool started = false;
+        StopResult cleanupResult = StopResult.Success;
+
+        try
+        {
+            RunSession(stream, context, ref started);
+        }
+        catch (Exception ex)
+        {
+            context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+        }
+        finally
+        {
+            cleanupResult = CleanupStream(stream, started);
+        }
+
+        return cleanupResult;
+    }
+
+    private void RunSession(IRenderStream stream, LiveOutputContext context, ref bool started)
+    {
+        RenderStreamOpenRequest openRequest = RenderStreamOpenRequest.CreateDefault(deviceId);
+        RenderOpResult openResult = stream.Open(openRequest);
+        if (!openResult.Succeeded)
+        {
+            MarkFailure(context, openResult);
+            return;
+        }
+
+        if (!context.ShouldContinue())
+            return;
+
+        RenderOpResult initialState = stream.GetState();
+        if (!initialState.Succeeded)
+        {
+            MarkFailure(context, initialState);
+            return;
+        }
+
+        RenderOpResult sizeResult = stream.GetBufferSize(out int bufferFrames);
+        if (!sizeResult.Succeeded)
+        {
+            MarkFailure(context, sizeResult);
+            return;
+        }
+
+        if (bufferFrames <= 0 || (long)bufferFrames * BytesPerStereoFloatFrame > int.MaxValue)
+        {
+            context.MarkFailed(RenderNative.EInvalidArg);
+            return;
+        }
+
+        OutputBlockReader reader;
+        try
+        {
+            reader = readerFactory();
+        }
+        catch (Exception ex)
+        {
+            context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            return;
+        }
+
+        // Initial silence prefill before Start.
+        RenderOpResult initialPadResult = stream.GetCurrentPadding(out int initialPadding);
+        if (!initialPadResult.Succeeded)
+        {
+            MarkFailure(context, initialPadResult);
+            return;
+        }
+
+        if (initialPadding < 0 || initialPadding > bufferFrames)
+        {
+            context.MarkFailed(RenderNative.EUnexpected);
+            return;
+        }
+
+        int initialFree = bufferFrames - initialPadding;
+        if (initialFree > 0)
+        {
+            if (!TryFillAndReleaseBuffer(
+                    stream,
+                    context,
+                    reader: null,
+                    framesRequested: initialFree,
+                    isInitialSilence: true))
+            {
+                return;
+            }
+        }
+
+        OnAfterInitialPrefillBeforeStart?.Invoke();
+
+        if (!context.ShouldContinue())
+            return;
+
+        RenderOpResult preStartState = stream.GetState();
+        if (!preStartState.Succeeded)
+        {
+            MarkFailure(context, preStartState);
+            return;
+        }
+
+        if (!context.ShouldContinue())
+            return;
+
+        if (!context.TryBeginTransfer())
+            return;
+
+        RenderOpResult startResult;
+        try
+        {
+            startResult = stream.Start();
+        }
+        finally
+        {
+            context.EndTransfer();
+        }
+
+        if (!startResult.Succeeded)
+        {
+            MarkFailure(context, startResult);
+            return;
+        }
+
+        started = true;
+
+        if (!context.ShouldContinue())
+            return;
+
+        IClock clock = context.Clock;
+        long freq = clock.Frequency;
+        long monitorIntervalTicks = Math.Max(1L, freq / 10); // 100 ms
+        long stallTimeoutTicks = Math.Max(1L, freq);         // 1,000 ms
+        long startTicks = clock.GetTimestamp();
+        long lastProgressTicks = startTicks;
+        long nextMonitorDeadline = startTicks + monitorIntervalTicks;
+        reader.Reset(startTicks);
+
+        context.MarkRunningAndSignalStart();
+
+        while (context.ShouldContinue())
+        {
+            long now = clock.GetTimestamp();
+            if (!CheckDeadlines(
+                    stream,
+                    context,
+                    now,
+                    monitorIntervalTicks,
+                    stallTimeoutTicks,
+                    lastProgressTicks,
+                    ref nextMonitorDeadline))
+            {
+                return;
+            }
+
+            int timeoutMs = ComputeWaitTimeoutMs(
+                now,
+                freq,
+                nextMonitorDeadline,
+                lastProgressTicks + stallTimeoutTicks);
+
+            RenderWaitResult waitResult = stream.Wait(context.StopWaitHandle, timeoutMs);
+            if (waitResult == RenderWaitResult.StopRequested || !context.ShouldContinue())
+                return;
+
+            if (waitResult == RenderWaitResult.Error)
+            {
+                int waitError = stream.LastWaitError != 0 ? stream.LastWaitError : RenderNative.EFail;
+                context.MarkFailed(waitError);
+                return;
+            }
+
+            // Always evaluate monotonic deadlines BEFORE handling any render event.
+            now = clock.GetTimestamp();
+            if (!CheckDeadlines(
+                    stream,
+                    context,
+                    now,
+                    monitorIntervalTicks,
+                    stallTimeoutTicks,
+                    lastProgressTicks,
+                    ref nextMonitorDeadline))
+            {
+                return;
+            }
+
+            if (waitResult == RenderWaitResult.TimedOut)
+                continue;
+
+            if (!context.ShouldContinue())
+                return;
+
+            RenderOpResult padResult = stream.GetCurrentPadding(out int paddingFrames);
+            if (!padResult.Succeeded)
+            {
+                MarkFailure(context, padResult);
+                return;
+            }
+
+            if (paddingFrames < 0 || paddingFrames > bufferFrames)
+            {
+                context.MarkFailed(RenderNative.EUnexpected);
+                return;
+            }
+
+            int freeFrames = bufferFrames - paddingFrames;
+            if (freeFrames == 0)
+                continue;
+
+            reader.CheckRefillGap(context.Queue, now, freq);
+
+            if (!context.ShouldContinue())
+                return;
+
+            if (!TryFillAndReleaseBuffer(
+                    stream,
+                    context,
+                    reader,
+                    freeFrames,
+                    isInitialSilence: false))
+            {
+                return;
+            }
+
+            long progressNow = clock.GetTimestamp();
+            lastProgressTicks = progressNow;
+            reader.RecordRefill(progressNow);
+
+            QueueStats stats = context.Queue.Stats;
+            context.UpdateCounters(stats.DroppedFrames, stats.SilenceFrames);
+        }
+    }
+
+    private static StopResult CleanupStream(IRenderStream stream, bool started)
+    {
+        bool stopConfirmed = !started;
+        int stopFailureCode = 0;
+
+        if (started)
+        {
+            RenderOpResult stopRes;
+            try
+            {
+                stopRes = stream.Stop();
+            }
+            catch (Exception ex)
+            {
+                stopRes = RenderOpResult.Fail(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            }
+
+            RenderOpResult resetRes;
+            try
+            {
+                resetRes = stream.Reset();
+            }
+            catch (Exception ex)
+            {
+                resetRes = RenderOpResult.Fail(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            }
+
+            // Confirmed if Stop and Reset both succeeded, or failed specifically due to stream invalidation.
+            // A plain API failure (e.g. E_FAIL) is NOT proof that the stream stopped.
+            bool stopOkOrInvalidated = stopRes.Succeeded || stopRes.IsLost;
+            bool resetOkOrInvalidated = resetRes.Succeeded || resetRes.IsLost;
+            stopConfirmed = stopOkOrInvalidated && resetOkOrInvalidated;
+            if (!stopConfirmed)
+            {
+                stopFailureCode = !stopOkOrInvalidated
+                    ? (stopRes.HResult != 0 ? stopRes.HResult : RenderNative.EFail)
+                    : (resetRes.HResult != 0 ? resetRes.HResult : RenderNative.EFail);
+            }
+        }
+
+        RenderReleaseResult releaseResult;
+        try
+        {
+            releaseResult = stream.ReleaseAll();
+        }
+        catch (Exception ex)
+        {
+            releaseResult = RenderReleaseResult.Incomplete(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+        }
+
+        if (stopConfirmed && releaseResult.AllReleased)
+            return StopResult.Success;
+
+        int err = !stopConfirmed
+            ? stopFailureCode
+            : (releaseResult.ErrorCode != 0 ? releaseResult.ErrorCode : RenderNative.EFail);
+        return new StopResult(StopOutcome.Failed, err);
+    }
+
+    private bool TryFillAndReleaseBuffer(
+        IRenderStream stream,
+        LiveOutputContext context,
+        OutputBlockReader? reader,
+        int framesRequested,
+        bool isInitialSilence)
+    {
+        if (!context.ShouldContinue())
+            return false;
+
+        RenderOpResult getResult = stream.GetBuffer(framesRequested, out Span<float> stereoBuffer);
+        if (!getResult.Succeeded)
+        {
+            MarkFailure(context, getResult);
+            return false;
+        }
+
+        int expectedSamples = checked(framesRequested * 2);
+        bool allSilent = true;
+        Exception? prepException = null;
+        bool badBufferLength = stereoBuffer.Length != expectedSamples;
+
+        if (!badBufferLength)
+        {
+            try
+            {
+                if (isInitialSilence)
+                {
+                    stereoBuffer.Clear();
+                    allSilent = true;
+                }
+                else
+                {
+                    reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
+                    OnAfterFillBeforePermit?.Invoke();
+                }
+            }
+            catch (Exception ex)
+            {
+                prepException = ex;
+            }
+        }
+
+        if (badBufferLength || prepException is not null)
+        {
+            int err = prepException is not null
+                ? (prepException.HResult != 0 ? prepException.HResult : RenderNative.EFail)
+                : RenderNative.EUnexpected;
+            context.MarkFailed(err);
+            ReleaseUnusedBuffer(stream);
+            return false;
+        }
+
+        if (!context.ShouldContinue())
+        {
+            ReleaseUnusedBuffer(stream);
+            return false;
+        }
+
+        if (!context.TryBeginTransfer())
+        {
+            ReleaseUnusedBuffer(stream);
+            return false;
+        }
+
+        RenderOpResult relResult;
+        try
+        {
+            relResult = stream.ReleaseBuffer(framesRequested, silent: allSilent);
+        }
+        catch (Exception ex)
+        {
+            context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            // Do NOT double-release if ReleaseBuffer itself threw.
+            return false;
+        }
+        finally
+        {
+            context.EndTransfer();
+        }
+
+        if (!relResult.Succeeded)
+        {
+            MarkFailure(context, relResult);
+            // Do NOT double-release if ReleaseBuffer returned an error.
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void ReleaseUnusedBuffer(IRenderStream stream)
+    {
+        try
+        {
+            _ = stream.ReleaseBuffer(0, silent: false);
+        }
+        catch
+        {
+            // Never double-release or hide stop/failure cleanup.
+        }
+    }
+
+    private static bool CheckDeadlines(
+        IRenderStream stream,
+        LiveOutputContext context,
+        long nowTicks,
+        long monitorIntervalTicks,
+        long stallTimeoutTicks,
+        long lastProgressTicks,
+        ref long nextMonitorDeadline)
+    {
+        if (nowTicks - lastProgressTicks >= stallTimeoutTicks)
+        {
+            RenderOpResult probe = stream.GetState();
+            if (probe.IsLost)
+                context.MarkLost(probe.HResult != 0 ? probe.HResult : RenderNative.AudclntDeviceInvalidated);
+            else if (!probe.Succeeded)
+                context.MarkFailed(probe.HResult != 0 ? probe.HResult : RenderNative.EFail);
+            else
+                context.MarkFailed(RenderNative.ErrorTimeout);
+            return false;
+        }
+
+        if (nowTicks >= nextMonitorDeadline)
+        {
+            RenderOpResult stateRes = stream.GetState();
+            if (!stateRes.Succeeded)
+            {
+                MarkFailure(context, stateRes);
+                return false;
+            }
+
+            long elapsedPast = nowTicks - nextMonitorDeadline;
+            long steps = (elapsedPast / monitorIntervalTicks) + 1;
+            nextMonitorDeadline += steps * monitorIntervalTicks;
+        }
+
+        return true;
+    }
+
+    private static int ComputeWaitTimeoutMs(
+        long nowTicks,
+        long clockFrequency,
+        long nextMonitorDeadline,
+        long stallDeadline)
+    {
+        long earliest = Math.Min(nextMonitorDeadline, stallDeadline);
+        long remainingTicks = earliest - nowTicks;
+        if (remainingTicks <= 0 || clockFrequency <= 0)
+            return 0;
+
+        Int128 ms = ((Int128)remainingTicks * 1_000 + clockFrequency - 1) / clockFrequency;
+        if (ms <= 0)
+            return 0;
+        return ms > int.MaxValue ? int.MaxValue : (int)ms;
+    }
+
+    private static void MarkFailure(LiveOutputContext context, RenderOpResult result)
+    {
+        int hr = result.HResult != 0
+            ? result.HResult
+            : (result.IsLost ? RenderNative.AudclntDeviceInvalidated : RenderNative.EFail);
+
+        if (result.IsLost)
+            context.MarkLost(hr);
+        else
+            context.MarkFailed(hr);
+    }
+}
