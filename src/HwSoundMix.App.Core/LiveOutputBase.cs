@@ -156,7 +156,6 @@ internal abstract class LiveOutputBase : ILiveOutput
 {
     private readonly Lock stateLock = new();
     private readonly ManualResetEventSlim stopEvent = new(false);
-    private readonly ManualResetEventSlim workerDone = new(false);
     private readonly IClock clock;
     private readonly string workerName;
 
@@ -186,6 +185,7 @@ internal abstract class LiveOutputBase : ILiveOutput
     public bool IsPlaceholder => false;
     public bool HasActiveWorker => Volatile.Read(ref workerActive) == 1;
     internal bool IsStopRequested => Volatile.Read(ref stopRequested);
+    internal Action? OnAfterFinalStopResultBeforeWorkerExit { get; set; }
 
     public CaptureStatus Status => ReadStatus().Status;
 
@@ -218,7 +218,6 @@ internal abstract class LiveOutputBase : ILiveOutput
     {
         ArgumentNullException.ThrowIfNull(transferPermit);
 
-        Thread thread;
         lock (stateLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -239,43 +238,36 @@ internal abstract class LiveOutputBase : ILiveOutput
                 state = CaptureState.Stopped;
                 waitReason = OutputWaitReason.None;
                 finalStopResult = StopResult.Success;
-                workerDone.Set();
                 return;
             }
 
             Volatile.Write(ref workerActive, 1);
-            thread = new Thread(WorkerMain)
+            var thread = new Thread(WorkerMain)
             {
                 IsBackground = true,
                 Name = workerName
             };
-            workerThread = thread;
-        }
-
-        try
-        {
-            thread.Start();
-        }
-        catch (Exception ex)
-        {
-            lock (stateLock)
+            try
+            {
+                thread.Start();
+            }
+            catch (Exception ex)
             {
                 state = CaptureState.Failed;
                 waitReason = OutputWaitReason.None;
                 errorCode = ex.HResult;
                 finalStopResult = StopResult.Failure(ex);
-                workerThread = null;
+                Volatile.Write(ref workerActive, 0);
+                throw;
             }
 
-            Volatile.Write(ref workerActive, 0);
-            workerDone.Set();
-            throw;
+            workerThread = thread;
         }
     }
 
     public StopResult Stop()
     {
-        bool waitForWorker;
+        Thread? threadToJoin;
         lock (stateLock)
         {
             Volatile.Write(ref stopRequested, true);
@@ -291,11 +283,11 @@ internal abstract class LiveOutputBase : ILiveOutput
                 return finalStopResult.Value;
             }
 
-            waitForWorker = workerThread is not null && !finalStopResult.HasValue;
+            threadToJoin = workerThread;
         }
 
-        if (waitForWorker)
-            workerDone.Wait();
+        if (threadToJoin is not null && !ReferenceEquals(Thread.CurrentThread, threadToJoin))
+            threadToJoin.Join();
 
         lock (stateLock)
             return finalStopResult ?? StopResult.Success;
@@ -312,9 +304,9 @@ internal abstract class LiveOutputBase : ILiveOutput
             disposed = true;
         }
 
-        // Only dispose our own wait handles; RegistrationSignal belongs to AppController's Part.
+        // Worker thread has exited (via Thread.Join in Stop), so stopEvent is no longer in use.
+        // RegistrationSignal belongs to AppController's Part and is never disposed here.
         stopEvent.Dispose();
-        workerDone.Dispose();
     }
 
     protected abstract StopResult RunAfterRegistered(LiveOutputContext context);
@@ -352,8 +344,8 @@ internal abstract class LiveOutputBase : ILiveOutput
                 finalStopResult = result;
             }
 
+            OnAfterFinalStopResultBeforeWorkerExit?.Invoke();
             Volatile.Write(ref workerActive, 0);
-            workerDone.Set();
             registrationSignal?.MarkOutputFinishedOrNeverStarted();
         }
     }

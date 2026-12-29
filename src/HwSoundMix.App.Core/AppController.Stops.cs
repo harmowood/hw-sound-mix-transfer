@@ -839,9 +839,10 @@ public sealed partial class AppController
                         ? plan.Engine.AddOutput(handle.Queue, p.StartFlag)
                         : plan.Engine.AddOutput(handle.Queue);
                     LiveOutputStatus status = ReadOutputStatus(handle);
+                    bool statusTerminal = status.Status.State is CaptureState.Lost or CaptureState.Failed;
                     lock (stateLock)
                     {
-                        if (!p.Cancelled && IsOutputStillDesired(plan, dest) && p.Permit.TryActivate())
+                        if (!p.Cancelled && !statusTerminal && IsOutputStillDesired(plan, dest) && p.Permit.TryActivate())
                         {
                             p.Output = id;
                             registeredEngineOutputs.Add(id);
@@ -857,6 +858,8 @@ public sealed partial class AppController
                         else
                         {
                             p.RegistrationSignal?.CloseReservations();
+                            if (statusTerminal)
+                                ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, status.Status, handle);
                         }
                     }
                     if (published)
@@ -868,7 +871,10 @@ public sealed partial class AppController
                     }
                     plan.Engine.RemoveOutput(id);
                     lock (stateLock)
+                    {
                         if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
+                        if (statusTerminal) MarkTopologyChangedLocked();
+                    }
                 }
                 finally
                 {

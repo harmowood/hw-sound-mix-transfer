@@ -772,6 +772,381 @@ public sealed class LiveOutputAndCatalogPr2Tests
         controller.WaitForReconcileIdle();
     }
 
+    [TestMethod]
+    public void Fix1_StopAndDisposeWaitForWorkerExitAfterFinalStopResultBeforeDisposingEvents()
+    {
+        var clock = new FakeClock();
+        var root = new TransferPermit();
+        root.TryActivate();
+        var col = new TransferPermit(root);
+        col.TryActivate();
+
+        var signal = new RegistrationSignal();
+        var startFlag = new OutputStartFlag();
+        var enteredAfterFinalResult = new ManualResetEventSlim(false);
+        var releaseWorkerExit = new ManualResetEventSlim(false);
+
+        var output = new ScriptedLiveOutput(clock, ctx =>
+        {
+            ctx.MarkRunningAndSignalStart();
+            return StopResult.Success; // returns immediately on its own
+        });
+        output.OnAfterFinalStopResultBeforeWorkerExit = () =>
+        {
+            enteredAfterFinalResult.Set();
+            releaseWorkerExit.Wait();
+        };
+
+        output.AttachRegistration(signal, startFlag);
+        Assert.IsTrue(signal.TryReserveForSignal());
+        output.Start(col);
+        signal.SignalReserved();
+
+        Task<StopResult> stopTask;
+        Task disposeTask;
+        try
+        {
+            // Worker has already set finalStopResult, and is now paused right before exiting.
+            Assert.IsTrue(enteredAfterFinalResult.Wait(TimeSpan.FromSeconds(5)));
+
+            stopTask = Task.Run(() => output.Stop());
+            disposeTask = Task.Run(() => output.Dispose());
+
+            // Neither Stop() nor Dispose() may return before the worker thread actually exits.
+            Assert.IsFalse(stopTask.Wait(TimeSpan.FromMilliseconds(80)),
+                "Stop() returned before worker thread exited.");
+            Assert.IsFalse(disposeTask.Wait(TimeSpan.FromMilliseconds(80)),
+                "Dispose() returned before worker thread exited.");
+            Assert.IsFalse(signal.IsDisposed,
+                "RegistrationSignal must not be disposed before worker exits.");
+        }
+        finally
+        {
+            releaseWorkerExit.Set();
+        }
+
+        Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(disposeTask.Wait(TimeSpan.FromSeconds(5)));
+        Assert.AreEqual(StopOutcome.Succeeded, stopTask.Result.Outcome);
+        Assert.IsFalse(output.HasActiveWorker);
+        Assert.IsTrue(signal.IsDisposed);
+        Assert.AreEqual(1, signal.DisposeCount);
+    }
+
+    [TestMethod]
+    [DataRow(CaptureState.Lost)]
+    [DataRow(CaptureState.Failed)]
+    public void Fix2_TerminalStatusAfterAddOutputDoesNotActivatePermitSignalOrPublishAndRemovesOnce(CaptureState terminalState)
+    {
+        var clock = new FakeClock();
+        var timer = new FakeEngineTimer();
+        var observer = new TestOutputObserver();
+        int signalSetCalls = 0;
+        RegistrationSignal? vmicSignal = null;
+        TerminalAfterAddLiveOutput? vmicHandle = null;
+
+        var factory = new RecordingLiveOutputFactory
+        {
+            OnCreateVirtualMic = _ =>
+            {
+                vmicHandle = new TerminalAfterAddLiveOutput(terminalState);
+                return vmicHandle;
+            },
+            OnCreateEar = _ => new ScriptedLiveOutput(clock, ctx =>
+            {
+                ctx.MarkRunningAndSignalStart();
+                ctx.StopWaitHandle.WaitOne();
+                return StopResult.Success;
+            })
+        };
+
+        using var controller = new AppController(
+            () => new MixEngine(() => timer, outputObserver: observer),
+            new FakeCaptureFactory(),
+            factory,
+            new FakeSourceCatalog(),
+            new FakeDestinationCatalog(),
+            new InMemoryPresetStore(),
+            clock);
+
+        int signalSeq = 0;
+        controller.OnRegistrationSignalCreated = sig =>
+        {
+            if (Interlocked.Increment(ref signalSeq) == 1)
+            {
+                vmicSignal = sig;
+                sig.OnBeforeSet = () => Interlocked.Increment(ref signalSetCalls);
+            }
+        };
+
+        int vmicDestId = controller.AddDestination(new OutputDeviceInfo("vmic-1", "VMic 1", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        int earDestId = controller.AddDestination(new OutputDeviceInfo("ear-1", "Ear 1", DestinationKind.Ear, false)).ExistingId!.Value;
+
+        controller.StartSend();
+        controller.WaitForReconcileIdle();
+
+        Assert.IsNotNull(vmicHandle);
+        Assert.IsNotNull(vmicSignal);
+
+        // Permit must NEVER have been activated or admitted, and RegistrationSignal must NEVER have been signaled.
+        Assert.IsFalse(vmicHandle!.SawPermitEnabled);
+        Assert.IsFalse(vmicHandle.SawTransferAdmitted);
+        Assert.AreEqual(0, Volatile.Read(ref signalSetCalls));
+        Assert.AreEqual(1, vmicHandle.StopCount);
+        Assert.AreEqual(1, vmicHandle.DisposeCount);
+
+        // MixEngine.AddOutput ran once, and RemoveOutput ran exactly once for that ID.
+        var addedVmic = observer.Added.Where(x => ReferenceEquals(x.Queue, vmicHandle.Queue)).ToArray();
+        Assert.HasCount(1, addedVmic);
+        (MixEngine eng, _, OutputId vmicId) = addedVmic[0];
+        Assert.AreEqual(1, observer.RemoveEntered.Count(x => ReferenceEquals(x.Engine, eng) && x.Id == vmicId));
+        Assert.AreEqual(1, observer.Removed.Count(x => ReferenceEquals(x.Engine, eng) && x.Id == vmicId));
+
+        // RegistrationSignal was closed and disposed once cleanly.
+        Assert.IsTrue(vmicSignal!.IsDisposed);
+        Assert.AreEqual(1, vmicSignal.DisposeCount);
+
+        // Column reflects terminal state without affecting sibling Ear.
+        controller.Poll();
+        DestinationSnapshot vmicSnap = controller.GetSnapshot().Destinations.Single(d => d.Id == vmicDestId);
+        DestinationSnapshot earSnap = controller.GetSnapshot().Destinations.Single(d => d.Id == earDestId);
+        Assert.AreEqual(terminalState, vmicSnap.RuntimeState);
+        Assert.AreEqual(OutputWaitReason.None, vmicSnap.WaitReason);
+        Assert.IsTrue(vmicSnap.NeedsReselect);
+        Assert.AreEqual(CaptureState.Running, earSnap.RuntimeState);
+
+        controller.StopAll();
+        controller.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    public void Fix3_UndoPreservesFailedStateAfterUnconfirmedOutputConfirmsAndBlocksRecreateUntilReselect()
+    {
+        var clock = new FakeClock();
+        var timer = new FakeEngineTimer();
+        var enteredRun = new ManualResetEventSlim(false);
+        var allowExit = new ManualResetEventSlim(false);
+        int vmicCreates = 0;
+
+        var factory = new RecordingLiveOutputFactory
+        {
+            OnCreateVirtualMic = _ =>
+            {
+                int n = Interlocked.Increment(ref vmicCreates);
+                if (n == 1)
+                {
+                    return new ScriptedLiveOutput(clock, ctx =>
+                    {
+                        ctx.MarkRunningAndSignalStart();
+                        enteredRun.Set();
+                        allowExit.Wait();
+                        return StopResult.Success;
+                    });
+                }
+
+                return new ScriptedLiveOutput(clock);
+            }
+        };
+
+        var destCatalog = new FakeDestinationCatalog();
+        var vmicInfo = new OutputDeviceInfo("vmic-1", "VMic 1", DestinationKind.VirtualMic, false);
+        destCatalog.VirtualMics.Add(vmicInfo);
+
+        using var controller = new AppController(
+            () => new MixEngine(() => timer),
+            new FakeCaptureFactory(),
+            factory,
+            new FakeSourceCatalog(),
+            destCatalog,
+            new InMemoryPresetStore(),
+            clock);
+
+        int destId = controller.AddDestination(vmicInfo).ExistingId!.Value;
+
+        try
+        {
+            controller.StartSend();
+            Assert.IsTrue(enteredRun.Wait(TimeSpan.FromSeconds(5)));
+
+            // Trigger 5 s timeout -> Unconfirmed -> column becomes Failed.
+            controller.StopSend();
+            clock.AdvanceMs(5_000);
+            controller.CheckMonitorNow();
+            Assert.AreEqual(AppMode.Error, controller.GetSnapshot().Mode);
+
+            controller.WaitForReconcileIdle();
+            controller.ReturnToStoppedFromError();
+            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single(d => d.Id == destId).RuntimeState);
+
+            // Delete the Failed column while still unconfirmed.
+            controller.RemoveDestination(destId);
+            Assert.IsEmpty(controller.GetSnapshot().Destinations);
+        }
+        finally
+        {
+            allowExit.Set();
+        }
+
+        // Open overlay and wait deterministically until StopWorker removes the confirmed part from unavailable (CanSelect becomes true!).
+        controller.OpenAddDestinationOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(SpinWait.SpinUntil(
+            () => controller.GetSnapshot().Overlay.Candidates.Single(c => c.DeviceId == "vmic-1").CanSelect,
+            TimeSpan.FromSeconds(5)),
+            "Confirmed old output must clear unavailable state in overlay.");
+        controller.CloseOverlay();
+
+        // Undo restores the column AFTER old output confirmed: it MUST still preserve Failed (NeedsReselect)!
+        Assert.IsTrue(controller.Undo().Succeeded);
+        DestinationSnapshot restored = controller.GetSnapshot().Destinations.Single(d => d.Id == destId);
+        Assert.AreEqual(CaptureState.Failed, restored.RuntimeState);
+        Assert.IsTrue(restored.NeedsReselect);
+
+        // Starting send MUST NOT recreate the output without explicit ReselectDestination!
+        controller.StartSend();
+        controller.WaitForReconcileIdle();
+        Assert.AreEqual(1, Volatile.Read(ref vmicCreates),
+            "Undo of a Failed column must not reopen output until ReselectDestination.");
+
+        // Explicit ReselectDestination allows recreating it.
+        Assert.IsTrue(controller.ReselectDestination(destId, vmicInfo).Succeeded);
+        controller.WaitForReconcileIdle();
+        Assert.AreEqual(2, Volatile.Read(ref vmicCreates));
+
+        controller.StopAll();
+        controller.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    public void Fix4_OverlayMarksCaseInsensitiveDuplicateIdsUnselectableWhileKeepingUniqueCandidatesSelectable()
+    {
+        var destCatalog = new FakeDestinationCatalog();
+        destCatalog.PlaybackDevices.AddRange(
+        [
+            new OutputDeviceInfo("ear-1", "Headphones (1)", DestinationKind.Ear, false),
+            new OutputDeviceInfo("EAR-1", "Headphones (2)", DestinationKind.Ear, false),
+            new OutputDeviceInfo("ear-2", "Speakers", DestinationKind.Ear, false),
+        ]);
+        destCatalog.VirtualMics.AddRange(
+        [
+            new OutputDeviceInfo("vmic-dup", "Virtual Mic A", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("VMIC-DUP", "Virtual Mic B", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("vmic-ok", "Virtual Mic Unique", DestinationKind.VirtualMic, false),
+        ]);
+
+        using var controller = new AppController(
+            () => new MixEngine(() => new FakeEngineTimer()),
+            new FakeCaptureFactory(),
+            new RecordingLiveOutputFactory(),
+            new FakeSourceCatalog(),
+            destCatalog,
+            new InMemoryPresetStore(),
+            new FakeClock());
+
+        controller.OpenAddDestinationOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+
+        OverlaySnapshot ov = controller.GetSnapshot().Overlay;
+        var dupEars = ov.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "ear-1", StringComparison.OrdinalIgnoreCase)).ToList();
+        var okEar = ov.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2");
+        var dupVmics = ov.Candidates.Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "vmic-dup", StringComparison.OrdinalIgnoreCase)).ToList();
+        var okVmic = ov.Candidates.Single(c => c.IsVirtualMic && c.DeviceId == "vmic-ok");
+
+        Assert.HasCount(2, dupEars);
+        Assert.IsTrue(dupEars.All(c => !c.CanSelect && !string.IsNullOrEmpty(c.DisabledReason)));
+        Assert.AreNotEqual(dupEars[0].CandidateKey, dupEars[1].CandidateKey);
+        Assert.IsTrue(okEar.CanSelect);
+
+        Assert.HasCount(2, dupVmics);
+        Assert.IsTrue(dupVmics.All(c => !c.CanSelect && !string.IsNullOrEmpty(c.DisabledReason)));
+        Assert.AreNotEqual(dupVmics[0].CandidateKey, dupVmics[1].CandidateKey);
+        Assert.IsTrue(okVmic.CanSelect);
+
+        // Selecting any duplicate candidate must be rejected.
+        foreach (OverlayCandidateSnapshot dup in dupEars.Concat(dupVmics))
+            Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
+
+        // Selecting the unique virtual mic succeeds and triggers RefreshOverlayCandidateStatesLocked:
+        // duplicate IDs must STAY unselectable after refresh, while unique ear-2 stays selectable.
+        Assert.IsTrue(controller.SelectOverlayCandidate(okVmic.CandidateKey).Succeeded);
+
+        OverlaySnapshot refreshed = controller.GetSnapshot().Overlay;
+        Assert.IsTrue(refreshed.Candidates
+            .Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "ear-1", StringComparison.OrdinalIgnoreCase))
+            .All(c => !c.CanSelect));
+        Assert.IsTrue(refreshed.Candidates
+            .Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "vmic-dup", StringComparison.OrdinalIgnoreCase))
+            .All(c => !c.CanSelect));
+        Assert.IsTrue(refreshed.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2").CanSelect);
+    }
+
+    private sealed class TestOutputObserver : IMixEngineOutputObserver
+    {
+        public ConcurrentQueue<(MixEngine Engine, AudioQueue Queue, OutputId Id)> Added { get; } = new();
+        public ConcurrentQueue<(MixEngine Engine, OutputId Id)> RemoveEntered { get; } = new();
+        public ConcurrentQueue<(MixEngine Engine, OutputId Id)> Removed { get; } = new();
+
+        public void OnOutputAdded(MixEngine engine, AudioQueue queue, OutputId outputId) =>
+            Added.Enqueue((engine, queue, outputId));
+
+        public void OnRemoveOutputEntered(MixEngine engine, OutputId outputId) =>
+            RemoveEntered.Enqueue((engine, outputId));
+
+        public void OnOutputRemoved(MixEngine engine, OutputId outputId) =>
+            Removed.Enqueue((engine, outputId));
+    }
+
+    private sealed class TerminalAfterAddLiveOutput(CaptureState terminalState) : ILiveOutput
+    {
+        private int statusReads;
+        private ITransferPermit? permit;
+        private RegistrationSignal? registrationSignal;
+
+        public AudioQueue Queue { get; } = new();
+        public bool IsPlaceholder => false;
+        public bool HasActiveWorker => false;
+        public CaptureStatus Status => ReadStatus().Status;
+        public bool SawPermitEnabled { get; private set; }
+        public bool SawTransferAdmitted { get; private set; }
+        public int StopCount { get; private set; }
+        public int DisposeCount { get; private set; }
+
+        public void AttachRegistration(RegistrationSignal signal, OutputStartFlag startFlag) =>
+            registrationSignal = signal;
+
+        public void Start(ITransferPermit transferPermit) => permit = transferPermit;
+
+        public LiveOutputStatus ReadStatus()
+        {
+            int n = Interlocked.Increment(ref statusReads);
+            if (n == 1)
+                return new LiveOutputStatus(new CaptureStatus(CaptureState.Starting, 0, 0, 0), OutputWaitReason.Preparing);
+
+            if (permit is ILiveTransferPermit livePermit && livePermit.IsEnabled())
+                SawPermitEnabled = true;
+            return new LiveOutputStatus(new CaptureStatus(terminalState, -1234, 0, 0), OutputWaitReason.None);
+        }
+
+        public StopResult Stop()
+        {
+            StopCount++;
+            if (permit is ILiveTransferPermit livePermit && livePermit.IsEnabled())
+                SawPermitEnabled = true;
+            if (permit?.TryBegin() == true)
+            {
+                SawTransferAdmitted = true;
+                permit.End();
+            }
+            return StopResult.Success;
+        }
+
+        public void Dispose()
+        {
+            DisposeCount++;
+            registrationSignal?.MarkOutputFinishedOrNeverStarted();
+        }
+    }
+
     private sealed class FakeDosDeviceQuery(DosDeviceQueryResult result) : IDosDeviceQuery
     {
         public DosDeviceQueryResult Query(string deviceName) => result;

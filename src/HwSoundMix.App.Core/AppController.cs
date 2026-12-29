@@ -828,8 +828,11 @@ public sealed partial class AppController : IDisposable
                 if (IsDuplicateSourceLocked(entry.Target))
                     return new ActionResult(false, "同じ音源がすでにあります。");
 
-                entry.RuntimeState = CaptureState.Stopped;
-                entry.ErrorCode = 0;
+                if (entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+                {
+                    entry.RuntimeState = CaptureState.Stopped;
+                    entry.ErrorCode = 0;
+                }
                 entry.InstanceVersion++;
 
                 int insertIdx = Math.Clamp(rec.Index, 0, sources.Count);
@@ -858,8 +861,11 @@ public sealed partial class AppController : IDisposable
                 if (IsDuplicateDestinationLocked(entry.Target))
                     return new ActionResult(false, "同じ送り先がすでにあります。");
 
-                entry.RuntimeState = CaptureState.Stopped;
-                entry.ErrorCode = 0;
+                if (entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+                {
+                    entry.RuntimeState = CaptureState.Stopped;
+                    entry.ErrorCode = 0;
+                }
                 entry.WaitReason = OutputWaitReason.None;
                 entry.InstanceVersion++;
                 if (IsUnavailableLocked(entry.Kind, entry.Target.DeviceId ?? entry.Target.SavedDeviceId))

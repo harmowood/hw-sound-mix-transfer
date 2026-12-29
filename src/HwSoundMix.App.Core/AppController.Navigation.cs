@@ -618,6 +618,8 @@ public sealed partial class AppController
         return list;
     }
 
+    private const string DuplicateCatalogDeviceIdMessage = "同じ識別子の機器が複数あるため選べません。";
+
     private List<OverlayCandidateSnapshot> BuildDestinationCandidatesLocked(
         IReadOnlyList<OutputDeviceInfo> vmics,
         IReadOnlyList<OutputDeviceInfo> playbacks,
@@ -629,28 +631,42 @@ public sealed partial class AppController
 
         if (filterKind is null or DestinationKind.VirtualMic)
         {
+            var vmicIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (OutputDeviceInfo v in vmics)
+            {
+                if (v.Kind == DestinationKind.VirtualMic && DestinationValidator.IsValidDeviceId(v.Id))
+                    vmicIdCounts[v.Id] = vmicIdCounts.GetValueOrDefault(v.Id) + 1;
+            }
+
+            int vmicIndex = 0;
             foreach (OutputDeviceInfo v in vmics)
             {
                 if (v.Kind != DestinationKind.VirtualMic || !DestinationValidator.IsValidDeviceId(v.Id))
                     continue;
+                int index = vmicIndex++;
+                bool isDuplicateId = vmicIdCounts.GetValueOrDefault(v.Id) > 1;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, v.Id, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, v.Id);
 
-                bool canSelect = added is null && !atLimit && !isUnavailable;
-                string? reason = isUnavailable
-                    ? UnavailableMessage(DestinationKind.VirtualMic)
-                    : added is not null ? $"「{added.Name}」として使用中"
-                    : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
+                bool canSelect = !isDuplicateId && added is null && !atLimit && !isUnavailable;
+                string? reason = isDuplicateId
+                    ? DuplicateCatalogDeviceIdMessage
+                    : isUnavailable
+                        ? UnavailableMessage(DestinationKind.VirtualMic)
+                        : added is not null ? $"「{added.Name}」として使用中"
+                        : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
-                    CandidateKey: $"vmic:{v.Id}",
+                    CandidateKey: isDuplicateId ? $"vmic:{v.Id}#{index}" : $"vmic:{v.Id}",
                     DisplayName: v.Name,
-                    DetailText: isUnavailable
-                        ? UnavailableMessage(DestinationKind.VirtualMic)
-                        : added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText: isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.VirtualMic)
+                            : added is not null ? $"「{added.Name}」として使用中" : null,
                     IsMicrophone: false,
                     IsApp: false,
                     IsVirtualMic: true,
@@ -668,29 +684,43 @@ public sealed partial class AppController
 
         if (filterKind is null or DestinationKind.Ear)
         {
+            var earIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (OutputDeviceInfo p in playbacks)
+            {
+                if (p.Kind == DestinationKind.Ear && DestinationValidator.IsValidDeviceId(p.Id))
+                    earIdCounts[p.Id] = earIdCounts.GetValueOrDefault(p.Id) + 1;
+            }
+
+            int earIndex = 0;
             foreach (OutputDeviceInfo p in playbacks)
             {
                 if (p.Kind != DestinationKind.Ear || !DestinationValidator.IsValidDeviceId(p.Id))
                     continue;
+                int index = earIndex++;
+                bool isDuplicateId = earIdCounts.GetValueOrDefault(p.Id) > 1;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, p.Id, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, p.Id);
 
-                bool canSelect = added is null && !atLimit && !earExists && !isUnavailable;
-                string? reason = isUnavailable
-                    ? UnavailableMessage(DestinationKind.Ear)
-                    : added is not null ? $"「{added.Name}」として使用中"
-                    : earExists ? "「自分の耳」は1列だけ追加できます。"
-                    : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
+                bool canSelect = !isDuplicateId && added is null && !atLimit && !earExists && !isUnavailable;
+                string? reason = isDuplicateId
+                    ? DuplicateCatalogDeviceIdMessage
+                    : isUnavailable
+                        ? UnavailableMessage(DestinationKind.Ear)
+                        : added is not null ? $"「{added.Name}」として使用中"
+                        : earExists ? "「自分の耳」は1列だけ追加できます。"
+                        : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
-                    CandidateKey: $"ear:{p.Id}",
+                    CandidateKey: isDuplicateId ? $"ear:{p.Id}#{index}" : $"ear:{p.Id}",
                     DisplayName: p.Name,
-                    DetailText: isUnavailable
-                        ? UnavailableMessage(DestinationKind.Ear)
-                        : added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText: isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.Ear)
+                            : added is not null ? $"「{added.Name}」として使用中" : null,
                     IsMicrophone: false,
                     IsApp: false,
                     IsVirtualMic: false,
@@ -717,6 +747,16 @@ public sealed partial class AppController
         bool srcLimit = overlayKind == OverlayKind.AddSource && sources.Count >= MixFormat.MaxSources;
         bool dstLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
         bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
+
+        var vmicIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var earIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (OverlayCandidateSnapshot cand in overlayCandidates)
+        {
+            if (cand.IsVirtualMic && DestinationValidator.IsValidDeviceId(cand.DeviceId))
+                vmicIdCounts[cand.DeviceId!] = vmicIdCounts.GetValueOrDefault(cand.DeviceId!) + 1;
+            else if (cand.IsPlaybackDevice && DestinationValidator.IsValidDeviceId(cand.DeviceId))
+                earIdCounts[cand.DeviceId!] = earIdCounts.GetValueOrDefault(cand.DeviceId!) + 1;
+        }
 
         for (int i = 0; i < overlayCandidates.Count; i++)
         {
@@ -754,47 +794,57 @@ public sealed partial class AppController
             }
             else if (c.IsVirtualMic)
             {
+                bool isDuplicateId = c.DeviceId is not null && vmicIdCounts.GetValueOrDefault(c.DeviceId) > 1;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.VirtualMic &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.VirtualMic, c.DeviceId);
-                bool canSelect = added is null && !dstLimit && !isUnavailable;
+                bool canSelect = !isDuplicateId && added is null && !dstLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
-                    DetailText = isUnavailable
-                        ? UnavailableMessage(DestinationKind.VirtualMic)
-                        : added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText = isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.VirtualMic)
+                            : added is not null ? $"「{added.Name}」として使用中" : null,
                     CanSelect = canSelect,
-                    DisabledReason = isUnavailable
-                        ? UnavailableMessage(DestinationKind.VirtualMic)
-                        : added is not null ? $"「{added.Name}」として使用中"
-                        : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
+                    DisabledReason = isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.VirtualMic)
+                            : added is not null ? $"「{added.Name}」として使用中"
+                            : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
             }
             else if (c.IsPlaybackDevice)
             {
+                bool isDuplicateId = c.DeviceId is not null && earIdCounts.GetValueOrDefault(c.DeviceId) > 1;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, c.DeviceId);
-                bool canSelect = added is null && !dstLimit && !earExists && !isUnavailable;
+                bool canSelect = !isDuplicateId && added is null && !dstLimit && !earExists && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
-                    DetailText = isUnavailable
-                        ? UnavailableMessage(DestinationKind.Ear)
-                        : added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText = isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.Ear)
+                            : added is not null ? $"「{added.Name}」として使用中" : null,
                     CanSelect = canSelect,
-                    DisabledReason = isUnavailable
-                        ? UnavailableMessage(DestinationKind.Ear)
-                        : added is not null ? $"「{added.Name}」として使用中"
-                        : earExists ? "「自分の耳」は1列だけ追加できます。"
-                        : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
+                    DisabledReason = isDuplicateId
+                        ? DuplicateCatalogDeviceIdMessage
+                        : isUnavailable
+                            ? UnavailableMessage(DestinationKind.Ear)
+                            : added is not null ? $"「{added.Name}」として使用中"
+                            : earExists ? "「自分の耳」は1列だけ追加できます。"
+                            : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
             }
         }
