@@ -15,7 +15,7 @@
    gh api repos/harmowood/hw-sound-mix-transfer --jq .permissions
    ```
 
-2. **手元のファイル**　`git status --short --branch` で未コミットの変更を確かめ、`git fetch origin` の後、`main` を `git merge --ff-only origin/main` で最新にする。進められなければ、変更を捨てずに利用者に伝える。`git config user.name` が `harmowood` であることも確かめる。
+2. **手元のファイル**　`git status --short --branch` で未コミットの変更を確かめ、`git fetch origin` を実行する。`git branch --show-current` が `main` であることを確かめてから、`git merge --ff-only origin/main` で最新にする。別のブランチにいるときは、進行中の作業がないか確かめ、`git switch main` をしてから行う。進められなければ、変更を捨てずに利用者に伝える。`git config user.name` が `harmowood` であることも確かめる。
 3. **依頼の手段**　`t3 thread list` が一覧を返すことを確かめる。
 4. **残り利用量**　`ai-usage-limits` で各AIの残りとリセット時刻を確かめる。
 
@@ -50,11 +50,13 @@
 
 - 仕様や完了条件の変更、マイルストーンの順序の変更など、特に重要な決定
 - 実機での確認が必要なPRのマージ
-- ドライバーの導入と削除、PCの再起動、保護設定の変更、ソフトの導入
+- 検証環境でのドライバーの導入と削除、PCの再起動、ソフトの導入
 - 公開、リリース、費用の発生、外部への投稿（このリポジトリのIssueとPRへの記録は除く）
-- 共有ブランチの履歴の書き換え、GitHubのルールや権限の変更
+- GitHubのルールや権限の変更
 
-利用者は配信や録画でPCを使う。止めるよう言われたら、新しい依頼を送らず、動いている作業を区切りのよいところで止めて状態をIssueに残す。再開は利用者の指示を待つ。
+普段使うPCの保護設定の変更と、共有ブランチの履歴の書き換えは、[作業手順](../AGENTS.md)で禁止している。確認して進める対象にもしない。
+
+PCでの作業を止めるよう言われたら、新しい依頼を送らず、動いている作業を区切りのよいところで止めて状態をIssueに残す。再開は利用者の指示を待つ。
 
 ## 報告
 
