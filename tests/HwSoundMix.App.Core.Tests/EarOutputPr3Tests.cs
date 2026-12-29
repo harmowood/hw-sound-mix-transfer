@@ -1298,6 +1298,159 @@ public sealed class EarOutputPr3Tests
     }
 
     [TestMethod]
+    public void Fix2b_ClockAdvancingDuringGetBufferOrFillBeforeCommit_AbortsWithoutSendingStaleOrStalledAudio()
+    {
+        // Cases 1 & 2: 99 ms -> 100 ms refill gap crossed during GetBuffer or during OnAfterFillBeforePermit.
+        foreach (bool advanceInGetBuffer in new[] { true, false })
+        {
+            var clock = new FakeClock();
+            bool armed = false;
+            var stream = new FakeRenderStream(clock, bufferFrames: 960)
+            {
+                RecordReleasedAudio = true,
+                PaddingValueProvider = (cap, started) => started ? cap - 200 : 0 // 200 free frames per steady event
+            };
+            var permit = new TrackingTransferPermit();
+
+            using var ear = new EarOutput("ear-commit-gap", () => stream, clock);
+            if (advanceInGetBuffer)
+            {
+                stream.OnGetBuffer = (_, started) =>
+                {
+                    if (started && armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1); // 99 ms -> 100 ms during GetBuffer
+                    }
+                };
+            }
+            else
+            {
+                ear.OnAfterFillBeforePermit = () =>
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1); // 99 ms -> 100 ms during fill before permit
+                    }
+                };
+            }
+
+            int session = ear.Queue.Start();
+            ear.Start(permit);
+            stream.WaitForWaitEntryCount(1);
+
+            // Feed 960 frames (indices 1..960), consume 200 -> 280 frames left in remainder + 480 in queue!
+            ear.Queue.Write(session, MakeRamp(startIndex: 1, count: 960));
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(2);
+
+            int samplesBefore = stream.RecordedLeft.Count;
+            int nonZeroBefore = stream.NonZeroReleaseCount;
+            int beginsBefore = permit.BeginAttemptCount;
+            int stateCountBefore = stream.GetStateCount;
+            Assert.AreEqual(960 + 200, samplesBefore);
+
+            // Advance 99 ms, then cross 100 ms inside GetBuffer / OnAfterFillBeforePermit!
+            clock.AdvanceMs(99);
+            armed = true;
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(3);
+
+            string label = advanceInGetBuffer ? "GetBuffer" : "OnAfterFillBeforePermit";
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, $"{label} 99->100ms must return buffer with ReleaseBuffer(0, false) once.");
+            Assert.AreEqual(nonZeroBefore, stream.NonZeroReleaseCount, $"{label} 99->100ms must send 0 stale frames.");
+            Assert.AreEqual(samplesBefore, stream.RecordedLeft.Count, $"{label} 99->100ms must not commit stale audio.");
+            Assert.AreEqual(beginsBefore, permit.BeginAttemptCount, $"{label} 99->100ms must abort before TryBegin.");
+            Assert.AreEqual(0, ear.Queue.Stats.QueuedFrames, $"{label} 99->100ms must flush queued audio after releasing buffer.");
+            Assert.AreEqual(stateCountBefore + 1, stream.GetStateCount, $"{label} 99->100ms must run 100 ms monitor check after releasing buffer.");
+            Assert.IsFalse(stream.QueryWhileBufferHeldViolation, $"{label} 99->100ms must NOT query GetState while holding buffer.");
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+
+            // Subsequent render event after flush must output pure silence (0 stale remainder leaked!).
+            clock.AdvanceMs(10);
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(4);
+            Assert.AreEqual(samplesBefore + 200, stream.RecordedLeft.Count);
+            for (int i = 0; i < 200; i++)
+            {
+                Assert.AreEqual(0f, stream.RecordedLeft[samplesBefore + i],
+                    $"{label}: stale remainder leaked at frame {i} on next refill.");
+            }
+
+            StopResult stop = ear.Stop();
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+        }
+
+        // Cases 3 & 4: 999 ms -> 1,000 ms stall deadline crossed during GetBuffer or during OnAfterFillBeforePermit.
+        foreach (bool advanceInGetBuffer in new[] { true, false })
+        {
+            var clock = new FakeClock();
+            bool armed = false;
+            var stream = new FakeRenderStream(clock, bufferFrames: 480)
+            {
+                RecordReleasedAudio = true,
+                PaddingValueProvider = (cap, started) => started ? cap - 240 : 0
+            };
+            var permit = new TrackingTransferPermit();
+
+            using var ear = new EarOutput("ear-commit-stall", () => stream, clock);
+            if (advanceInGetBuffer)
+            {
+                stream.OnGetBuffer = (_, started) =>
+                {
+                    if (started && armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1); // 999 ms -> 1,000 ms during GetBuffer
+                    }
+                };
+            }
+            else
+            {
+                ear.OnAfterFillBeforePermit = () =>
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1); // 999 ms -> 1,000 ms during fill before permit
+                    }
+                };
+            }
+
+            int session = ear.Queue.Start();
+            ear.Start(permit);
+            stream.WaitForWaitEntryCount(1);
+
+            ear.Queue.Write(session, MakeRamp(startIndex: 1, count: 960));
+            int nonZeroBefore = stream.NonZeroReleaseCount;
+            int beginsBefore = permit.BeginAttemptCount;
+
+            // Advance 999 ms, then cross 1,000 ms inside GetBuffer / OnAfterFillBeforePermit!
+            clock.AdvanceMs(999);
+            armed = true;
+            stream.TriggerRenderEvent();
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            string label = advanceInGetBuffer ? "GetBuffer" : "OnAfterFillBeforePermit";
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State, $"{label} 999->1000ms must close as Failed(ErrorTimeout).");
+            Assert.AreEqual(RenderNative.ErrorTimeout, ear.Status.ErrorCode);
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, $"{label} 999->1000ms must return buffer with ReleaseBuffer(0, false) once.");
+            Assert.AreEqual(nonZeroBefore, stream.NonZeroReleaseCount, $"{label} 999->1000ms must commit 0 frames after stall.");
+            Assert.AreEqual(beginsBefore, permit.BeginAttemptCount, $"{label} 999->1000ms must abort before TryBegin.");
+            Assert.IsFalse(stream.QueryWhileBufferHeldViolation, $"{label} 999->1000ms must NOT probe GetState while holding buffer.");
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+            Assert.AreEqual(1, stream.StopCount);
+            Assert.AreEqual(1, stream.ResetCount);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+    }
+
+    [TestMethod]
     public void Fix4_PermitCheckExceptionsAfterGetBufferAlwaysReleaseUnusedBufferOnce()
     {
         var clock = new FakeClock();
@@ -1616,6 +1769,7 @@ public sealed class EarOutputPr3Tests
         public Func<int, bool, int>? PaddingValueProvider { get; set; }
         public Action? OnBeforeSteadyGetCurrentPadding { get; set; }
         public Func<int, bool, RenderOpResult>? GetBufferResultProvider { get; set; }
+        public Action<int, bool>? OnGetBuffer { get; set; }
         public Func<int, bool, bool, RenderOpResult>? ReleaseBufferResultProvider { get; set; }
         public Action<int, bool, bool>? OnReleaseBuffer { get; set; }
 
@@ -1647,6 +1801,7 @@ public sealed class EarOutputPr3Tests
         public bool CrossThreadViolation { get; private set; }
         public bool DoubleGetViolation { get; private set; }
         public bool DoubleReleaseViolation { get; private set; }
+        public bool QueryWhileBufferHeldViolation { get; private set; }
         public bool UnwrittenSentinelViolation { get; private set; }
         public bool StereoMismatchViolation { get; private set; }
         public bool NonFiniteOrRangeViolation { get; private set; }
@@ -1725,6 +1880,8 @@ public sealed class EarOutputPr3Tests
         public RenderOpResult GetState()
         {
             CheckThread();
+            if (bufferHeld)
+                QueryWhileBufferHeldViolation = true;
             GetStateCount++;
             return GetStateResult;
         }
@@ -1774,6 +1931,7 @@ public sealed class EarOutputPr3Tests
 
             bufferHeld = true;
             GetBufferCount++;
+            OnGetBuffer?.Invoke(framesRequested, started);
 
             Span<float> slice = scratch.AsSpan(0, framesRequested * 2);
             if (FillSentinelBeforeGetBuffer)

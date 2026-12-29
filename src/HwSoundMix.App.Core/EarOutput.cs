@@ -119,12 +119,16 @@ internal sealed class EarOutput : LiveOutputBase
         int initialFree = bufferFrames - initialPadding;
         if (initialFree > 0)
         {
-            if (!TryFillAndReleaseBuffer(
+            if (TryFillAndReleaseBuffer(
                     stream,
                     context,
                     reader: null,
                     framesRequested: initialFree,
-                    isInitialSilence: true))
+                    isInitialSilence: true,
+                    clockFrequency: 0,
+                    stallTimeoutTicks: 0,
+                    lastProgressTicks: 0,
+                    lastRefillBaselineTicks: 0) != BufferCommitOutcome.Committed)
             {
                 return;
             }
@@ -175,6 +179,7 @@ internal sealed class EarOutput : LiveOutputBase
         long stallTimeoutTicks = Math.Max(1L, freq);         // 1,000 ms
         long startTicks = clock.GetTimestamp();
         long lastProgressTicks = startTicks;
+        long lastRefillBaselineTicks = startTicks;
         long nextMonitorDeadline = startTicks + monitorIntervalTicks;
         reader.Reset(startTicks);
 
@@ -264,23 +269,67 @@ internal sealed class EarOutput : LiveOutputBase
             if (freeFrames == 0)
                 continue;
 
-            reader.CheckRefillGap(context.Queue, now, freq);
+            if (reader.CheckRefillGap(context.Queue, now, freq))
+                lastRefillBaselineTicks = now;
 
             if (!context.ShouldContinue())
                 return;
 
-            if (!TryFillAndReleaseBuffer(
+            BufferCommitOutcome commitOutcome = TryFillAndReleaseBuffer(
+                stream,
+                context,
+                reader,
+                freeFrames,
+                isInitialSilence: false,
+                clockFrequency: freq,
+                stallTimeoutTicks: stallTimeoutTicks,
+                lastProgressTicks: lastProgressTicks,
+                lastRefillBaselineTicks: lastRefillBaselineTicks);
+
+            if (commitOutcome == BufferCommitOutcome.AbortedStopOrFailure)
+                return;
+
+            if (commitOutcome == BufferCommitOutcome.AbortedStallDeadline)
+            {
+                // Buffer has already been returned unused via ReleaseBuffer(0, false).
+                // Probe device state and close while NOT holding a render buffer.
+                long stallNow = clock.GetTimestamp();
+                _ = CheckDeadlines(
                     stream,
                     context,
-                    reader,
-                    freeFrames,
-                    isInitialSilence: false))
-            {
+                    stallNow,
+                    monitorIntervalTicks,
+                    stallTimeoutTicks,
+                    lastProgressTicks,
+                    ref nextMonitorDeadline);
                 return;
+            }
+
+            if (commitOutcome == BufferCommitOutcome.AbortedRefillGap)
+            {
+                // Buffer has already been returned unused via ReleaseBuffer(0, false).
+                // Re-check monitor/stall deadlines and flush remainder + queue while NOT holding a render buffer.
+                long gapNow = clock.GetTimestamp();
+                if (!CheckDeadlines(
+                        stream,
+                        context,
+                        gapNow,
+                        monitorIntervalTicks,
+                        stallTimeoutTicks,
+                        lastProgressTicks,
+                        ref nextMonitorDeadline))
+                {
+                    return;
+                }
+
+                if (reader.CheckRefillGap(context.Queue, gapNow, freq))
+                    lastRefillBaselineTicks = gapNow;
+                continue;
             }
 
             long progressNow = clock.GetTimestamp();
             lastProgressTicks = progressNow;
+            lastRefillBaselineTicks = progressNow;
             reader.RecordRefill(progressNow);
 
             QueueStats stats = context.Queue.Stats;
@@ -357,97 +406,167 @@ internal sealed class EarOutput : LiveOutputBase
         return new StopResult(StopOutcome.Failed, err);
     }
 
-    private bool TryFillAndReleaseBuffer(
+    private enum BufferCommitOutcome
+    {
+        Committed,
+        AbortedStopOrFailure,
+        AbortedStallDeadline,
+        AbortedRefillGap
+    }
+
+    private BufferCommitOutcome TryFillAndReleaseBuffer(
         IRenderStream stream,
         LiveOutputContext context,
         OutputBlockReader? reader,
         int framesRequested,
-        bool isInitialSilence)
+        bool isInitialSilence,
+        long clockFrequency,
+        long stallTimeoutTicks,
+        long lastProgressTicks,
+        long lastRefillBaselineTicks)
     {
         if (!context.ShouldContinue())
-            return false;
+            return BufferCommitOutcome.AbortedStopOrFailure;
 
         RenderOpResult getResult = stream.GetBuffer(framesRequested, out Span<float> stereoBuffer);
         if (!getResult.Succeeded)
         {
             MarkFailure(context, getResult);
-            return false;
+            return BufferCommitOutcome.AbortedStopOrFailure;
         }
 
         bool releaseAttempted = false;
+        BufferCommitOutcome outcome = BufferCommitOutcome.AbortedStopOrFailure;
         try
         {
-            int expectedSamples = checked(framesRequested * 2);
-            if (stereoBuffer.Length != expectedSamples)
-            {
-                context.MarkFailed(RenderNative.EUnexpected);
-                return false;
-            }
-
-            bool allSilent;
-            if (isInitialSilence)
-            {
-                stereoBuffer.Clear();
-                allSilent = true;
-            }
-            else
-            {
-                reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
-                OnAfterFillBeforePermit?.Invoke();
-            }
-
-            if (!context.ShouldContinue())
-                return false;
-
-            if (!context.TryBeginTransfer())
-                return false;
-
-            RenderOpResult relResult;
-            try
-            {
-                releaseAttempted = true;
-                relResult = stream.ReleaseBuffer(framesRequested, silent: allSilent);
-            }
-            finally
-            {
-                context.EndTransfer();
-            }
-
-            if (!relResult.Succeeded)
-            {
-                MarkFailure(context, relResult);
-                return false;
-            }
-
-            return true;
+            outcome = FillAndCommitAcquiredBuffer(
+                stream,
+                context,
+                reader,
+                stereoBuffer,
+                framesRequested,
+                isInitialSilence,
+                clockFrequency,
+                stallTimeoutTicks,
+                lastProgressTicks,
+                lastRefillBaselineTicks,
+                ref releaseAttempted);
         }
         catch (Exception ex)
         {
             context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
-            return false;
+            outcome = BufferCommitOutcome.AbortedStopOrFailure;
         }
         finally
         {
             if (!releaseAttempted)
             {
                 releaseAttempted = true;
-                ReleaseUnusedBuffer(stream, context);
+                if (ReleaseUnusedBuffer(stream, context))
+                    outcome = BufferCommitOutcome.AbortedStopOrFailure;
             }
         }
+
+        return outcome;
     }
 
-    private static void ReleaseUnusedBuffer(IRenderStream stream, LiveOutputContext context)
+    private BufferCommitOutcome FillAndCommitAcquiredBuffer(
+        IRenderStream stream,
+        LiveOutputContext context,
+        OutputBlockReader? reader,
+        Span<float> stereoBuffer,
+        int framesRequested,
+        bool isInitialSilence,
+        long clockFrequency,
+        long stallTimeoutTicks,
+        long lastProgressTicks,
+        long lastRefillBaselineTicks,
+        ref bool releaseAttempted)
+    {
+        int expectedSamples = checked(framesRequested * 2);
+        if (stereoBuffer.Length != expectedSamples)
+        {
+            context.MarkFailed(RenderNative.EUnexpected);
+            return BufferCommitOutcome.AbortedStopOrFailure;
+        }
+
+        bool allSilent;
+        if (isInitialSilence)
+        {
+            stereoBuffer.Clear();
+            allSilent = true;
+        }
+        else
+        {
+            reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
+            OnAfterFillBeforePermit?.Invoke();
+        }
+
+        // Re-check monotonic stall and refill-gap deadlines right before commit.
+        // If exceeded during GetBuffer or fill, return the buffer unused in finally
+        // and perform device probing / queue flushing only after releasing the buffer.
+        if (!isInitialSilence)
+        {
+            long commitNow = context.Clock.GetTimestamp();
+            if (commitNow - lastProgressTicks >= stallTimeoutTicks)
+                return BufferCommitOutcome.AbortedStallDeadline;
+
+            if (IsRefillGapExceeded(commitNow, lastRefillBaselineTicks, clockFrequency))
+                return BufferCommitOutcome.AbortedRefillGap;
+        }
+
+        if (!context.ShouldContinue())
+            return BufferCommitOutcome.AbortedStopOrFailure;
+
+        if (!context.TryBeginTransfer())
+            return BufferCommitOutcome.AbortedStopOrFailure;
+
+        RenderOpResult relResult;
+        try
+        {
+            releaseAttempted = true;
+            relResult = stream.ReleaseBuffer(framesRequested, silent: allSilent);
+        }
+        finally
+        {
+            context.EndTransfer();
+        }
+
+        if (!relResult.Succeeded)
+        {
+            MarkFailure(context, relResult);
+            return BufferCommitOutcome.AbortedStopOrFailure;
+        }
+
+        return BufferCommitOutcome.Committed;
+    }
+
+    private static bool IsRefillGapExceeded(long nowTicks, long lastRefillBaselineTicks, long clockFrequency)
+    {
+        if (clockFrequency <= 0)
+            return false;
+
+        long elapsed = nowTicks - lastRefillBaselineTicks;
+        return elapsed > 0 && (Int128)elapsed * 1_000 >= (Int128)clockFrequency * 100;
+    }
+
+    private static bool ReleaseUnusedBuffer(IRenderStream stream, LiveOutputContext context)
     {
         try
         {
             RenderOpResult rel0 = stream.ReleaseBuffer(0, silent: false);
             if (rel0.IsLost)
+            {
                 context.MarkLost(rel0.HResult != 0 ? rel0.HResult : RenderNative.AudclntDeviceInvalidated);
+                return true;
+            }
         }
         catch
         {
             // Never double-release or hide stop/failure cleanup.
         }
+
+        return false;
     }
 
     private static bool CheckDeadlines(
