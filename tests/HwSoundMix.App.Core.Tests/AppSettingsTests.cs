@@ -244,6 +244,39 @@ public sealed class AppSettingsTests
         Assert.AreEqual(ThemePreference.Dark, savedValues[1]);
     }
 
+    [TestMethod]
+    public void SaveResultCallbackExceptionDoesNotStallSubsequentSavesOrWaitForIdle()
+    {
+        var savedValues = new List<ThemePreference>();
+        var firstCallbackDone = new ManualResetEventSlim(false);
+        int callbackCount = 0;
+
+        var store = new DelegateAppSettingsStore(data =>
+        {
+            lock (savedValues)
+                savedValues.Add(data.Theme);
+        });
+
+        var queue = new AppSettingsSaveQueue(store, (_, _) =>
+        {
+            if (Interlocked.Increment(ref callbackCount) == 1)
+            {
+                firstCallbackDone.Set();
+                throw new InvalidOperationException("Simulated callback failure");
+            }
+        });
+
+        queue.Enqueue(new AppSettingsData(ThemePreference.Light));
+        Assert.IsTrue(firstCallbackDone.Wait(5_000));
+        Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(1)), "WaitForIdle must not time out after callback throws.");
+
+        queue.Enqueue(new AppSettingsData(ThemePreference.Dark));
+        Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(1)), "Subsequent save must still run and complete.");
+        Assert.HasCount(2, savedValues);
+        Assert.AreEqual(ThemePreference.Light, savedValues[0]);
+        Assert.AreEqual(ThemePreference.Dark, savedValues[1]);
+    }
+
     private sealed class DelegateAppSettingsStore(Action<AppSettingsData> onSave) : IAppSettingsStore
     {
         public AppSettingsData Load() => AppSettingsData.Default;

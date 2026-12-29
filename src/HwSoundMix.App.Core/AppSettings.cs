@@ -190,7 +190,16 @@ public sealed class AppSettingsSaveQueue
             if (!workerRunning)
             {
                 workerRunning = true;
-                _ = Task.Run(DrainLoop);
+                try
+                {
+                    _ = Task.Run(DrainLoop);
+                }
+                catch
+                {
+                    workerRunning = false;
+                    Monitor.PulseAll(gate);
+                    throw;
+                }
             }
             return generation;
         }
@@ -216,6 +225,7 @@ public sealed class AppSettingsSaveQueue
 
     private void DrainLoop()
     {
+        bool exitedNormally = false;
         try
         {
             while (true)
@@ -227,6 +237,7 @@ public sealed class AppSettingsSaveQueue
                     if (pending is null)
                     {
                         workerRunning = false;
+                        exitedNormally = true;
                         Monitor.PulseAll(gate);
                         return;
                     }
@@ -252,11 +263,29 @@ public sealed class AppSettingsSaveQueue
                     isLatest = generation == latestGeneration && pending is null;
 
                 if (isLatest)
-                    onSaveResult?.Invoke(generation, ok);
+                {
+                    try
+                    {
+                        onSaveResult?.Invoke(generation, ok);
+                    }
+                    catch
+                    {
+                        // Isolate callback failures so subsequent saves and WaitForIdle never stall.
+                    }
+                }
             }
         }
         finally
         {
+            if (!exitedNormally)
+            {
+                lock (gate)
+                {
+                    workerRunning = false;
+                    Monitor.PulseAll(gate);
+                }
+            }
+
             OnBeforeWorkerExitForTests?.Invoke();
         }
     }
