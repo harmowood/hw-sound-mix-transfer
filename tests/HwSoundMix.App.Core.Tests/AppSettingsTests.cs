@@ -152,4 +152,58 @@ public sealed class AppSettingsTests
         h.Controller.MoveOverlayTab(reverse: true);
         Assert.AreEqual(FocusArea.StopAllButton, h.Controller.GetSnapshot().Focus.Area);
     }
+
+    [TestMethod]
+    public void SaveQueueCoalescesRapidChangesToLatestAndWaitForIdleRespectsTimeout()
+    {
+        var enteredFirst = new ManualResetEventSlim(false);
+        var releaseFirst = new ManualResetEventSlim(false);
+        var savedValues = new List<ThemePreference>();
+        var results = new List<bool>();
+        int callCount = 0;
+
+        var store = new DelegateAppSettingsStore(data =>
+        {
+            int n = Interlocked.Increment(ref callCount);
+            if (n == 1)
+            {
+                enteredFirst.Set();
+                releaseFirst.Wait();
+            }
+            lock (savedValues)
+                savedValues.Add(data.Theme);
+        });
+
+        var queue = new AppSettingsSaveQueue(store, ok =>
+        {
+            lock (results)
+                results.Add(ok);
+        });
+
+        queue.Enqueue(new AppSettingsData(ThemePreference.Light));
+        Assert.IsTrue(enteredFirst.Wait(5_000));
+
+        // Rapid updates while first write is blocked must coalesce to the final value only.
+        queue.Enqueue(new AppSettingsData(ThemePreference.Dark));
+        queue.Enqueue(new AppSettingsData(ThemePreference.System));
+        queue.Enqueue(new AppSettingsData(ThemePreference.Dark));
+
+        // Bounded wait returns false while blocked (never hangs shutdown).
+        Assert.IsFalse(queue.WaitForIdle(TimeSpan.FromMilliseconds(40)));
+
+        releaseFirst.Set();
+        Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)));
+
+        Assert.HasCount(2, savedValues);
+        Assert.AreEqual(ThemePreference.Light, savedValues[0]);
+        Assert.AreEqual(ThemePreference.Dark, savedValues[1]);
+        Assert.HasCount(1, results);
+        Assert.IsTrue(results[0]);
+    }
+
+    private sealed class DelegateAppSettingsStore(Action<AppSettingsData> onSave) : IAppSettingsStore
+    {
+        public AppSettingsData Load() => AppSettingsData.Default;
+        public void Save(AppSettingsData settings) => onSave(settings);
+    }
 }

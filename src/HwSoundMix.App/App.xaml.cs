@@ -65,6 +65,7 @@ public partial class App : Application
 
         AppController? ctrl = appController;
         DemoRuntime? demo = demoRuntime;
+        MainWindow? win = mainWindow;
         appController = null;
         demoRuntime = null;
 
@@ -75,9 +76,11 @@ public partial class App : Application
         }
         catch { }
 
-        // Wait bounded time (up to 6s) off the UI thread so stops complete and demo temp files are cleaned up!
+        // Wait bounded time (up to 6s) off the UI thread so stops, pending settings saves, and demo cleanup finish without hanging!
         Task disposeTask = Task.Run(() =>
         {
+            try { win?.WaitForSettingsSave(TimeSpan.FromMilliseconds(1500)); } catch { }
+
             if (demo is not null)
             {
                 try { demo.Dispose(); } catch { }
@@ -96,6 +99,7 @@ public partial class App : Application
     {
         // Windows logoff/shutdown: stop audio and clean up with bounded wait.
         UnsubscribeSystemEvents();
+        MainWindow? win = mainWindow;
         mainWindow?.StopPollingForShutdown();
         AppController? ctrl = appController;
         DemoRuntime? demo = demoRuntime;
@@ -110,6 +114,8 @@ public partial class App : Application
         catch { }
         Task disposeTask = Task.Run(() =>
         {
+            try { win?.WaitForSettingsSave(TimeSpan.FromMilliseconds(1000)); } catch { }
+
             if (demo is not null)
             {
                 try { demo.Dispose(); } catch { }

@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private readonly bool ownsController;
     private readonly Func<Task>? onShutdownRequestedAsync;
     private readonly IAppSettingsStore settingsStore;
+    private readonly AppSettingsSaveQueue settingsSaveQueue;
     private readonly ISystemThemeReader systemThemeReader;
     private readonly DispatcherTimer pollTimer;
     private readonly PowerNotificationBridge powerBridge;
@@ -81,6 +82,7 @@ public partial class MainWindow : Window
     internal ThemePreference CurrentThemePreference => currentThemePreference;
     internal AppThemeMode CurrentEffectiveTheme => currentEffectiveTheme;
     internal string? ThemeSaveErrorNoticeForTests => themeSaveErrorNotice;
+    internal int ThemeApplyCountForTests { get; private set; }
     internal string LastPoliteAnnouncementForTests { get; private set; } = string.Empty;
     internal string LastAssertiveAnnouncementForTests { get; private set; } = string.Empty;
     internal UIElement? LastRegionTabTargetForTests { get; private set; }
@@ -109,6 +111,7 @@ public partial class MainWindow : Window
         this.ownsController = ownsController;
         this.onShutdownRequestedAsync = onShutdownRequestedAsync;
         this.settingsStore = settingsStore ?? new InMemoryAppSettingsStore();
+        settingsSaveQueue = new AppSettingsSaveQueue(this.settingsStore, OnSettingsSaveCompleted);
         this.systemThemeReader = systemThemeReader ?? WindowsSystemThemeReader.Instance;
         currentThemePreference = initialThemePreference ?? this.settingsStore.Load().Theme;
         lastKnownSystemHighContrast = this.systemThemeReader.IsHighContrast;
@@ -212,26 +215,42 @@ public partial class MainWindow : Window
                 rb.Focus();
         }
 
-        try
+        // Save off the UI and audio threads so slow disk I/O never delays StopAll/Ctrl+Shift+S/StopSend.
+        settingsSaveQueue.Enqueue(new AppSettingsData(preference));
+    }
+
+    internal bool WaitForSettingsSave(TimeSpan timeout) => settingsSaveQueue.WaitForIdle(timeout);
+
+    private void OnSettingsSaveCompleted(bool succeeded)
+    {
+        if (closed)
+            return;
+
+        _ = Dispatcher.BeginInvoke(() =>
         {
-            settingsStore.Save(new AppSettingsData(preference));
-            if (themeSaveErrorNotice is not null)
+            if (closed)
+                return;
+
+            if (succeeded)
             {
-                themeSaveErrorNotice = null;
+                if (themeSaveErrorNotice is not null)
+                {
+                    themeSaveErrorNotice = null;
+                    UpdateSettingsThemeControlsInPlace();
+                    if (lastSnapshot is not null)
+                        UpdateFooter(lastSnapshot, lastSnapshot);
+                }
+            }
+            else
+            {
+                // Keep the chosen display mode active, and notify without exposing any file path or exception details.
+                themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
                 UpdateSettingsThemeControlsInPlace();
                 if (lastSnapshot is not null)
                     UpdateFooter(lastSnapshot, lastSnapshot);
+                RaiseLiveAnnouncement(themeSaveErrorNotice, assertive: false);
             }
-        }
-        catch
-        {
-            // Keep the chosen display mode active, and notify without exposing any file path or exception details.
-            themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
-            UpdateSettingsThemeControlsInPlace();
-            if (lastSnapshot is not null)
-                UpdateFooter(lastSnapshot, lastSnapshot);
-            RaiseLiveAnnouncement(themeSaveErrorNotice, assertive: false);
-        }
+        });
     }
 
     internal void HandleSystemPreferenceChanged()
@@ -244,7 +263,9 @@ public partial class MainWindow : Window
         bool hcChanged = isHC != lastKnownSystemHighContrast;
         bool scaleChanged = Math.Abs(textScale - lastAppliedTextScale) > 0.001;
 
-        if (!themeChanged && !hcChanged && !scaleChanged)
+        // While High Contrast is active, switching between High Contrast color schemes keeps IsHighContrast==true,
+        // so always re-apply brushes to refresh OS system colors.
+        if (!themeChanged && !hcChanged && !scaleChanged && !isHC)
             return;
 
         ApplyEffectiveThemeFromState(textScaleOverride: textScale);
@@ -265,6 +286,7 @@ public partial class MainWindow : Window
         currentEffectiveTheme = effective;
         lastKnownSystemHighContrast = isHC;
         lastAppliedTextScale = scale;
+        ThemeApplyCountForTests++;
 
         UpdateSettingsThemeControlsInPlace();
         RefreshThemeMetrics(rebuildOverlay: scaleChanged);
@@ -476,6 +498,7 @@ public partial class MainWindow : Window
         closed = true;
         shutdownCompleted = true;
         controller.StopAll();
+        settingsSaveQueue.WaitForIdle(TimeSpan.FromMilliseconds(1500));
         if (ownsController)
         {
             Task disposeTask = Task.Run(() =>

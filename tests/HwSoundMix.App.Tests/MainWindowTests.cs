@@ -742,7 +742,7 @@ public sealed class MainWindowTests
                     win.HandleSystemPreferenceChanged();
                     Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
 
-                    // 4. High Contrast priority over System, Light, AND Dark + notice + restoration when HC turns off!
+                    // 4. High Contrast priority over System, Light, AND Dark + HC-to-HC palette refresh + notice + restoration!
                     foreach (ThemePreference pref in new[] { ThemePreference.System, ThemePreference.Light, ThemePreference.Dark })
                     {
                         win.SelectThemePreference(pref);
@@ -750,6 +750,11 @@ public sealed class MainWindowTests
                         win.HandleSystemPreferenceChanged();
                         Assert.AreEqual(AppThemeMode.HighContrast, win.CurrentEffectiveTheme, $"HC must override {pref}");
                         Assert.AreEqual(Visibility.Visible, win.OverlayHighContrastNoteForTests!.Visibility);
+
+                        // Switching between two High Contrast palettes (IsHighContrast stays true) MUST still re-apply theme resources!
+                        int appliesBeforeHcSwitch = win.ThemeApplyCountForTests;
+                        win.HandleSystemPreferenceChanged();
+                        Assert.AreEqual(appliesBeforeHcSwitch + 1, win.ThemeApplyCountForTests, "HC-to-HC color change must refresh brushes.");
 
                         fakeSystem.IsHighContrast = false;
                         win.HandleSystemPreferenceChanged();
@@ -797,6 +802,8 @@ public sealed class MainWindowTests
                     Assert.AreEqual(AppMode.Stopped, demo.Controller.GetSnapshot().Mode);
                     Assert.IsTrue(demo.Controller.GetSnapshot().Overlay.IsOpen);
 
+                    Assert.IsTrue(win.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+                    StaTestRunner.PumpDispatcher();
                     win.Close();
                 }
 
@@ -860,6 +867,8 @@ public sealed class MainWindowTests
                     errWin.SelectThemePreference(ThemePreference.Dark);
                     Assert.AreEqual(ThemePreference.Dark, errWin.CurrentThemePreference);
                     Assert.AreEqual(AppThemeMode.Dark, errWin.CurrentEffectiveTheme);
+                    Assert.IsTrue(errWin.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+                    StaTestRunner.PumpDispatcher();
                     Assert.AreEqual(Visibility.Visible, errWin.OverlayThemeErrorBannerForTests!.Visibility);
                     string? notice = errWin.ThemeSaveErrorNoticeForTests;
                     Assert.IsNotNull(notice);
@@ -871,6 +880,8 @@ public sealed class MainWindowTests
 
                     flakyStore.ThrowOnSave = null;
                     errWin.SelectThemePreference(ThemePreference.Light);
+                    Assert.IsTrue(errWin.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+                    StaTestRunner.PumpDispatcher();
                     Assert.IsNull(errWin.ThemeSaveErrorNoticeForTests);
                     Assert.AreEqual(Visibility.Collapsed, errWin.OverlayThemeErrorBannerForTests!.Visibility);
                     errWin.Close();
@@ -912,6 +923,210 @@ public sealed class MainWindowTests
                 throw ThrowOnSave;
             saved = settings;
         }
+    }
+
+    [TestMethod]
+    public void SlowSettingsSaveNeverBlocksEmergencyStopsAndCoalescesToLatest()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var saveEntered = new ManualResetEventSlim(false);
+            var saveRelease = new ManualResetEventSlim(false);
+            var savedHistory = new List<ThemePreference>();
+            int saveCalls = 0;
+
+            var blockingStore = new BlockingAppSettingsStore(data =>
+            {
+                int n = Interlocked.Increment(ref saveCalls);
+                if (n == 1)
+                {
+                    saveEntered.Set();
+                    saveRelease.Wait();
+                }
+                lock (savedHistory)
+                    savedHistory.Add(data.Theme);
+            });
+
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            demo.Controller.StartSend();
+            Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+            demo.Controller.OpenSettingsOverlay();
+
+            var win = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                powerNotificationRegistrar: null,
+                settingsStore: blockingStore);
+            win.StopPollingForTests();
+            win.ForceApplySnapshotForTests();
+
+            try
+            {
+                // 1. Trigger a theme change whose disk write is blocked -> UI thread returns immediately!
+                win.SelectThemePreference(ThemePreference.Light);
+                Assert.IsTrue(saveEntered.Wait(5_000), "Background save worker must enter Save().");
+                Assert.IsFalse(win.WaitForSettingsSave(TimeSpan.FromMilliseconds(20)), "Save must still be blocked.");
+
+                // 2. While save is STILL blocked: [送信を停止] completes immediately!
+                InvokeButton(win.StopSendButton);
+                Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Checking && !demo.Controller.GetSnapshot().IsStoppingSend, 5_000));
+
+                // 3. While save is STILL blocked: [すべて停止] completes immediately!
+                InvokeButton(win.StopAllButton);
+                Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Stopped && !demo.Controller.GetSnapshot().IsStopping, 5_000));
+
+                // 4. While save is STILL blocked: Ctrl+Shift+S stops Sending immediately!
+                demo.Controller.CloseOverlay();
+                demo.Controller.StartSend();
+                Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+                demo.Controller.OpenSettingsOverlay();
+                win.ForceApplySnapshotForTests();
+
+                Assert.IsTrue(win.DispatchKeyDown(Key.S, ctrl: true, shift: true, win.OverlayThemeButtonsForTests[ThemePreference.Light]));
+                Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Stopped && !demo.Controller.GetSnapshot().IsStopping, 5_000));
+
+                // 5. Coalesce rapid updates while blocked -> only latest (Dark) is written after release!
+                win.SelectThemePreference(ThemePreference.Dark);
+                win.SelectThemePreference(ThemePreference.System);
+                win.SelectThemePreference(ThemePreference.Dark);
+            }
+            finally
+            {
+                saveRelease.Set();
+            }
+
+            Assert.IsTrue(win.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+            Assert.HasCount(2, savedHistory);
+            Assert.AreEqual(ThemePreference.Light, savedHistory[0]);
+            Assert.AreEqual(ThemePreference.Dark, savedHistory[1]);
+            win.Close();
+        });
+    }
+
+    [TestMethod]
+    public void MenuActualTemplateRenderingHighlightSubmenuLongListScrollAndEmergencyStop()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            // Seed 30 presets to verify long menu list scrolling!
+            for (int i = 1; i <= 30; i++)
+                Assert.IsTrue(demo.Controller.SavePresetAsync($"プリセット {i:D2}").Wait(5_000));
+
+            demo.Controller.StartSend();
+            Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+
+            var win = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false);
+            win.StopPollingForTests();
+            win.ApplyTheme(AppThemeMode.HighContrast, 1.0);
+            win.ForceApplySnapshotForTests();
+
+            // 1. Verify DestinationHeader menu real ControlTemplate in High Contrast:
+            //    normal background/foreground, highlighted background+border+foreground+SubArrow, and submenu items!
+            int vAId = demo.Controller.GetSnapshot().Destinations[0].Id;
+            DestinationHeaderControl dh = win.GetDestHeaderForTests(vAId)!;
+            ContextMenu destMenu = dh.BuildMenu()!;
+            destMenu.Resources.MergedDictionaries.Add(win.Resources);
+
+            MenuItem targetAppMenu = destMenu.Items.OfType<MenuItem>().First(mi => (string)mi.Header == "相手のアプリを指定");
+            MenuItem renameItem = destMenu.Items.OfType<MenuItem>().First(mi => ((string)mi.Header).StartsWith("名前の変更"));
+
+            // Highlight targetAppMenu and measure/arrange ContextMenu directly as its own root visual!
+            SetMenuItemHighlightedForTests(targetAppMenu, true);
+
+            destMenu.Measure(new Size(340, 420));
+            destMenu.Arrange(new Rect(0, 0, Math.Max(220, destMenu.DesiredSize.Width), destMenu.DesiredSize.Height));
+            destMenu.UpdateLayout();
+
+            Border? menuFrame = FindVisualDescendant<Border>(destMenu);
+            Assert.IsNotNull(menuFrame);
+            Assert.AreEqual(Color.FromRgb(0x00, 0x00, 0x00), ((SolidColorBrush)menuFrame.Background).Color);
+
+            // Unhighlighted item: transparent over black menu, white foreground
+            Border? normalBd = FindVisualDescendant<Border>(renameItem, "Bd");
+            Assert.IsNotNull(normalBd);
+            Assert.AreEqual(Brushes.Transparent, normalBd.Background);
+            Assert.AreEqual(Color.FromRgb(0xFF, 0xFF, 0xFF), ((SolidColorBrush)renameItem.Foreground).Color);
+
+            // Highlighted submenu header item: cyan background (#1AEBFF) + white border (#FFFFFF) + black text & SubArrow (#000000)!
+            Border? hiBd = FindVisualDescendant<Border>(targetAppMenu, "Bd");
+            TextBlock? subArrow = FindVisualDescendant<TextBlock>(targetAppMenu, "SubArrow");
+            Assert.IsNotNull(hiBd);
+            Assert.IsNotNull(subArrow);
+            Assert.AreEqual(MenuItemRole.SubmenuHeader, targetAppMenu.Role);
+            Assert.AreEqual(Visibility.Visible, subArrow.Visibility);
+            Assert.AreEqual(Color.FromRgb(0x1A, 0xEB, 0xFF), ((SolidColorBrush)hiBd.Background).Color);
+            Assert.AreEqual(Color.FromRgb(0xFF, 0xFF, 0xFF), ((SolidColorBrush)hiBd.BorderBrush).Color);
+            Assert.AreEqual(Color.FromRgb(0x00, 0x00, 0x00), ((SolidColorBrush)targetAppMenu.Foreground).Color);
+            Assert.AreEqual(Color.FromRgb(0x00, 0x00, 0x00), ((SolidColorBrush)subArrow.Foreground).Color);
+
+            // Submenu contains "指定しない" + app items, with CheckMark visible on selected target app!
+            List<MenuItem> subItems = targetAppMenu.Items.OfType<MenuItem>().ToList();
+            Assert.IsGreaterThanOrEqualTo(3, subItems.Count);
+            MenuItem checkedSubItem = subItems.First(mi => mi.IsChecked);
+            Assert.AreEqual("通話Aの声", (string)checkedSubItem.Header);
+
+            // 2. Verify checked MenuItem checkmark color switches cleanly to MenuHighlightFgBrush when highlighted!
+            ContextMenu presetMenu = win.BuildPresetPickerMenu();
+            MenuItem checkedPreset = presetMenu.Items.OfType<MenuItem>().First(mi => mi.IsChecked);
+            SetMenuItemHighlightedForTests(checkedPreset, true);
+
+            presetMenu.Measure(new Size(340, 420));
+            presetMenu.Arrange(new Rect(0, 0, Math.Max(220, presetMenu.DesiredSize.Width), Math.Min(420, presetMenu.DesiredSize.Height)));
+            presetMenu.UpdateLayout();
+
+            TextBlock? checkMark = FindVisualDescendant<TextBlock>(checkedPreset, "CheckMark");
+            Assert.IsNotNull(checkMark);
+            Assert.AreEqual(Visibility.Visible, checkMark.Visibility);
+            Assert.AreEqual(Color.FromRgb(0x00, 0x00, 0x00), ((SolidColorBrush)checkMark.Foreground).Color);
+
+            // 3. Long list (30+ presets) scrolls inside ContextMenu's ScrollViewer!
+            ScrollViewer? menuScroll = FindVisualDescendant<ScrollViewer>(presetMenu);
+            Assert.IsNotNull(menuScroll);
+            Assert.IsLessThanOrEqualTo(360.5, menuScroll.ActualHeight);
+            Assert.IsGreaterThan(0.0, menuScroll.ScrollableHeight);
+            Assert.AreEqual(Visibility.Visible, menuScroll.ComputedVerticalScrollBarVisibility);
+            menuScroll.ScrollToEnd();
+            presetMenu.UpdateLayout();
+            Assert.IsGreaterThan(0.0, menuScroll.VerticalOffset);
+
+            // 4. Emergency stop (Ctrl+Shift+S, including IME) works on menu!
+            Assert.IsTrue(SourceHeaderControl.TryHandleMenuEmergencyStop(
+                presetMenu, Key.ImeProcessed, ctrl: true, shift: true, () => demo.Controller.StopAll(), Key.S));
+            Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000));
+            Assert.AreEqual(AppMode.Stopped, demo.Controller.GetSnapshot().Mode);
+
+            win.Close();
+        });
+    }
+
+    private sealed class BlockingAppSettingsStore(Action<AppSettingsData> onSave) : IAppSettingsStore
+    {
+        public AppSettingsData Load() => AppSettingsData.Default;
+        public void Save(AppSettingsData settings) => onSave(settings);
+    }
+
+    private static void SetMenuItemHighlightedForTests(MenuItem item, bool highlighted)
+    {
+        var prop = typeof(MenuItem).GetProperty("IsHighlighted", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        prop!.SetValue(item, highlighted);
+    }
+
+    private static T? FindVisualDescendant<T>(DependencyObject root, string? name = null) where T : FrameworkElement
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed && (name is null || typed.Name == name))
+                return typed;
+            T? nested = FindVisualDescendant<T>(child, name);
+            if (nested is not null)
+                return nested;
+        }
+        return null;
     }
 
     [TestMethod]
@@ -1221,6 +1436,17 @@ public sealed class MainWindowTests
                 win.ForceApplySnapshotForTests();
                 StaTestRunner.RenderWindowOffscreen(win, 1280, 780, outDir, "12-high-contrast.png");
 
+                // 13. High Contrast with Open Menu (highlighted submenu header + preset checked menu)
+                if (!string.IsNullOrWhiteSpace(outDir))
+                {
+                    DestinationHeaderControl dhMenuOwner = win.GetDestHeaderForTests(vAId)!;
+                    ContextMenu hcMenu = dhMenuOwner.BuildMenu()!;
+                    hcMenu.Resources.MergedDictionaries.Add(win.Resources);
+                    MenuItem hcSubHeader = hcMenu.Items.OfType<MenuItem>().First(mi => (string)mi.Header == "相手のアプリを指定");
+                    SetMenuItemHighlightedForTests(hcSubHeader, true);
+                    RenderWindowWithOverlayMenuOffscreen(win, hcMenu, left: 320, top: 185, outDir, "13-high-contrast-menu.png");
+                }
+
                 demo.Controller.StopAll();
                 Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000));
                 win.Close();
@@ -1263,6 +1489,59 @@ public sealed class MainWindowTests
         var invoker = (IInvokeProvider)peer.GetPattern(PatternInterface.Invoke);
         invoker.Invoke();
         StaTestRunner.PumpDispatcher();
+    }
+
+    private static void RenderWindowWithOverlayMenuOffscreen(
+        MainWindow window,
+        ContextMenu menu,
+        double left,
+        double top,
+        string outputDirectory,
+        string fileName)
+    {
+        const double width = 1280;
+        const double height = 780;
+        const double scale = 2.0;
+
+        RenderTargetBitmap baseBmp = StaTestRunner.RenderWindowOffscreen(window, width, height);
+
+        TextOptions.SetTextFormattingMode(menu, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(menu, TextRenderingMode.Grayscale);
+        menu.Measure(new Size(360, 420));
+        double menuW = Math.Ceiling(Math.Max(220, menu.DesiredSize.Width));
+        double menuH = Math.Ceiling(Math.Min(420, menu.DesiredSize.Height));
+        menu.Arrange(new Rect(0, 0, menuW, menuH));
+        menu.UpdateLayout();
+
+        var menuBmp = new RenderTargetBitmap(
+            (int)Math.Ceiling(menuW * scale),
+            (int)Math.Ceiling(menuH * scale),
+            96.0 * scale,
+            96.0 * scale,
+            PixelFormats.Pbgra32);
+        menuBmp.Render(menu);
+
+        var dv = new DrawingVisual();
+        using (DrawingContext dc = dv.RenderOpen())
+        {
+            dc.DrawImage(baseBmp, new Rect(0, 0, width, height));
+            dc.DrawImage(menuBmp, new Rect(left, top, menuW, menuH));
+        }
+
+        var composite = new RenderTargetBitmap(
+            (int)Math.Ceiling(width * scale),
+            (int)Math.Ceiling(height * scale),
+            96.0 * scale,
+            96.0 * scale,
+            PixelFormats.Pbgra32);
+        composite.Render(dv);
+
+        Directory.CreateDirectory(outputDirectory);
+        string fullPath = System.IO.Path.Combine(outputDirectory, fileName);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(composite));
+        using var fs = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        encoder.Save(fs);
     }
 
     private sealed class FailingOutputRuntime : IDisposable

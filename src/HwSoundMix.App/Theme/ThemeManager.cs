@@ -204,6 +204,9 @@ internal static class ThemeManager
         SetBrush(r, "BannerBgBrush", "#E6F2F1");
         SetBrush(r, "BannerFgBrush", "#0D4E48");
         SetBrush(r, "BannerEdgeBrush", "#9BC8C3");
+        SetBrush(r, "MenuHighlightBgBrush", "#E6F2F1");
+        SetBrush(r, "MenuHighlightFgBrush", "#0D4E48");
+        SetBrush(r, "MenuHighlightBorderBrush", "#08786F");
     }
 
     private static void ApplyDarkColors(ResourceDictionary r)
@@ -237,6 +240,9 @@ internal static class ThemeManager
         SetBrush(r, "BannerBgBrush", "#1B3338");
         SetBrush(r, "BannerFgBrush", "#A9ECE3");
         SetBrush(r, "BannerEdgeBrush", "#3A6E72");
+        SetBrush(r, "MenuHighlightBgBrush", "#2B3B4E");
+        SetBrush(r, "MenuHighlightFgBrush", "#F2F6FC");
+        SetBrush(r, "MenuHighlightBorderBrush", "#59D7C6");
     }
 
     private static void ApplyHighContrastColors(ResourceDictionary r, bool useOsHighContrastBrushes)
@@ -273,6 +279,9 @@ internal static class ThemeManager
             r["BannerBgBrush"] = SystemColors.ControlBrush;
             r["BannerFgBrush"] = SystemColors.WindowTextBrush;
             r["BannerEdgeBrush"] = SystemColors.WindowTextBrush;
+            r["MenuHighlightBgBrush"] = SystemColors.HighlightBrush;
+            r["MenuHighlightFgBrush"] = SystemColors.HighlightTextBrush;
+            r["MenuHighlightBorderBrush"] = SystemColors.WindowTextBrush;
             return;
         }
 
@@ -305,6 +314,9 @@ internal static class ThemeManager
         SetBrush(r, "BannerBgBrush", "#000000");
         SetBrush(r, "BannerFgBrush", "#FFFF00");
         SetBrush(r, "BannerEdgeBrush", "#FFFF00");
+        SetBrush(r, "MenuHighlightBgBrush", "#1AEBFF");
+        SetBrush(r, "MenuHighlightFgBrush", "#000000");
+        SetBrush(r, "MenuHighlightBorderBrush", "#FFFFFF");
     }
 
     private static void SetBrush(ResourceDictionary r, string key, string hex)
