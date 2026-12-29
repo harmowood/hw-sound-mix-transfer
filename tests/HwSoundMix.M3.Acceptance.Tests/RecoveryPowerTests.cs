@@ -59,10 +59,10 @@ public sealed class RecoveryPowerTests
     }
 
     [TestMethod]
-    [DataRow(false, 999)]
-    [DataRow(true, 999)]
-    [DataRow(false, 1000)]
-    [DataRow(true, 1000)]
+    [DataRow(false, 4999)]
+    [DataRow(true, 4999)]
+    [DataRow(false, 5000)]
+    [DataRow(true, 5000)]
     public void GapAtTransferOrMonitor(bool monitorFirst, int ms)
     {
         using var r = new RecoveryRig(gaps: true);
@@ -75,18 +75,18 @@ public sealed class RecoveryPowerTests
         r.Tick();
         if (monitorFirst) r.Advance(ms);
         else r.AdvanceOnNextRead(ms);
-        Level(p.Read(), ms == 999 ? .25f : 0);
+        Level(p.Read(), ms == 4999 ? .25f : 0);
         rec.Record(.5f);
-        Assert.AreEqual(count + (ms == 999 ? 1 : 0), p.Begins);
-        Assert.IsTrue(rec.Accepted.All(n => n == (ms == 999 ? 2 : 1)));
-        if (ms == 1000) Until(() => p.Stops == 1);
+        Assert.AreEqual(count + (ms == 4999 ? 1 : 0), p.Begins);
+        Assert.IsTrue(rec.Accepted.All(n => n == (ms == 4999 ? 2 : 1)));
+        if (ms == 5000) Until(() => p.Stops == 1);
         r.Idle();
-        Assert.AreEqual(ms == 999 ? AppMode.Sending : AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(ms == 4999 ? AppMode.Sending : AppMode.Stopped, r.S.Mode);
     }
 
     [TestMethod]
-    [DataRow(999)]
-    [DataRow(1000)]
+    [DataRow(4999)]
+    [DataRow(5000)]
     public void GapDuringStart(int ms)
     {
         using var r = new RecoveryRig(gaps: true);
@@ -95,11 +95,11 @@ public sealed class RecoveryPowerTests
         r.Ui.StartSend();
         hold.Wait();
         r.Advance(ms);
-        if (ms == 1000) Until(() => r["m1"].Stops == 1);
+        if (ms == 5000) Until(() => r["m1"].Stops == 1);
         hold.Release();
         r.Idle();
-        Assert.AreEqual(ms == 999 ? AppMode.Sending : AppMode.Stopped, r.S.Mode);
-        if (ms == 999) r.Sound("v1", .25f);
+        Assert.AreEqual(ms == 4999 ? AppMode.Sending : AppMode.Stopped, r.S.Mode);
+        if (ms == 4999) r.Sound("v1", .25f);
         else Assert.IsTrue(r.Parts.All(p => p.Begins == 0 && p.Stops == 1));
     }
 

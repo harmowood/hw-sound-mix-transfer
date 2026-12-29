@@ -141,8 +141,9 @@ public sealed partial class AppController
         } while (Interlocked.CompareExchange(ref gapDetectedSessionId, session, prev) != prev);
     }
 
+    private const long MonitorGapSeconds = 5;
     private bool IsMonitorGapExceeded() =>
-        monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency;
+        monitorHeartbeatActive && clock.GetTimestamp() - Volatile.Read(ref lastMonitorTicks) >= clock.Frequency * MonitorGapSeconds;
 
     private int PollMonitorLocked(long now)
     {
@@ -151,7 +152,7 @@ public sealed partial class AppController
             long currentSession = Volatile.Read(ref monitorSessionId);
             bool detectedByTransfer = Volatile.Read(ref gapDetectedSessionId) == currentSession;
             long elapsed = now - Volatile.Read(ref lastMonitorTicks);
-            if (detectedByTransfer || elapsed >= clock.Frequency)
+            if (detectedByTransfer || elapsed >= clock.Frequency * MonitorGapSeconds)
                 TriggerWatchdogGapStopLocked();
             else
                 Volatile.Write(ref lastMonitorTicks, now);

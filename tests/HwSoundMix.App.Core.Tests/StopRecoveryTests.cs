@@ -2441,9 +2441,9 @@ public sealed class StopRecoveryTests
     }
 
     [TestMethod]
-    [DataRow(999, false)]
-    [DataRow(1000, false)]
-    [DataRow(1000, true)]
+    [DataRow(4999, false)]
+    [DataRow(5000, false)]
+    [DataRow(5000, true)]
     public void C13_WatchdogGapBoundaryAndMonitorVsOutputRace(int advanceMs, bool outputFirst)
     {
         using var h = new TestHarness(enableMonitorGapStop: true);
@@ -2458,7 +2458,7 @@ public sealed class StopRecoveryTests
 
         h.Clock.AdvanceMs(advanceMs);
 
-        if (advanceMs < 1000)
+        if (advanceMs < 5000)
         {
             ui.CheckMonitorNow();
             Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
