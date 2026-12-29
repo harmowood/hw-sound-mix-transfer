@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HwSoundMix.MicLink;
 
-internal interface IMicDevice : IDisposable
+public interface IMicDevice : IDisposable
 {
     int Control(uint command, ReadOnlySpan<byte> input, Span<byte> output);
 }

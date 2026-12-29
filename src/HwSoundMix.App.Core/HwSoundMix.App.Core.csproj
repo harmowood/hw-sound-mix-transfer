@@ -9,6 +9,7 @@
     <InternalsVisibleTo Include="HwSoundMix.App.Core.Tests" />
     <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
     <ProjectReference Include="../HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
+    <ProjectReference Include="../HwSoundMix.MicLink/HwSoundMix.MicLink.csproj" />
     <ProjectReference Include="../HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
   </ItemGroup>
 </Project>
