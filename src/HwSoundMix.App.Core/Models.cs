@@ -22,6 +22,13 @@ public enum DestinationKind
     Ear
 }
 
+public enum OutputWaitReason
+{
+    None,
+    Preparing,
+    WaitingForCapture
+}
+
 public enum ListeningKind
 {
     None,
@@ -161,7 +168,8 @@ public sealed record DestinationSnapshot(
     bool IsPlaceholder,
     bool NeedsReselect,
     bool CanListen,
-    string? ListenDisabledReason);
+    string? ListenDisabledReason,
+    OutputWaitReason WaitReason = OutputWaitReason.None);
 
 public sealed record CellSnapshot(
     int SourceId,

@@ -420,6 +420,9 @@ public sealed partial class AppController : IDisposable
             if (disposed)
                 return new ActionResult(false, "終了しています。");
 
+            if (!DestinationValidator.IsValidDeviceId(device.Id))
+                return new ActionResult(false, "機器の識別子が正しくありません。");
+
             if (destinations.Count >= MixFormat.MaxOutputs)
                 return new ActionResult(false, $"送り先は最大{MixFormat.MaxOutputs}個までです。");
 
@@ -449,6 +452,12 @@ public sealed partial class AppController : IDisposable
             int id = nextRowColId++;
             string displayName = device.Kind == DestinationKind.Ear ? "自分の耳" : device.Name;
             var entry = new DestinationEntry(id, displayName, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
+            if (IsUnavailableLocked(device.Kind, device.Id))
+            {
+                entry.RuntimeState = CaptureState.Failed;
+                entry.ErrorCode = unchecked((int)0x800705B4);
+                entry.WaitReason = OutputWaitReason.None;
+            }
             destinations.Add(entry);
             destMeters[id] = new MeterTracker();
             foreach (SourceEntry s in sources)
@@ -610,6 +619,9 @@ public sealed partial class AppController : IDisposable
             if (entry is null)
                 return new ActionResult(false, "送り先が見つかりません。");
 
+            if (!DestinationValidator.IsValidDeviceId(device.Id))
+                return new ActionResult(false, "機器の識別子が正しくありません。");
+
             if (IsUnavailableLocked(device.Kind, device.Id))
                 return new ActionResult(false, UnavailableMessage(device.Kind));
 
@@ -633,6 +645,7 @@ public sealed partial class AppController : IDisposable
             entry.Target = new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder);
             entry.RuntimeState = CaptureState.Stopped;
             entry.ErrorCode = 0;
+            entry.WaitReason = OutputWaitReason.None;
             entry.InstanceVersion++;
             if (destMeters.TryGetValue(destId, out MeterTracker? m))
                 m.Reset();
@@ -815,8 +828,11 @@ public sealed partial class AppController : IDisposable
                 if (IsDuplicateSourceLocked(entry.Target))
                     return new ActionResult(false, "同じ音源がすでにあります。");
 
-                entry.RuntimeState = CaptureState.Stopped;
-                entry.ErrorCode = 0;
+                if (entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+                {
+                    entry.RuntimeState = CaptureState.Stopped;
+                    entry.ErrorCode = 0;
+                }
                 entry.InstanceVersion++;
 
                 int insertIdx = Math.Clamp(rec.Index, 0, sources.Count);
@@ -845,9 +861,18 @@ public sealed partial class AppController : IDisposable
                 if (IsDuplicateDestinationLocked(entry.Target))
                     return new ActionResult(false, "同じ送り先がすでにあります。");
 
-                entry.RuntimeState = CaptureState.Stopped;
-                entry.ErrorCode = 0;
+                if (entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+                {
+                    entry.RuntimeState = CaptureState.Stopped;
+                    entry.ErrorCode = 0;
+                }
+                entry.WaitReason = OutputWaitReason.None;
                 entry.InstanceVersion++;
+                if (IsUnavailableLocked(entry.Kind, entry.Target.DeviceId ?? entry.Target.SavedDeviceId))
+                {
+                    entry.RuntimeState = CaptureState.Failed;
+                    entry.ErrorCode = unchecked((int)0x800705B4);
+                }
                 if (entry.TargetAppSourceId is int tid && sources.All(s => s.Id != tid || s.Target.Kind != SourceKind.App))
                     entry.TargetAppSourceId = null;
 
@@ -1328,12 +1353,10 @@ public sealed partial class AppController : IDisposable
                 int id = nextRowColId++;
                 newDestIds[i] = id;
 
-                List<OutputDeviceInfo> matchedDests = string.IsNullOrWhiteSpace(pd.DeviceId)
-                    ? []
-                    : (pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks)
-                        .Where(x => string.Equals(x.Id, pd.DeviceId, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
-                OutputDeviceInfo? matched = matchedDests.Count == 1 ? matchedDests[0] : null;
+                OutputDeviceInfo? matched = DestinationValidator.MatchPresetDestination(
+                    pd.Kind,
+                    pd.DeviceId,
+                    pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks);
 
                 DestinationTarget target = matched is not null
                     ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
@@ -1345,6 +1368,11 @@ public sealed partial class AppController : IDisposable
                     ColumnMuted = pd.ColumnMuted,
                     TargetAppSourceId = targetAppId
                 };
+                if (IsUnavailableLocked(pd.Kind, target.DeviceId ?? target.SavedDeviceId))
+                {
+                    entry.RuntimeState = CaptureState.Failed;
+                    entry.ErrorCode = unchecked((int)0x800705B4);
+                }
                 destinations.Add(entry);
                 destMeters[id] = new MeterTracker();
             }
@@ -1475,6 +1503,7 @@ public sealed partial class AppController : IDisposable
         public SourceTarget Target { get; set; } = target;
         public bool RowMuted { get; set; }
         public CaptureState RuntimeState { get; set; } = CaptureState.Stopped;
+        public OutputWaitReason WaitReason { get; set; } = OutputWaitReason.None;
         public int ErrorCode { get; set; }
         public bool HasParentChildWarning { get; set; }
         public int InstanceVersion { get; set; } = 1;
@@ -1489,6 +1518,7 @@ public sealed partial class AppController : IDisposable
         public bool ColumnMuted { get; set; }
         public int? TargetAppSourceId { get; set; }
         public CaptureState RuntimeState { get; set; } = CaptureState.Stopped;
+        public OutputWaitReason WaitReason { get; set; } = OutputWaitReason.None;
         public int ErrorCode { get; set; }
         public int InstanceVersion { get; set; } = 1;
     }

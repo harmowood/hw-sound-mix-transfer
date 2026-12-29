@@ -6,6 +6,12 @@ public interface ITransferPermit
     void End();
 }
 
+internal interface ILiveTransferPermit : ITransferPermit
+{
+    bool IsRevoked();
+    bool IsEnabled();
+}
+
 public enum StopOutcome { Unconfirmed, Succeeded, Failed }
 
 public readonly record struct StopResult(StopOutcome Outcome, int? ErrorCode)
@@ -24,7 +30,7 @@ internal interface IRecordingHandle : IDisposable
 public enum PowerResumeKind { Automatic, Suspend }
 
 // One short critical section across the entire tree. No callbacks or I/O under the lock.
-internal sealed class TransferPermit : ITransferPermit
+internal sealed class TransferPermit : ILiveTransferPermit
 {
     private readonly object gate;
     private readonly TransferPermit? parent;
@@ -43,8 +49,19 @@ internal sealed class TransferPermit : ITransferPermit
         this.onGapDetected = onGapDetected;
     }
 
+    private bool Revoked => revoked || (parent is not null && parent.Revoked);
     private bool Enabled => active && !revoked && (parent is null || parent.Enabled);
     public int InFlight { get { lock (gate) return inFlight; } }
+
+    public bool IsRevoked()
+    {
+        lock (gate) return Revoked;
+    }
+
+    public bool IsEnabled()
+    {
+        lock (gate) return Enabled;
+    }
 
     public bool TryActivate()
     {
