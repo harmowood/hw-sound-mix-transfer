@@ -96,6 +96,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 
 ### M3　操作画面と復旧
 
+- [ ] [自分の耳と仮想マイクへの出力](specs/m3-output.md)の設計案を作成した。通常起動の送り先はまだ仮の部品で、実装と実機確認はこれから。[#55](https://github.com/harmowood/hw-sound-mix-transfer/issues/55)
 - [ ] WPFで音源一覧、送り先ごとの音量・ミュート、入力メーター、プリセットを実装。マウスとキーボードで操作を確認する。設計は[操作画面の設計](specs/m3-ui.md)にまとめ、WPFの画面を実装して見本モードと機器を使わない自動テストで確かめた。送り先は仮の部品で、実際には音が出ない。残りは設計の[手動の確認（27〜31）](specs/m3-ui.md#確認条件)と、実際のマイク、アプリ、仮想マイクでの確認。[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15)
 - [ ] 送信停止、モニター消音、録音停止を区別する。緊急停止ではすべての送信と録音を止める。元アプリの会話終了は利用者が操作する。[停止と復旧の設計](specs/m3-stop-recovery.md) [#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
 - [ ] 同名アプリの再起動、機器の抜去、設定破損時に別の機器へ自動転送しない。復旧後は利用者が再開する。[停止と復旧の設計](specs/m3-stop-recovery.md) [#16](https://github.com/harmowood/hw-sound-mix-transfer/issues/16)
