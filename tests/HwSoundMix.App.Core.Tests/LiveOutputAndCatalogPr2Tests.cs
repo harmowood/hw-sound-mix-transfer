@@ -1080,6 +1080,72 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.IsTrue(refreshed.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2").CanSelect);
     }
 
+    [TestMethod]
+    public void Fix5_DuplicateCandidateKeysNeverCollideWithLegitimateHashSuffixedDeviceIds()
+    {
+        var destCatalog = new FakeDestinationCatalog();
+        destCatalog.PlaybackDevices.AddRange(
+        [
+            new OutputDeviceInfo("dev", "Headphones A", DestinationKind.Ear, false),
+            new OutputDeviceInfo("DEV", "Headphones B", DestinationKind.Ear, false),
+            new OutputDeviceInfo("dev#0", "Headphones Legit", DestinationKind.Ear, false),
+        ]);
+        destCatalog.VirtualMics.AddRange(
+        [
+            new OutputDeviceInfo("dev", "VMic A", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("DEV", "VMic B", DestinationKind.VirtualMic, false),
+            new OutputDeviceInfo("dev#0", "VMic Legit", DestinationKind.VirtualMic, false),
+        ]);
+
+        using var controller = new AppController(
+            () => new MixEngine(() => new FakeEngineTimer()),
+            new FakeCaptureFactory(),
+            new RecordingLiveOutputFactory(),
+            new FakeSourceCatalog(),
+            destCatalog,
+            new InMemoryPresetStore(),
+            new FakeClock());
+
+        controller.OpenAddDestinationOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+
+        OverlaySnapshot ov = controller.GetSnapshot().Overlay;
+        Assert.AreEqual(ov.Candidates.Count, ov.Candidates.Select(c => c.CandidateKey).Distinct().Count(),
+            "All candidate keys must be strictly unique.");
+
+        var dupEars = ov.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase)).ToList();
+        var legitEar = ov.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "dev#0");
+        var dupVmics = ov.Candidates.Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase)).ToList();
+        var legitVmic = ov.Candidates.Single(c => c.IsVirtualMic && c.DeviceId == "dev#0");
+
+        Assert.HasCount(2, dupEars);
+        Assert.HasCount(2, dupVmics);
+        Assert.IsTrue(dupEars.All(c => !c.CanSelect && c.CandidateKey.StartsWith("dup:ear:", StringComparison.Ordinal)));
+        Assert.IsTrue(dupVmics.All(c => !c.CanSelect && c.CandidateKey.StartsWith("dup:vmic:", StringComparison.Ordinal)));
+        Assert.IsTrue(legitEar.CanSelect);
+        Assert.IsTrue(legitVmic.CanSelect);
+
+        foreach (OverlayCandidateSnapshot dup in dupEars.Concat(dupVmics))
+            Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
+
+        // Selecting legitimate "dev#0" must succeed for BOTH virtual mic and playback device!
+        ActionResult addVmic = controller.SelectOverlayCandidate(legitVmic.CandidateKey);
+        Assert.IsTrue(addVmic.Succeeded, addVmic.Message);
+        ActionResult addEar = controller.SelectOverlayCandidate(legitEar.CandidateKey);
+        Assert.IsTrue(addEar.Succeeded, addEar.Message);
+
+        AppSnapshot snap = controller.GetSnapshot();
+        Assert.IsTrue(snap.Destinations.Any(d => d.Kind == DestinationKind.VirtualMic && d.Target.DeviceId == "dev#0"));
+        Assert.IsTrue(snap.Destinations.Any(d => d.Kind == DestinationKind.Ear && d.Target.DeviceId == "dev#0"));
+
+        // After RefreshOverlayCandidateStatesLocked, duplicate keys still stay unselectable and unique.
+        OverlaySnapshot afterSelect = snap.Overlay;
+        Assert.AreEqual(afterSelect.Candidates.Count, afterSelect.Candidates.Select(c => c.CandidateKey).Distinct().Count());
+        Assert.IsTrue(afterSelect.Candidates
+            .Where(c => string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase))
+            .All(c => !c.CanSelect));
+    }
+
     private sealed class TestOutputObserver : IMixEngineOutputObserver
     {
         public ConcurrentQueue<(MixEngine Engine, AudioQueue Queue, OutputId Id)> Added { get; } = new();

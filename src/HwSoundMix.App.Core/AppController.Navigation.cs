@@ -660,7 +660,7 @@ public sealed partial class AppController
                         : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
-                    CandidateKey: isDuplicateId ? $"vmic:{v.Id}#{index}" : $"vmic:{v.Id}",
+                    CandidateKey: isDuplicateId ? $"dup:vmic:{index}:{v.Id}" : $"vmic:{v.Id}",
                     DisplayName: v.Name,
                     DetailText: isDuplicateId
                         ? DuplicateCatalogDeviceIdMessage
@@ -714,7 +714,7 @@ public sealed partial class AppController
                         : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
-                    CandidateKey: isDuplicateId ? $"ear:{p.Id}#{index}" : $"ear:{p.Id}",
+                    CandidateKey: isDuplicateId ? $"dup:ear:{index}:{p.Id}" : $"ear:{p.Id}",
                     DisplayName: p.Name,
                     DetailText: isDuplicateId
                         ? DuplicateCatalogDeviceIdMessage
