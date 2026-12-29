@@ -61,6 +61,7 @@ public sealed partial class AppController
     private string? powerNotificationError;
     private bool isShuttingDown;
     private BlockingCollection<Action> registration = new();
+    internal Action? OnAfterOutputRegistered { get; set; }
 
     private bool CanStartByPowerLocked =>
         !isShuttingDown && !powerNotificationBlocked && !powerSuspended && !powerStopPending;
@@ -786,8 +787,12 @@ public sealed partial class AppController
                             runtimeOutputs[dest.Id] = new RuntimeOutput(handle, id, dest.InstanceVersion);
                             destinations.First(x => x.Id == dest.Id).RuntimeState = status.State;
                             published = true;
-                            return;
                         }
+                    }
+                    if (published)
+                    {
+                        OnAfterOutputRegistered?.Invoke();
+                        return;
                     }
                     plan.Engine.RemoveOutput(id);
                     lock (stateLock)

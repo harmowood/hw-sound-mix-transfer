@@ -40,18 +40,36 @@ public sealed class Mixer
         Volatile.Write(ref this.settings, settings);
     }
 
-    public void Process(ReadOnlySpan<float> inputs, Span<float> outputs)
+    public void Process(ReadOnlySpan<float> inputs, Span<float> outputs) =>
+        Process(inputs, outputs, ReadOnlySpan<bool>.Empty, ReadOnlySpan<int>.Empty);
+
+    public void Process(
+        ReadOnlySpan<float> inputs,
+        Span<float> outputs,
+        ReadOnlySpan<bool> activeOutputs,
+        ReadOnlySpan<int> sourceSkipFrames)
     {
         if (inputs.Length != sources * MixFormat.BlockFrames)
             throw new ArgumentException("Input span length must equal sources * BlockFrames.", nameof(inputs));
         if (outputs.Length != this.outputs * MixFormat.BlockFrames)
             throw new ArgumentException("Output span length must equal outputs * BlockFrames.", nameof(outputs));
+        if (!activeOutputs.IsEmpty && activeOutputs.Length != this.outputs)
+            throw new ArgumentException("Active output mask length must equal outputs.", nameof(activeOutputs));
+        if (!sourceSkipFrames.IsEmpty && sourceSkipFrames.Length != sources * this.outputs)
+            throw new ArgumentException("Source skip frame table length must equal sources * outputs.", nameof(sourceSkipFrames));
 
         MixSettings currentSettings = Volatile.Read(ref settings);
         bool autoReduce = currentSettings.AutoReduce;
 
         for (int o = 0; o < this.outputs; o++)
         {
+            Span<float> dst = outputs.Slice(o * MixFormat.BlockFrames, MixFormat.BlockFrames);
+            if (!activeOutputs.IsEmpty && !activeOutputs[o])
+            {
+                dst.Clear();
+                continue;
+            }
+
             Array.Clear(current);
             for (int s = 0; s < sources; s++)
             {
@@ -62,22 +80,29 @@ public sealed class Mixer
                 if (from == 0f && to == 0f)
                     continue;
 
-                ReadOnlySpan<float> src = inputs.Slice(s * MixFormat.BlockFrames, MixFormat.BlockFrames);
-                if (from == to)
-                {
-                    for (int n = 0; n < MixFormat.BlockFrames; n++)
-                        current[n] += Sanitize(src[n]) * to;
-                }
-                else
-                {
-                    float delta = to - from;
-                    for (int n = 0; n < MixFormat.BlockFrames - 1; n++)
-                    {
-                        float gain = from + delta * (n + 1) / MixFormat.BlockFrames;
-                        current[n] += Sanitize(src[n]) * gain;
-                    }
+                int skip = sourceSkipFrames.IsEmpty
+                    ? 0
+                    : Math.Clamp(sourceSkipFrames[index], 0, MixFormat.BlockFrames);
 
-                    current[MixFormat.BlockFrames - 1] += Sanitize(src[MixFormat.BlockFrames - 1]) * to;
+                if (skip < MixFormat.BlockFrames)
+                {
+                    ReadOnlySpan<float> src = inputs.Slice(s * MixFormat.BlockFrames, MixFormat.BlockFrames);
+                    if (from == to)
+                    {
+                        for (int n = skip; n < MixFormat.BlockFrames; n++)
+                            current[n] += Sanitize(src[n]) * to;
+                    }
+                    else
+                    {
+                        float delta = to - from;
+                        for (int n = skip; n < MixFormat.BlockFrames - 1; n++)
+                        {
+                            float gain = from + delta * (n + 1) / MixFormat.BlockFrames;
+                            current[n] += Sanitize(src[n]) * gain;
+                        }
+
+                        current[MixFormat.BlockFrames - 1] += Sanitize(src[MixFormat.BlockFrames - 1]) * to;
+                    }
                 }
 
                 lastGain[index] = to;
@@ -98,7 +123,6 @@ public sealed class Mixer
             float b = MathF.Min(MathF.Min(rPrev, r), bPrev * ReleaseStep);
 
             Span<float> heldBlock = held.AsSpan(o * MixFormat.BlockFrames, MixFormat.BlockFrames);
-            Span<float> dst = outputs.Slice(o * MixFormat.BlockFrames, MixFormat.BlockFrames);
             long clipped = 0;
 
             if (autoReduce && bPrev == 1f && b == 1f)
