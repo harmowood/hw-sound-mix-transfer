@@ -364,6 +364,155 @@ public sealed class MixEngineM3OutputPr1Tests
     }
 
     [TestMethod]
+    public void Cond08_AdoptPublishesIsAdoptedOnlyAfterAllInputBoundariesAreRecorded()
+    {
+        var enteredBeforeCommit = new ManualResetEventSlim(false);
+        var allowCommit = new ManualResetEventSlim(false);
+        var timer = new FakeEngineTimer();
+        using var engine = new MixEngine(
+            () => timer,
+            onBeforeAdoptCommit: () =>
+            {
+                enteredBeforeCommit.Set();
+                allowCommit.Wait();
+            });
+
+        var qSrc0 = new AudioQueue();
+        var qSrc1 = new AudioQueue();
+        int s0 = qSrc0.Start();
+        int s1 = qSrc1.Start();
+        var qLive = new AudioQueue();
+        var flag = new OutputStartFlag();
+
+        SourceId src0 = engine.AddSource(qSrc0);
+        SourceId src1 = engine.AddSource(qSrc1);
+        OutputId live = engine.AddOutput(qLive, flag);
+        engine.SetRoutes(live, [(src0, new Route(true, 1f, false)), (src1, new Route(true, 1f, false))]);
+
+        engine.Start();
+        timer.WaitForWorkerWaiting(1);
+
+        // Pre-boundary audio on src0; src1 is empty.
+        qSrc0.Write(s0, MakeConstant(0.25f, 960));
+        Assert.IsTrue(flag.Signal());
+
+        int waitCount = timer.WaitEntryCount;
+        var writerStarted = new ManualResetEventSlim(false);
+        var writerDone = new ManualResetEventSlim(false);
+        Task writerTask = Task.Run(() =>
+        {
+            writerStarted.Set();
+            Assert.IsTrue(SpinWait.SpinUntil(() => flag.IsAdopted, TimeSpan.FromSeconds(5)),
+                "OutputStartFlag must publish IsAdopted after boundaries are recorded.");
+            qSrc1.Write(s1, MakeConstant(0.4f, 960));
+            writerDone.Set();
+        });
+
+        try
+        {
+            Assert.IsTrue(writerStarted.Wait(TimeSpan.FromSeconds(5)));
+            timer.AdvanceMs(10);
+
+            // Pause right after ResetOutput + peak reset + all input boundaries recorded, before TryCommitAdopt.
+            Assert.IsTrue(enteredBeforeCommit.Wait(TimeSpan.FromSeconds(5)));
+
+            // IsAdopted MUST still be false before commit, so the writer must not have published post-adopt audio yet.
+            Assert.IsFalse(flag.IsAdopted);
+            Assert.IsFalse(writerDone.Wait(TimeSpan.FromMilliseconds(50)));
+            Assert.AreEqual(0, qSrc1.Stats.QueuedFrames);
+            Assert.AreEqual(0f, engine.TakeOutputPeak(live));
+            Assert.AreEqual(new OutputStats(1f, 0), engine.GetStats(live));
+
+            allowCommit.Set();
+            Assert.IsTrue(writerTask.Wait(TimeSpan.FromSeconds(5)));
+            timer.WaitForWorkerWaiting(waitCount + 1);
+        }
+        finally
+        {
+            allowCommit.Set();
+        }
+
+        Assert.IsTrue(flag.IsAdopted);
+
+        // Advance blocks so the 960 frames of 0.4f written after IsAdopted propagate to live.
+        StepOneBlock(timer);
+        StepOneBlock(timer);
+        StepOneBlock(timer);
+
+        // Pre-boundary 0.25f on src0 was excluded, while post-adopt 0.4f on src1 must arrive intact.
+        Assert.AreEqual(0.4f, engine.TakeOutputPeak(live), 1e-4f);
+
+        engine.Stop();
+    }
+
+    [TestMethod]
+    public void Cond08_ExpireDuringAdoptPreparationAbortsAdoptionAndLeavesOutputSilent()
+    {
+        var enteredBeforeCommit = new ManualResetEventSlim(false);
+        var allowCommit = new ManualResetEventSlim(false);
+        var timer = new FakeEngineTimer();
+        using var engine = new MixEngine(
+            () => timer,
+            onBeforeAdoptCommit: () =>
+            {
+                enteredBeforeCommit.Set();
+                allowCommit.Wait();
+            });
+
+        var qSrc = new AudioQueue();
+        int s = qSrc.Start();
+        var qLive = new AudioQueue();
+        var flag = new OutputStartFlag();
+
+        SourceId src = engine.AddSource(qSrc);
+        OutputId live = engine.AddOutput(qLive, flag);
+        engine.AutoReduce = false;
+        engine.SetRoute(src, live, new Route(true, 1.5f, false));
+
+        engine.Start();
+        timer.WaitForWorkerWaiting(1);
+
+        qSrc.Write(s, MakeConstant(0.9f, 960));
+        Assert.IsTrue(flag.Signal());
+
+        int waitCount = timer.WaitEntryCount;
+        try
+        {
+            timer.AdvanceMs(10);
+            Assert.IsTrue(enteredBeforeCommit.Wait(TimeSpan.FromSeconds(5)));
+            Assert.IsFalse(flag.IsAdopted);
+
+            // Expire the flag mid-adoption before TryCommitAdopt runs.
+            flag.Expire();
+            Assert.IsTrue(flag.IsExpired);
+
+            allowCommit.Set();
+            timer.WaitForWorkerWaiting(waitCount + 1);
+        }
+        finally
+        {
+            allowCommit.Set();
+        }
+
+        Assert.IsFalse(flag.IsAdopted);
+        Assert.IsTrue(flag.IsExpired);
+
+        // Subsequent blocks with loud audio must NOT adopt, mix, write, clip, or update peaks.
+        qSrc.Write(s, MakeConstant(0.9f, 960));
+        for (int b = 0; b < 4; b++)
+        {
+            qSrc.Write(s, MakeConstant(0.9f, Block));
+            StepOneBlock(timer);
+        }
+
+        Assert.AreEqual(0, qLive.Stats.QueuedFrames);
+        Assert.AreEqual(0f, engine.TakeOutputPeak(live));
+        Assert.AreEqual(new OutputStats(1f, 0), engine.GetStats(live));
+
+        engine.Stop();
+    }
+
+    [TestMethod]
     public void Cond08_AudioThreadAllocatesZeroBytesWithLiveOutputBoundaries()
     {
         const int warmupBlocks = 20;
@@ -475,38 +624,72 @@ public sealed class MixEngineM3OutputPr1Tests
     }
 
     [TestMethod]
-    public void Cond11_ObserverPauseOnAddOrRemoveDoesNotDeadlockConcurrentStop()
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Cond11_ObserverPauseOnAddOrRemoveDoesNotDeadlockConcurrentStop(bool pauseOnAdd)
     {
-        var enteredRemove = new ManualResetEventSlim(false);
-        var releaseRemove = new ManualResetEventSlim(false);
+        var enteredHook = new ManualResetEventSlim(false);
+        var releaseHook = new ManualResetEventSlim(false);
+        bool armed = false;
         var observer = new RecordingOutputObserver
         {
+            OnAddedHook = (_, _, _) =>
+            {
+                if (!pauseOnAdd || !Volatile.Read(ref armed))
+                    return;
+                enteredHook.Set();
+                releaseHook.Wait();
+            },
             OnRemoveEnteredHook = (_, _) =>
             {
-                enteredRemove.Set();
-                releaseRemove.Wait(TimeSpan.FromSeconds(5));
+                if (pauseOnAdd || !Volatile.Read(ref armed))
+                    return;
+                enteredHook.Set();
+                releaseHook.Wait();
             }
         };
 
         var timer = new FakeEngineTimer();
         using var engine = new MixEngine(() => timer, outputObserver: observer);
-        var qOut = new AudioQueue();
-        OutputId id = engine.AddOutput(qOut);
+        var qInitial = new AudioQueue();
+        OutputId initialId = engine.AddOutput(qInitial);
 
         engine.Start();
         timer.WaitForWorkerWaiting(1);
 
-        Task removeTask = Task.Run(() => engine.RemoveOutput(id));
-        Assert.IsTrue(enteredRemove.Wait(TimeSpan.FromSeconds(5)));
+        Volatile.Write(ref armed, true);
+        var qSecond = new AudioQueue();
+        OutputId addedSecondId = default;
+        Task opTask = pauseOnAdd
+            ? Task.Run(() => addedSecondId = engine.AddOutput(qSecond))
+            : Task.Run(() => engine.RemoveOutput(initialId));
 
-        // Stop() must complete without waiting on the paused OnRemoveOutputEntered hook.
-        engine.Stop();
-        Assert.AreEqual(EngineState.Stopped, engine.Status.State);
+        try
+        {
+            Assert.IsTrue(enteredHook.Wait(TimeSpan.FromSeconds(5)), "Observer hook was not reached.");
 
-        releaseRemove.Set();
-        Assert.IsTrue(removeTask.Wait(TimeSpan.FromSeconds(5)));
-        Assert.AreEqual(1, observer.CountRemoveEntered(engine, id));
-        Assert.AreEqual(1, observer.CountRemoved(engine, id));
+            // Run Stop() on a separate task and assert it finishes BEFORE releaseHook is released.
+            Task stopTask = Task.Run(() => engine.Stop());
+            Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(2)),
+                "Stop() must complete while observer hook is still paused.");
+            Assert.AreEqual(EngineState.Stopped, engine.Status.State);
+            Assert.IsFalse(opTask.IsCompleted, "Operation task must still be paused inside observer hook.");
+        }
+        finally
+        {
+            releaseHook.Set();
+        }
+
+        Assert.IsTrue(opTask.Wait(TimeSpan.FromSeconds(5)));
+        if (pauseOnAdd)
+        {
+            Assert.AreEqual(1, observer.CountAdded(engine, qSecond, addedSecondId));
+        }
+        else
+        {
+            Assert.AreEqual(1, observer.CountRemoveEntered(engine, initialId));
+            Assert.AreEqual(1, observer.CountRemoved(engine, initialId));
+        }
     }
 
     private static void StepOneBlock(FakeEngineTimer timer)
@@ -541,10 +724,14 @@ public sealed class MixEngineM3OutputPr1Tests
         private readonly ConcurrentQueue<(MixEngine Engine, OutputId Id)> removeEntered = new();
         private readonly ConcurrentQueue<(MixEngine Engine, OutputId Id)> removed = new();
 
+        public Action<MixEngine, AudioQueue, OutputId>? OnAddedHook { get; set; }
         public Action<MixEngine, OutputId>? OnRemoveEnteredHook { get; set; }
 
-        public void OnOutputAdded(MixEngine engine, AudioQueue queue, OutputId outputId) =>
+        public void OnOutputAdded(MixEngine engine, AudioQueue queue, OutputId outputId)
+        {
             added.Enqueue((engine, queue, outputId));
+            OnAddedHook?.Invoke(engine, queue, outputId);
+        }
 
         public void OnRemoveOutputEntered(MixEngine engine, OutputId outputId)
         {

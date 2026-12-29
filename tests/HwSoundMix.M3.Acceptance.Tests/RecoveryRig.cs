@@ -18,6 +18,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
     public int Registrations;
     public MixEngine Engine = null!;
     public RecoveryTimer Timer = null!;
+    public readonly OutputRegistrationLedger Outputs;
     public readonly AppController Ui;
     public AppSnapshot S => Ui.GetSnapshot();
     public int A => S.Sources[0].Id;
@@ -48,15 +49,18 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
         if (monitor) Ui.CheckMonitorNow();
     }
 
-    public RecoveryRig(bool gaps = false, string? previous = null, IPresetStore? store = null)
+    public RecoveryRig(bool gaps = false, string? previous = null, IPresetStore? store = null,
+        IMixEngineOutputObserver? outputObserver = null)
     {
+        Outputs = new OutputRegistrationLedger(this, outputObserver);
         if (previous != null) Files["previous"] = previous;
         Ui = new(() => Engine = new MixEngine(() => Timer = new(this),
             onAddOutputBeforePlanSwap: () =>
             {
                 Interlocked.Increment(ref Registrations);
                 Visit("add");
-            }), this, this, this, this, store ?? this, this,
+            },
+            outputObserver: Outputs), this, this, this, this, store ?? this, this,
             onBeforeRemoveVirtualMic: () => Visit("remove"), enableMonitorGapStop: gaps);
     }
 
@@ -160,6 +164,79 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
     {
         foreach (var gate in gates.Values) gate.Release();
         Ui.Dispose();
+    }
+}
+
+internal sealed class OutputRegistrationLedger(RecoveryRig rig, IMixEngineOutputObserver? inner) : IMixEngineOutputObserver
+{
+    public readonly ConcurrentQueue<(MixEngine Engine, AudioQueue Queue, OutputId Id)> Added = new();
+    public readonly ConcurrentQueue<(MixEngine Engine, OutputId Id)> RemoveEntered = new();
+    public readonly ConcurrentQueue<(MixEngine Engine, OutputId Id)> Removed = new();
+
+    public Func<MixEngine, OutputId, bool>? FailRemoveWhen { get; set; }
+
+    public void OnOutputAdded(MixEngine engine, AudioQueue queue, OutputId outputId)
+    {
+        Added.Enqueue((engine, queue, outputId));
+        inner?.OnOutputAdded(engine, queue, outputId);
+        rig.Visit("added");
+    }
+
+    public void OnRemoveOutputEntered(MixEngine engine, OutputId outputId)
+    {
+        RemoveEntered.Enqueue((engine, outputId));
+        inner?.OnRemoveOutputEntered(engine, outputId);
+        rig.Visit("remove-enter");
+        if (FailRemoveWhen?.Invoke(engine, outputId) == true)
+            throw new InvalidOperationException($"Simulated RemoveOutput failure for {outputId}.");
+    }
+
+    public void OnOutputRemoved(MixEngine engine, OutputId outputId)
+    {
+        Removed.Enqueue((engine, outputId));
+        inner?.OnOutputRemoved(engine, outputId);
+    }
+
+    public (MixEngine Engine, OutputId Id)[] AddedFor(AudioQueue queue) =>
+        Added.Where(x => ReferenceEquals(x.Queue, queue)).Select(x => (x.Engine, x.Id)).ToArray();
+
+    public int CountRemoveEntered(MixEngine engine, OutputId id) =>
+        RemoveEntered.Count(x => ReferenceEquals(x.Engine, engine) && x.Id == id);
+
+    public int CountRemoved(MixEngine engine, OutputId id) =>
+        Removed.Count(x => ReferenceEquals(x.Engine, engine) && x.Id == id);
+
+    public void AssertExactCounts(
+        IEnumerable<(MixEngine Engine, OutputId Id)> expectedRemoved,
+        IEnumerable<(MixEngine Engine, OutputId Id)> expectedActive,
+        IEnumerable<(MixEngine Engine, OutputId Id)>? expectedFailed = null)
+    {
+        var removedList = expectedRemoved.ToList();
+        var activeList = expectedActive.ToList();
+        var failedList = expectedFailed?.ToList() ?? [];
+
+        foreach (var (engine, id) in removedList)
+        {
+            Assert.AreEqual(1, CountRemoveEntered(engine, id), $"Expected 1 RemoveOutput entry for {id}.");
+            Assert.AreEqual(1, CountRemoved(engine, id), $"Expected 1 RemoveOutput success for {id}.");
+        }
+
+        foreach (var (engine, id) in activeList)
+        {
+            Assert.AreEqual(0, CountRemoveEntered(engine, id), $"Expected 0 RemoveOutput entries for active/unremoved {id}.");
+            Assert.AreEqual(0, CountRemoved(engine, id), $"Expected 0 RemoveOutput successes for active/unremoved {id}.");
+        }
+
+        foreach (var (engine, id) in failedList)
+        {
+            Assert.AreEqual(1, CountRemoveEntered(engine, id), $"Expected 1 RemoveOutput entry for failed {id}.");
+            Assert.AreEqual(0, CountRemoved(engine, id), $"Expected 0 RemoveOutput successes for failed {id}.");
+        }
+
+        Assert.AreEqual(removedList.Count + failedList.Count, RemoveEntered.Count,
+            "Unexpected or unknown OutputId entered RemoveOutput.");
+        Assert.AreEqual(removedList.Count, Removed.Count,
+            "Unexpected or unknown OutputId succeeded in RemoveOutput.");
     }
 }
 

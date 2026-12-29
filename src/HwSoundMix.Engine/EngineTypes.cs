@@ -19,8 +19,9 @@ public sealed class OutputStartFlag
 {
     private const int Pending = 0;
     private const int Signaled = 1;
-    private const int Adopted = 2;
-    private const int Expired = 3;
+    private const int Adopting = 2;
+    private const int Adopted = 3;
+    private const int Expired = 4;
 
     private int state;
     private int bound;
@@ -33,7 +34,9 @@ public sealed class OutputStartFlag
 
     internal bool TryBind() => Interlocked.CompareExchange(ref bound, 1, 0) == 0;
 
-    internal bool TryAdopt() => Interlocked.CompareExchange(ref state, Adopted, Signaled) == Signaled;
+    internal bool TryBeginAdopt() => Interlocked.CompareExchange(ref state, Adopting, Signaled) == Signaled;
+
+    internal bool TryCommitAdopt() => Interlocked.CompareExchange(ref state, Adopted, Adopting) == Adopting;
 
     internal void Expire() => Interlocked.Exchange(ref state, Expired);
 }

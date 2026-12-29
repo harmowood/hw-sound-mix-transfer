@@ -30,6 +30,7 @@ public sealed class MixEngine : IDisposable
     private readonly Action? onAddOutputBeforePlanSwap;
     private readonly Action? onAfterPlanApply;
     private readonly Action? onAfterReadPlan;
+    private readonly Action? onBeforeAdoptCommit;
     private readonly IMixEngineOutputObserver? outputObserver;
 
     private MixSettings currentSettings = new(MixFormat.MaxSources, MixFormat.MaxOutputs);
@@ -64,7 +65,8 @@ public sealed class MixEngine : IDisposable
         Action? onAddOutputBeforePlanSwap = null,
         Action? onAfterPlanApply = null,
         Action? onAfterReadPlan = null,
-        IMixEngineOutputObserver? outputObserver = null)
+        IMixEngineOutputObserver? outputObserver = null,
+        Action? onBeforeAdoptCommit = null)
     {
         this.timerFactory = timerFactory;
         this.stopTimeout = stopTimeout ?? DefaultStopTimeout;
@@ -74,6 +76,7 @@ public sealed class MixEngine : IDisposable
         this.onAfterPlanApply = onAfterPlanApply;
         this.onAfterReadPlan = onAfterReadPlan;
         this.outputObserver = outputObserver;
+        this.onBeforeAdoptCommit = onBeforeAdoptCommit;
         currentPlan = BuildPlan();
     }
 
@@ -667,12 +670,23 @@ public sealed class MixEngine : IDisposable
             if (outSlot.Queue is null || outSlot.StartFlag is not { } flag || outputAdopted[o])
                 continue;
 
-            if (!flag.TryAdopt())
+            if (!flag.TryBeginAdopt())
                 continue;
 
             mixer.ResetOutput(o);
             Interlocked.Exchange(ref outputPeakState[o], PackPeak(outSlot.Generation, 0));
             RecordOutputBoundaries(plan, o);
+            onBeforeAdoptCommit?.Invoke();
+
+            if (!flag.TryCommitAdopt())
+            {
+                ClearOutputBoundaries(o);
+                outputAdopted[o] = false;
+                Volatile.Write(ref appliedOutputGen[o], 0);
+                Interlocked.Exchange(ref outputPeakState[o], PackPeak(outSlot.Generation, 0));
+                continue;
+            }
+
             outputAdopted[o] = true;
             Volatile.Write(ref appliedOutputGen[o], outSlot.Generation);
         }
