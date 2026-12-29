@@ -8,6 +8,7 @@ Claude Code、Codex、Antigravity、Museの担当と優先順位を定める。�
 
 | 役割 | 第1 | 第2 | 第3 | 渡すもの |
 | --- | --- | --- | --- | --- |
+| 進行役（割り振り、確認、マージ、報告） | Antigravity 上位 | Claude Code 上位 | Codex 上位 | [進行役の手順](orchestrator.md)に沿った記録と報告 |
 | 設計、原因分析 | Claude Code 上位 | Codex 上位 | Antigravity 上位 | 境界の仕様、判断理由、完了条件 |
 | 実装：仮想マイク、ドライバー境界（C++・WDK） | Codex 上位 | Claude Code 上位 | なし。枠の回復を待つ | 差分、ビルド結果、導入・削除手順 |
 | 実装：ミキサー（C#） | Codex 標準 | Antigravity 上位 | Claude Code 標準 | 差分、単体テスト結果 |
@@ -27,6 +28,7 @@ CodexとAntigravityで作業を始めるときの設定。依頼文に書いて�
 
 | 作業 | Codex | Antigravity |
 | --- | --- | --- |
+| 進行役 | 上位：Medium | 上位：Medium |
 | 設計、原因分析 | 上位：High | 上位：High |
 | 実装：仮想マイク、ドライバー境界 | 上位：High | 担当外 |
 | 実装：ミキサー | 標準：Medium。並行処理とバッファはHigh | 上位：High |
