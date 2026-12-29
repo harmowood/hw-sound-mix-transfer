@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using HwSoundMix.App.Core;
 using Microsoft.Win32;
 
 namespace HwSoundMix.App.Theme;
@@ -12,29 +13,77 @@ public enum AppThemeMode
     HighContrast
 }
 
+internal interface ISystemThemeReader
+{
+    bool IsHighContrast { get; }
+    bool IsAppsUseDarkTheme { get; }
+    double TextScaleFactor { get; }
+}
+
+internal sealed class WindowsSystemThemeReader : ISystemThemeReader
+{
+    public static WindowsSystemThemeReader Instance { get; } = new();
+
+    private WindowsSystemThemeReader() { }
+
+    public bool IsHighContrast => SystemParameters.HighContrast;
+    public bool IsAppsUseDarkTheme => ThemeManager.ReadSystemAppsUseDarkTheme();
+    public double TextScaleFactor => ThemeManager.ReadSystemTextScaleFactor();
+}
+
 internal static class ThemeManager
 {
-    public static AppThemeMode ResolveEffectiveTheme(AppThemeMode requested)
+    public static AppThemeMode ToAppThemeMode(ThemePreference preference) => preference switch
     {
-        if (requested != AppThemeMode.System)
-            return requested;
+        ThemePreference.Light => AppThemeMode.Light,
+        ThemePreference.Dark => AppThemeMode.Dark,
+        _ => AppThemeMode.System
+    };
 
-        if (SystemParameters.HighContrast)
+    public static AppThemeMode ResolveEffectiveTheme(
+        AppThemeMode requested,
+        bool isSystemHighContrast,
+        bool isSystemDark)
+    {
+        // Windows High Contrast always takes priority over System, Light, and Dark.
+        if (isSystemHighContrast)
             return AppThemeMode.HighContrast;
 
+        return requested switch
+        {
+            AppThemeMode.Light => AppThemeMode.Light,
+            AppThemeMode.Dark => AppThemeMode.Dark,
+            AppThemeMode.HighContrast => AppThemeMode.HighContrast,
+            _ => isSystemDark ? AppThemeMode.Dark : AppThemeMode.Light
+        };
+    }
+
+    public static AppThemeMode ResolveEffectiveTheme(
+        ThemePreference preference,
+        ISystemThemeReader? systemReader = null)
+    {
+        ISystemThemeReader reader = systemReader ?? WindowsSystemThemeReader.Instance;
+        return ResolveEffectiveTheme(ToAppThemeMode(preference), reader.IsHighContrast, reader.IsAppsUseDarkTheme);
+    }
+
+    public static AppThemeMode ResolveEffectiveTheme(AppThemeMode requested) =>
+        ResolveEffectiveTheme(requested, SystemParameters.HighContrast, ReadSystemAppsUseDarkTheme());
+
+    public static bool ReadSystemAppsUseDarkTheme()
+    {
         try
         {
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key?.GetValue("AppsUseLightTheme") is int value && value == 0)
-                return AppThemeMode.Dark;
+                return true;
         }
         catch
         {
             // Default to Light if registry cannot be read.
         }
 
-        return AppThemeMode.Light;
+        return false;
     }
 
     public static double ReadSystemTextScaleFactor()
@@ -54,13 +103,35 @@ internal static class ThemeManager
         return 1.0;
     }
 
+    public static AppThemeMode Apply(
+        ResourceDictionary resources,
+        ThemePreference preference,
+        ISystemThemeReader? systemReader = null,
+        double? textScaleOverride = null)
+    {
+        ISystemThemeReader reader = systemReader ?? WindowsSystemThemeReader.Instance;
+        AppThemeMode effective = ResolveEffectiveTheme(preference, reader);
+        double scale = textScaleOverride ?? reader.TextScaleFactor;
+        ApplyEffective(resources, effective, scale, useOsHighContrastBrushes: reader.IsHighContrast && SystemParameters.HighContrast);
+        return effective;
+    }
+
     public static void Apply(ResourceDictionary resources, AppThemeMode mode, double textScaleFactor = 1.0)
     {
         AppThemeMode effective = ResolveEffectiveTheme(mode);
+        ApplyEffective(resources, effective, textScaleFactor, useOsHighContrastBrushes: SystemParameters.HighContrast);
+    }
+
+    private static void ApplyEffective(
+        ResourceDictionary resources,
+        AppThemeMode effective,
+        double textScaleFactor,
+        bool useOsHighContrastBrushes)
+    {
         double scale = Math.Clamp(textScaleFactor, 1.0, 2.0);
 
         if (effective == AppThemeMode.HighContrast)
-            ApplyHighContrastColors(resources);
+            ApplyHighContrastColors(resources, useOsHighContrastBrushes);
         else if (effective == AppThemeMode.Dark)
             ApplyDarkColors(resources);
         else
@@ -168,10 +239,10 @@ internal static class ThemeManager
         SetBrush(r, "BannerEdgeBrush", "#3A6E72");
     }
 
-    private static void ApplyHighContrastColors(ResourceDictionary r)
+    private static void ApplyHighContrastColors(ResourceDictionary r, bool useOsHighContrastBrushes)
     {
         // When OS high contrast is active, respect system colors; otherwise use a deterministic WCAG AAA high-contrast theme.
-        if (SystemParameters.HighContrast)
+        if (useOsHighContrastBrushes)
         {
             r["BgBrush"] = SystemColors.WindowBrush;
             r["PaperBrush"] = SystemColors.WindowBrush;

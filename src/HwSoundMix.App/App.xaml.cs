@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Threading;
 using HwSoundMix.App.Core;
@@ -12,7 +13,8 @@ public partial class App : Application
     private DemoRuntime? demoRuntime;
     private AppController? appController;
     private MainWindow? mainWindow;
-    private AppThemeMode currentThemeMode = AppThemeMode.System;
+    private IAppSettingsStore? settingsStore;
+    private ThemePreference currentThemePreference = ThemePreference.System;
     private int unhandledExceptionHandled;
     private int shutdownStarted;
 
@@ -25,26 +27,31 @@ public partial class App : Application
         SessionEnding += OnSessionEnding;
 
         bool isDemo = e.Args.Any(a => string.Equals(a, "--demo", StringComparison.OrdinalIgnoreCase));
-        currentThemeMode = AppThemeMode.System;
-
-        ApplySystemThemeAndScale();
-        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         if (isDemo)
         {
             demoRuntime = new DemoRuntime(populateMockLayout: true, autoFeedAudio: true);
             appController = demoRuntime.Controller;
+            settingsStore = demoRuntime.SettingsStore;
         }
         else
         {
             appController = new AppController();
+            settingsStore = new LocalFileAppSettingsStore();
         }
+
+        currentThemePreference = settingsStore.Load().Theme;
+        ThemeManager.Apply(Resources, currentThemePreference);
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
 
         mainWindow = new MainWindow(
             appController,
             isDemoMode: isDemo,
             ownsController: false,
-            onShutdownRequestedAsync: PerformCleanShutdownAsync);
+            onShutdownRequestedAsync: PerformCleanShutdownAsync,
+            settingsStore: settingsStore,
+            initialThemePreference: currentThemePreference);
         MainWindow = mainWindow;
         mainWindow.Show();
     }
@@ -54,7 +61,7 @@ public partial class App : Application
         if (Interlocked.Exchange(ref shutdownStarted, 1) != 0)
             return;
 
-        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        UnsubscribeSystemEvents();
 
         AppController? ctrl = appController;
         DemoRuntime? demo = demoRuntime;
@@ -88,6 +95,7 @@ public partial class App : Application
     private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
         // Windows logoff/shutdown: stop audio and clean up with bounded wait.
+        UnsubscribeSystemEvents();
         mainWindow?.StopPollingForShutdown();
         AppController? ctrl = appController;
         DemoRuntime? demo = demoRuntime;
@@ -114,20 +122,35 @@ public partial class App : Application
         disposeTask.Wait(TimeSpan.FromSeconds(4));
     }
 
+    private void UnsubscribeSystemEvents()
+    {
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+    }
+
     private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
     {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Accessibility or UserPreferenceCategory.Color)
-        {
-            Dispatcher.BeginInvoke(ApplySystemThemeAndScale);
-        }
+            Dispatcher.BeginInvoke(HandleSystemPreferenceChanged);
     }
 
-    private void ApplySystemThemeAndScale()
+    private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
     {
-        double textScale = ThemeManager.ReadSystemTextScaleFactor();
-        ThemeManager.Apply(Resources, currentThemeMode, textScale);
+        if (e.PropertyName is nameof(SystemParameters.HighContrast) or null)
+            Dispatcher.BeginInvoke(HandleSystemPreferenceChanged);
+    }
+
+    private void HandleSystemPreferenceChanged()
+    {
         if (mainWindow is not null)
-            mainWindow.RefreshThemeMetrics();
+        {
+            mainWindow.HandleSystemPreferenceChanged();
+            currentThemePreference = mainWindow.CurrentThemePreference;
+        }
+        else
+        {
+            ThemeManager.Apply(Resources, currentThemePreference);
+        }
     }
 
     internal static string FormatUnhandledExceptionMessage(AppSnapshot? snapshot) =>

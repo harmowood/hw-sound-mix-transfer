@@ -345,6 +345,8 @@ internal sealed class DestinationHeaderControl : Border
             return null;
 
         var menu = new ContextMenu();
+        if (Application.Current is null && Window.GetWindow(this) is Window ownerWin)
+            menu.Resources.MergedDictionaries.Add(ownerWin.Resources);
         menu.PreviewKeyDown += (_, e) =>
         {
             if (SourceHeaderControl.TryHandleMenuEmergencyStop(menu, e.Key,

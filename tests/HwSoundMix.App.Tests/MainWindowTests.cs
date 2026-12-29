@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -618,6 +620,301 @@ public sealed class MainWindowTests
     }
 
     [TestMethod]
+    public void ThemeSettingSwitchRestoreSaveFailurePresetIndependenceSystemTrackingHighContrastKeyboardAndAccessibility()
+    {
+        StaTestRunner.Run(() =>
+        {
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HwSoundMix-ui-theme-test", Guid.NewGuid().ToString("N"));
+            string settingsPath = System.IO.Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var fakeSystem = new FakeSystemThemeReader
+                {
+                    IsHighContrast = false,
+                    IsAppsUseDarkTheme = false,
+                    TextScaleFactor = 1.0
+                };
+                var fileStore = new LocalFileAppSettingsStore(settingsPath);
+
+                // 1. Default is System (follows fakeSystem Light), live switch Light/Dark/System affects window, Settings, and menus without touching audio/listening/presets!
+                using (var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false))
+                {
+                    demo.Controller.StartSend();
+                    Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+                    AppSnapshot snap0 = demo.Controller.GetSnapshot();
+                    int callBId = snap0.Sources[2].Id;
+                    int vAId = snap0.Destinations[0].Id;
+                    Assert.IsTrue(demo.Controller.ToggleListenCell(callBId, vAId).Succeeded);
+                    demo.Controller.OpenSettingsOverlay();
+
+                    var win = new MainWindow(
+                        demo.Controller,
+                        isDemoMode: true,
+                        ownsController: false,
+                        onShutdownRequestedAsync: null,
+                        powerNotificationRegistrar: null,
+                        settingsStore: fileStore,
+                        initialThemePreference: null,
+                        systemThemeReader: fakeSystem);
+                    win.StopPollingForTests();
+                    win.AllowFocusSyncForTests = true;
+                    win.ForceApplySnapshotForTests();
+
+                    Assert.AreEqual(ThemePreference.System, win.CurrentThemePreference);
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+                    Assert.AreEqual(Color.FromRgb(0xEE, 0xF2, 0xF6), ((SolidColorBrush)win.Resources["BgBrush"]).Color);
+
+                    // Accessibility: RadioButton control type, name, IsSelected, PositionInSet (1..3), SizeOfSet (3)
+                    RadioButton rbSystem = win.OverlayThemeButtonsForTests[ThemePreference.System];
+                    RadioButton rbLight = win.OverlayThemeButtonsForTests[ThemePreference.Light];
+                    RadioButton rbDark = win.OverlayThemeButtonsForTests[ThemePreference.Dark];
+
+                    RadioButton[] radios = [rbSystem, rbLight, rbDark];
+                    string[] labels = ["システム", "ライト", "ダーク"];
+                    for (int i = 0; i < radios.Length; i++)
+                    {
+                        AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(radios[i]);
+                        Assert.AreEqual(AutomationControlType.RadioButton, peer.GetAutomationControlType());
+                        Assert.Contains("表示モード", peer.GetName());
+                        Assert.Contains(labels[i], peer.GetName());
+                        Assert.AreEqual(i + 1, peer.GetPositionInSet());
+                        Assert.AreEqual(3, peer.GetSizeOfSet());
+                        var sel = peer.GetPattern(PatternInterface.SelectionItem) as ISelectionItemProvider;
+                        Assert.IsNotNull(sel);
+                        Assert.AreEqual(i == 0, sel.IsSelected);
+                    }
+
+                    // Switch to Dark via UI selection -> reflects immediately on window, Settings, and ContextMenus; audio/listening/preset unchanged!
+                    win.SelectThemePreference(ThemePreference.Dark, focusOption: true);
+                    Assert.AreEqual(ThemePreference.Dark, win.CurrentThemePreference);
+                    Assert.AreEqual(AppThemeMode.Dark, win.CurrentEffectiveTheme);
+                    Assert.AreEqual(Color.FromRgb(0x10, 0x15, 0x1D), ((SolidColorBrush)win.Resources["BgBrush"]).Color);
+                    ContextMenu darkMenu = win.BuildPresetPickerMenu();
+                    Assert.AreEqual(Color.FromRgb(0x1B, 0x24, 0x30), ((SolidColorBrush)darkMenu.FindResource("PaperBrush")).Color);
+                    Assert.IsTrue(rbDark.IsChecked == true);
+                    Assert.IsTrue(((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(rbDark).GetPattern(PatternInterface.SelectionItem)!).IsSelected);
+                    Assert.IsFalse(((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(rbSystem).GetPattern(PatternInterface.SelectionItem)!).IsSelected);
+
+                    AppSnapshot afterDark = demo.Controller.GetSnapshot();
+                    Assert.AreEqual(AppMode.Sending, afterDark.Mode);
+                    Assert.AreEqual(new ListeningTarget(ListeningKind.Cell, callBId, vAId), afterDark.Listening);
+                    Assert.AreEqual("座談会", afterDark.PresetName);
+
+                    // Switch to Light -> reflects immediately on window and ContextMenus
+                    win.SelectThemePreference(ThemePreference.Light, focusOption: true);
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+                    Assert.AreEqual(Color.FromRgb(0xEE, 0xF2, 0xF6), ((SolidColorBrush)win.Resources["BgBrush"]).Color);
+                    ContextMenu lightMenu = win.BuildPresetSaveMenu();
+                    Assert.AreEqual(Color.FromRgb(0xFF, 0xFF, 0xFF), ((SolidColorBrush)lightMenu.FindResource("PaperBrush")).Color);
+
+                    // 2. Preset independence: Save preset while Dark, switch to Light, Load preset -> theme stays Light!
+                    win.SelectThemePreference(ThemePreference.Dark);
+                    Assert.IsTrue(demo.Controller.SavePresetAsync("テスト案").Wait(5_000));
+                    win.SelectThemePreference(ThemePreference.Light);
+                    Assert.IsTrue(demo.Controller.LoadPresetAsync("テスト案").Wait(5_000));
+                    win.ForceApplySnapshotForTests();
+                    Assert.AreEqual(ThemePreference.Light, win.CurrentThemePreference);
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+
+                    // 3. System tracking ONLY when System is selected
+                    demo.Controller.OpenSettingsOverlay();
+                    win.ForceApplySnapshotForTests();
+
+                    // Light ignores Windows dark toggle
+                    fakeSystem.IsAppsUseDarkTheme = true;
+                    win.HandleSystemPreferenceChanged();
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+
+                    // Dark ignores Windows light toggle
+                    win.SelectThemePreference(ThemePreference.Dark);
+                    fakeSystem.IsAppsUseDarkTheme = false;
+                    win.HandleSystemPreferenceChanged();
+                    Assert.AreEqual(AppThemeMode.Dark, win.CurrentEffectiveTheme);
+
+                    // System follows Windows dark/light changes live
+                    win.SelectThemePreference(ThemePreference.System);
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+                    fakeSystem.IsAppsUseDarkTheme = true;
+                    win.HandleSystemPreferenceChanged();
+                    Assert.AreEqual(AppThemeMode.Dark, win.CurrentEffectiveTheme);
+                    fakeSystem.IsAppsUseDarkTheme = false;
+                    win.HandleSystemPreferenceChanged();
+                    Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+
+                    // 4. High Contrast priority over System, Light, AND Dark + notice + restoration when HC turns off!
+                    foreach (ThemePreference pref in new[] { ThemePreference.System, ThemePreference.Light, ThemePreference.Dark })
+                    {
+                        win.SelectThemePreference(pref);
+                        fakeSystem.IsHighContrast = true;
+                        win.HandleSystemPreferenceChanged();
+                        Assert.AreEqual(AppThemeMode.HighContrast, win.CurrentEffectiveTheme, $"HC must override {pref}");
+                        Assert.AreEqual(Visibility.Visible, win.OverlayHighContrastNoteForTests!.Visibility);
+
+                        fakeSystem.IsHighContrast = false;
+                        win.HandleSystemPreferenceChanged();
+                        AppThemeMode expectedRestored = pref == ThemePreference.Dark ? AppThemeMode.Dark : AppThemeMode.Light;
+                        Assert.AreEqual(expectedRestored, win.CurrentEffectiveTheme, $"Disabling HC must restore {pref}");
+                        Assert.AreEqual(Visibility.Collapsed, win.OverlayHighContrastNoteForTests!.Visibility);
+                    }
+
+                    // 5. Keyboard navigation: Tab moves AutoReduce -> ThemeGroup -> Close -> StopAll; Arrows select & wrap; repeat swallowed; Ctrl+Shift+S stops all!
+                    demo.Controller.CloseOverlay();
+                    demo.Controller.StartSend();
+                    Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+                    demo.Controller.OpenSettingsOverlay();
+                    win.ForceApplySnapshotForTests();
+                    win.SelectThemePreference(ThemePreference.System);
+
+                    Assert.AreSame(win.OverlayAutoReduceButtonForTests, win.ResolveFocusElementForSnapshot(demo.Controller.GetSnapshot()));
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Tab, ctrl: false, shift: false, win.OverlayAutoReduceButtonForTests));
+                    Assert.AreEqual(FocusArea.OverlayThemeGroup, demo.Controller.GetSnapshot().Focus.Area);
+                    Assert.AreSame(win.OverlayThemeButtonsForTests[ThemePreference.System], win.ResolveFocusElementForSnapshot(demo.Controller.GetSnapshot()));
+
+                    // Arrow Right: System -> Light -> Dark -> System; repeat ignored
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Right, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.System], isRepeat: true));
+                    Assert.AreEqual(ThemePreference.System, win.CurrentThemePreference);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Right, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.System]));
+                    Assert.AreEqual(ThemePreference.Light, win.CurrentThemePreference);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Right, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.Light]));
+                    Assert.AreEqual(ThemePreference.Dark, win.CurrentThemePreference);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Right, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.Dark]));
+                    Assert.AreEqual(ThemePreference.System, win.CurrentThemePreference);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Left, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.System]));
+                    Assert.AreEqual(ThemePreference.Dark, win.CurrentThemePreference);
+
+                    // Tab from Theme option -> Close -> StopSend -> StopAll
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Tab, ctrl: false, shift: false, win.OverlayThemeButtonsForTests[ThemePreference.Dark]));
+                    Assert.AreEqual(FocusArea.OverlayCloseButton, demo.Controller.GetSnapshot().Focus.Area);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Tab, ctrl: false, shift: false, win.OverlayCloseButton));
+                    Assert.AreEqual(FocusArea.StopSendingButton, demo.Controller.GetSnapshot().Focus.Area);
+                    Assert.IsTrue(win.DispatchKeyDown(Key.Tab, ctrl: false, shift: false, win.StopSendButton));
+                    Assert.AreEqual(FocusArea.StopAllButton, demo.Controller.GetSnapshot().Focus.Area);
+
+                    // Ctrl+Shift+S from Theme radio option stops all immediately while keeping Settings open
+                    Assert.IsTrue(win.DispatchKeyDown(Key.S, ctrl: true, shift: true, win.OverlayThemeButtonsForTests[ThemePreference.Dark]));
+                    Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000));
+                    Assert.AreEqual(AppMode.Stopped, demo.Controller.GetSnapshot().Mode);
+                    Assert.IsTrue(demo.Controller.GetSnapshot().Overlay.IsOpen);
+
+                    win.Close();
+                }
+
+                // 6. Restart restoration from saved settings.json (last saved was Dark!)
+                using (var demo2 = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false))
+                {
+                    var reopenedWin = new MainWindow(
+                        demo2.Controller,
+                        isDemoMode: true,
+                        ownsController: false,
+                        onShutdownRequestedAsync: null,
+                        powerNotificationRegistrar: null,
+                        settingsStore: new LocalFileAppSettingsStore(settingsPath),
+                        initialThemePreference: null,
+                        systemThemeReader: fakeSystem);
+                    reopenedWin.StopPollingForTests();
+                    Assert.AreEqual(ThemePreference.Dark, reopenedWin.CurrentThemePreference);
+                    Assert.AreEqual(AppThemeMode.Dark, reopenedWin.CurrentEffectiveTheme);
+                    Assert.AreEqual(Color.FromRgb(0x10, 0x15, 0x1D), ((SolidColorBrush)reopenedWin.Resources["BgBrush"]).Color);
+                    reopenedWin.Close();
+                }
+
+                // 7. Corrupt settings file falls back cleanly to System on startup
+                File.WriteAllText(settingsPath, "{broken", Encoding.UTF8);
+                using (var demo3 = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false))
+                {
+                    var fallbackWin = new MainWindow(
+                        demo3.Controller,
+                        isDemoMode: true,
+                        ownsController: false,
+                        onShutdownRequestedAsync: null,
+                        powerNotificationRegistrar: null,
+                        settingsStore: new LocalFileAppSettingsStore(settingsPath),
+                        initialThemePreference: null,
+                        systemThemeReader: fakeSystem);
+                    fallbackWin.StopPollingForTests();
+                    Assert.AreEqual(ThemePreference.System, fallbackWin.CurrentThemePreference);
+                    fallbackWin.Close();
+                }
+
+                // 8. Save failure still changes display, shows sanitized notice without file path, and clears on next success!
+                var flakyStore = new FlakyAppSettingsStore
+                {
+                    ThrowOnSave = new IOException(@"Access to C:\Users\secret\HwSoundMix\settings.json denied")
+                };
+                using (var demo4 = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false))
+                {
+                    demo4.Controller.OpenSettingsOverlay();
+                    var errWin = new MainWindow(
+                        demo4.Controller,
+                        isDemoMode: true,
+                        ownsController: false,
+                        onShutdownRequestedAsync: null,
+                        powerNotificationRegistrar: null,
+                        settingsStore: flakyStore,
+                        initialThemePreference: null,
+                        systemThemeReader: fakeSystem);
+                    errWin.StopPollingForTests();
+                    errWin.ForceApplySnapshotForTests();
+
+                    errWin.SelectThemePreference(ThemePreference.Dark);
+                    Assert.AreEqual(ThemePreference.Dark, errWin.CurrentThemePreference);
+                    Assert.AreEqual(AppThemeMode.Dark, errWin.CurrentEffectiveTheme);
+                    Assert.AreEqual(Visibility.Visible, errWin.OverlayThemeErrorBannerForTests!.Visibility);
+                    string? notice = errWin.ThemeSaveErrorNoticeForTests;
+                    Assert.IsNotNull(notice);
+                    Assert.Contains("保存できませんでした", notice);
+                    Assert.DoesNotContain("secret", notice);
+                    Assert.DoesNotContain(@"C:\", notice);
+                    Assert.DoesNotContain("settings.json", notice);
+                    Assert.AreEqual(notice, errWin.LastPoliteAnnouncementForTests);
+
+                    flakyStore.ThrowOnSave = null;
+                    errWin.SelectThemePreference(ThemePreference.Light);
+                    Assert.IsNull(errWin.ThemeSaveErrorNoticeForTests);
+                    Assert.AreEqual(Visibility.Collapsed, errWin.OverlayThemeErrorBannerForTests!.Visibility);
+                    errWin.Close();
+                }
+
+                // 9. DemoRuntime isolates settings inside temp folder and cleans up on Dispose!
+                string demoTempRoot;
+                using (var isolatedDemo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false))
+                {
+                    demoTempRoot = isolatedDemo.TempRootDirForTests;
+                    isolatedDemo.SettingsStore.Save(new AppSettingsData(ThemePreference.Dark));
+                    Assert.IsTrue(File.Exists(System.IO.Path.Combine(demoTempRoot, "settings.json")));
+                }
+                Assert.IsFalse(Directory.Exists(demoTempRoot));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+        });
+    }
+
+    private sealed class FakeSystemThemeReader : ISystemThemeReader
+    {
+        public bool IsHighContrast { get; set; }
+        public bool IsAppsUseDarkTheme { get; set; }
+        public double TextScaleFactor { get; set; } = 1.0;
+    }
+
+    private sealed class FlakyAppSettingsStore : IAppSettingsStore
+    {
+        private AppSettingsData saved = AppSettingsData.Default;
+        public Exception? ThrowOnSave { get; set; }
+        public AppSettingsData Load() => saved;
+        public void Save(AppSettingsData settings)
+        {
+            if (ThrowOnSave is not null)
+                throw ThrowOnSave;
+            saved = settings;
+        }
+    }
+
+    [TestMethod]
     public void KeyRepeatImeEmergencyStopBackdropClickAndListeningInnerFocusRing()
     {
         StaTestRunner.Run(() =>
@@ -892,11 +1189,19 @@ public sealed class MainWindowTests
                 StaTestRunner.RenderWindowOffscreen(win, 1280, 780, outDir, "07-add-source.png");
                 demo.Controller.CloseOverlay();
 
-                // 8. Settings Overlay
+                // 8. Settings Overlay (Light & Dark 2x review screenshots)
                 demo.Controller.OpenSettingsOverlay();
                 FeedLiveAudio(callCLost: true);
+                win.ApplyTheme(AppThemeMode.Light, 1.0);
                 win.ForceApplySnapshotForTests();
                 StaTestRunner.RenderWindowOffscreen(win, 1280, 780, outDir, "08-settings.png");
+
+                FeedLiveAudio(callCLost: true);
+                win.ApplyTheme(AppThemeMode.Dark, 1.0);
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.RenderWindowOffscreen(win, 1280, 780, outDir, "08-settings-dark.png");
+
+                win.ApplyTheme(AppThemeMode.Light, 1.0);
                 demo.Controller.CloseOverlay();
 
                 // 10. Narrow Window (680 x 760)
