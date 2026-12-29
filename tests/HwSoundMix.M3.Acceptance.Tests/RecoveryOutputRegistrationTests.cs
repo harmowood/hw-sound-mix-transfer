@@ -26,6 +26,7 @@ public sealed class RecoveryOutputRegistrationTests
     [DataRow("add", "duplicate")]
     [DataRow("added", "duplicate")]
     [DataRow("status:v3:2", "duplicate")]
+    [DataRow("committed", "duplicate")]
     [DataRow("committed", "loss")]
     public async Task Cond11_CancelAcrossRegistrationStagesRemovesEachTargetIdExactlyOnce(string stage, string action)
     {
@@ -40,41 +41,45 @@ public sealed class RecoveryOutputRegistrationTests
         var v2Id = r.Outputs.AddedFor(v2.Queue).Single();
         var e1Id = r.Outputs.AddedFor(e1.Queue).Single();
 
-        Pause? hold = stage == "committed" ? null : r.Hold(stage);
+        Pause hold = r.Hold(stage);
         Ok(r.Ui.AddDestination(Virtual(3)));
-        if (hold != null)
-            hold.Wait();
-        else
-            r.Idle();
-
-        int v3DestId = r.S.Destinations.Single(d => d.Target.DeviceId == "v3").Id;
-        var v3 = r["v3"];
-
-        await Run(() =>
+        Probe v3;
+        try
         {
-            switch (action)
-            {
-                case "delete":
-                    r.Ui.RemoveDestination(v3DestId);
-                    break;
-                case "reselect":
-                    Ok(r.Ui.ReselectDestination(v3DestId, Virtual(4)));
-                    break;
-                case "stopsend":
-                    r.Ui.StopSend();
-                    break;
-                case "duplicate":
-                    r.Ui.RemoveDestination(v3DestId);
-                    r.Ui.StopSend();
-                    break;
-                case "loss":
-                    v3.State = CaptureState.Lost;
-                    r.Ui.Poll();
-                    break;
-            }
-        }).WaitAsync(Watchdog);
+            hold.Wait();
 
-        hold?.Release();
+            int v3DestId = r.S.Destinations.Single(d => d.Target.DeviceId == "v3").Id;
+            v3 = r["v3"];
+
+            await Run(() =>
+            {
+                switch (action)
+                {
+                    case "delete":
+                        r.Ui.RemoveDestination(v3DestId);
+                        break;
+                    case "reselect":
+                        Ok(r.Ui.ReselectDestination(v3DestId, Virtual(4)));
+                        break;
+                    case "stopsend":
+                        r.Ui.StopSend();
+                        break;
+                    case "duplicate":
+                        r.Ui.RemoveDestination(v3DestId);
+                        r.Ui.StopSend();
+                        break;
+                    case "loss":
+                        v3.State = CaptureState.Lost;
+                        r.Ui.Poll();
+                        break;
+                }
+            }).WaitAsync(Watchdog);
+        }
+        finally
+        {
+            hold.Release();
+        }
+
         r.Idle();
         Until(() => v3.Disposals == 1);
 
@@ -107,6 +112,7 @@ public sealed class RecoveryOutputRegistrationTests
     [DataRow("add")]
     [DataRow("added")]
     [DataRow("status:v3:2")]
+    [DataRow("committed")]
     [DataRow("remove-enter")]
     public async Task Cond11_FullStopInterruptAndSameEngineRestartCountsEachIdOnce(string stage)
     {
@@ -124,21 +130,28 @@ public sealed class RecoveryOutputRegistrationTests
 
         Probe? v3 = null;
         Pause hold = r.Hold(stage);
-        if (stage == "remove-enter")
+        try
         {
-            r.Ui.StopSend();
-            hold.Wait();
+            if (stage == "remove-enter")
+            {
+                r.Ui.StopSend();
+                hold.Wait();
+            }
+            else
+            {
+                Ok(r.Ui.AddDestination(Virtual(3)));
+                hold.Wait();
+                v3 = r["v3"];
+            }
+
+            // Interrupt with StopAll while registration or removal is in progress.
+            await Run(r.Ui.StopAll).WaitAsync(Watchdog);
         }
-        else
+        finally
         {
-            Ok(r.Ui.AddDestination(Virtual(3)));
-            hold.Wait();
-            v3 = r["v3"];
+            hold.Release();
         }
 
-        // Interrupt with StopAll while registration or removal is in progress.
-        await Run(r.Ui.StopAll).WaitAsync(Watchdog);
-        hold.Release();
         r.Idle();
         Assert.AreEqual(AppMode.Stopped, r.S.Mode);
 
@@ -148,6 +161,13 @@ public sealed class RecoveryOutputRegistrationTests
             r.Outputs.AssertExactCounts(
                 expectedRemoved: [v1Id, v2Id],
                 expectedActive: [e1Id]);
+        }
+        else if (stage == "committed")
+        {
+            var v3Id = r.Outputs.AddedFor(v3!.Queue).Single();
+            r.Outputs.AssertExactCounts(
+                expectedRemoved: [],
+                expectedActive: [v1Id, v2Id, e1Id, v3Id]);
         }
         else
         {
@@ -192,11 +212,17 @@ public sealed class RecoveryOutputRegistrationTests
 
         Pause hold = r.Hold("remove-enter");
         r.Ui.StopSend();
-        hold.Wait();
+        try
+        {
+            hold.Wait();
 
-        // Overlapping deletion while StopSend removal is already at RemoveOutput entry.
-        await Run(() => r.Ui.RemoveDestination(r.V)).WaitAsync(Watchdog);
-        hold.Release();
+            // Overlapping deletion while StopSend removal is already at RemoveOutput entry.
+            await Run(() => r.Ui.RemoveDestination(r.V)).WaitAsync(Watchdog);
+        }
+        finally
+        {
+            hold.Release();
+        }
         r.Idle();
 
         Assert.AreEqual(AppMode.Checking, r.S.Mode);

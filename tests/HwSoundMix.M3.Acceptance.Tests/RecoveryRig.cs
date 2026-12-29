@@ -62,6 +62,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
             },
             outputObserver: Outputs), this, this, this, this, store ?? this, this,
             onBeforeRemoveVirtualMic: () => Visit("remove"), enableMonitorGapStop: gaps);
+        Ui.OnAfterOutputRegistered = () => Visit("committed");
     }
 
     public Pause Hold(string key)
