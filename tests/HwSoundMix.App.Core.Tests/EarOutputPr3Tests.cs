@@ -1102,6 +1102,279 @@ public sealed class EarOutputPr3Tests
             $"Steady-state 1,000-block processing must allocate 0 bytes on worker thread (actual={stream.MeasuredWorkerAllocatedBytes}).");
     }
 
+    [TestMethod]
+    public void Fix1_StopOrResetInvalidatedDuringFullStopRecordsLostAndRequiresReselect()
+    {
+        foreach (bool failOnStop in new[] { true, false })
+        {
+            var clock = new FakeClock();
+            var earInfo = new OutputDeviceInfo("ear-real-1", "Headphones", DestinationKind.Ear, IsPlaceholder: false);
+            var earStream1 = new FakeRenderStream(clock, bufferFrames: 480)
+            {
+                StopResult = failOnStop
+                    ? RenderOpResult.Lost(RenderNative.AudclntDeviceInvalidated)
+                    : RenderOpResult.Ok,
+                ResetResult = RenderOpResult.Lost(RenderNative.AudclntDeviceInvalidated),
+                ReleaseAllResult = RenderReleaseResult.Confirmed
+            };
+            var earStream2 = new FakeRenderStream(clock, bufferFrames: 480);
+
+            var destCatalog = new FakeDestinationCatalog();
+            destCatalog.PlaybackDevices.Add(earInfo);
+
+            int earCreateCount = 0;
+            var factory = new DelegateOutputFactory(
+                createEar: id =>
+                {
+                    int n = Interlocked.Increment(ref earCreateCount);
+                    return new EarOutput(id, () => n == 1 ? earStream1 : earStream2, clock);
+                },
+                createVirtualMic: id => new FakeOutputHandle(id, DestinationKind.VirtualMic) { IsPlaceholder = false });
+
+            using var controller = new AppController(
+                () => new MixEngine(() => new FakeEngineTimer()),
+                new FakeCaptureFactory(),
+                factory,
+                new FakeSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStore(),
+                clock);
+
+            ActionResult added = controller.AddDestination(earInfo);
+            Assert.IsTrue(added.Succeeded);
+            int earDestId = added.ExistingId!.Value;
+
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            earStream1.WaitForWaitEntryCount(1);
+
+            // Full stop while running: Stop (or Reset) returns AUDCLNT_E_DEVICE_INVALIDATED for the first time.
+            controller.StopAll();
+            controller.WaitForReconcileIdle();
+            controller.Poll();
+
+            AppSnapshot afterStop = controller.GetSnapshot();
+            Assert.AreEqual(AppMode.Stopped, afterStop.Mode, $"failOnStop={failOnStop}: confirmed release should not escalate to Error.");
+            Assert.IsFalse(afterStop.NeedsAudioCheckWarning);
+
+            DestinationSnapshot earSnap = afterStop.Destinations.Single(d => d.Id == earDestId);
+            Assert.AreEqual(CaptureState.Lost, earSnap.RuntimeState, $"failOnStop={failOnStop}: invalidation on Stop/Reset must record Lost.");
+            Assert.AreEqual(RenderNative.AudclntDeviceInvalidated, earSnap.ErrorCode);
+            Assert.IsTrue(earSnap.NeedsReselect, $"failOnStop={failOnStop}: Lost Ear must require explicit reselect.");
+
+            // Even though the same ID is still present in catalog, restarting must NOT reopen without reselect.
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            controller.Poll();
+
+            Assert.AreEqual(1, Volatile.Read(ref earCreateCount),
+                $"failOnStop={failOnStop}: same ID must not resume without ReselectDestination.");
+            Assert.AreEqual(CaptureState.Lost, controller.GetSnapshot().Destinations.Single(d => d.Id == earDestId).RuntimeState);
+
+            // Explicit ReselectDestination allows reopening.
+            Assert.IsTrue(controller.ReselectDestination(earDestId, earInfo).Succeeded);
+            controller.WaitForReconcileIdle();
+            earStream2.WaitForWaitEntryCount(1);
+            Assert.AreEqual(2, Volatile.Read(ref earCreateCount));
+
+            controller.StopAll();
+            controller.WaitForReconcileIdle();
+        }
+    }
+
+    [TestMethod]
+    public void Fix2_ClockAdvancingInsideGetCurrentPaddingTriggersRefillGapAndStallDeadlineBeforeWrite()
+    {
+        // 1. Refill gap 99 ms -> 100 ms during GetCurrentPadding:
+        //    must run 100 ms monitor check, discard remainder + Flush queue, and NOT send stale audio.
+        {
+            var clock = new FakeClock();
+            bool advanceInsidePadding = false;
+            var stream = new FakeRenderStream(clock, bufferFrames: 960)
+            {
+                RecordReleasedAudio = true,
+                PaddingValueProvider = (cap, started) => started ? cap - 200 : 0, // 200 free frames per steady event
+                OnBeforeSteadyGetCurrentPadding = () =>
+                {
+                    if (advanceInsidePadding)
+                    {
+                        advanceInsidePadding = false;
+                        clock.AdvanceMs(1); // 99 ms -> 100 ms inside device query!
+                    }
+                }
+            };
+
+            using var ear = new EarOutput("ear-pad-gap", () => stream, clock);
+            int session = ear.Queue.Start();
+            ear.Start(CreateActivePermit());
+            stream.WaitForWaitEntryCount(1);
+
+            // Write 960 frames (indices 1..960), consume 200 frames -> 280 frames remain in OutputBlockReader!
+            ear.Queue.Write(session, MakeRamp(startIndex: 1, count: 960));
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(2);
+
+            int stateCountBeforeGap = stream.GetStateCount;
+            int samplesBeforeGap = stream.RecordedLeft.Count;
+            Assert.AreEqual(960 + 200, samplesBeforeGap);
+            Assert.AreEqual(EncodeSample(1), stream.RecordedLeft[960], 1e-6f);
+
+            // Advance 99 ms before waking, and advance +1 ms (to 100 ms) INSIDE GetCurrentPadding.
+            clock.AdvanceMs(99);
+            advanceInsidePadding = true;
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(3);
+
+            StopResult stop = ear.Stop();
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+
+            // Monitor deadline (100 ms) must have fired after GetCurrentPadding.
+            Assert.AreEqual(stateCountBeforeGap + 1, stream.GetStateCount,
+                "100 ms monitor deadline crossed during GetCurrentPadding must run before refill.");
+
+            // All 200 newly written frames MUST be silence (old 280-frame remainder & queued audio discarded!).
+            Assert.AreEqual(samplesBeforeGap + 200, stream.RecordedLeft.Count);
+            for (int i = 0; i < 200; i++)
+            {
+                Assert.AreEqual(0f, stream.RecordedLeft[samplesBeforeGap + i],
+                    $"Stale remainder or queued sample leaked at offset {i} after 99->100 ms GetCurrentPadding.");
+            }
+            Assert.AreEqual(2, stream.SilentFlagReleaseCount, "Post-flush silence refill must set SILENT flag.");
+        }
+
+        // 2. Stall deadline 999 ms -> 1,000 ms during GetCurrentPadding (device Active -> Failed(ErrorTimeout), 0 writes).
+        {
+            var clock = new FakeClock();
+            var stream = new FakeRenderStream(clock, bufferFrames: 480)
+            {
+                PaddingValueProvider = (cap, started) => started ? cap - 240 : 0, // free space exists!
+                OnBeforeSteadyGetCurrentPadding = () => clock.AdvanceMs(1) // 999 ms -> 1,000 ms inside GetCurrentPadding!
+            };
+
+            using var ear = new EarOutput("ear-pad-stall-timeout", () => stream, clock);
+            ear.Start(CreateActivePermit());
+            stream.WaitForWaitEntryCount(1);
+
+            clock.AdvanceMs(999);
+            stream.TriggerRenderEvent();
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State);
+            Assert.AreEqual(RenderNative.ErrorTimeout, ear.Status.ErrorCode);
+            Assert.AreEqual(1, stream.GetBufferCount, "Stall reaching 1,000 ms during GetCurrentPadding must NOT write.");
+            Assert.AreEqual(1, stream.ReleaseBufferCount);
+        }
+
+        // 3. Stall deadline 999 ms -> 1,000 ms during GetCurrentPadding when device became Lost -> Lost, 0 writes.
+        {
+            var clock = new FakeClock();
+            var stream = new FakeRenderStream(clock, bufferFrames: 480)
+            {
+                PaddingValueProvider = (cap, started) => started ? cap - 240 : 0,
+                OnBeforeSteadyGetCurrentPadding = () => clock.AdvanceMs(1)
+            };
+
+            using var ear = new EarOutput("ear-pad-stall-lost", () => stream, clock);
+            ear.Start(CreateActivePermit());
+            stream.WaitForWaitEntryCount(1);
+
+            // Advance 900 ms with Active device so monitor checks pass, then lose device at 999 ms -> 1,000 ms.
+            clock.AdvanceMs(999);
+            stream.OnBeforeSteadyGetCurrentPadding = () =>
+            {
+                stream.GetStateResult = RenderOpResult.Lost(RenderNative.AudclntDeviceInvalidated);
+                clock.AdvanceMs(1);
+            };
+            stream.TriggerRenderEvent();
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Lost, ear.Status.State);
+            Assert.AreEqual(1, stream.GetBufferCount, "Must not write when stall probe detects Lost.");
+        }
+    }
+
+    [TestMethod]
+    public void Fix4_PermitCheckExceptionsAfterGetBufferAlwaysReleaseUnusedBufferOnce()
+    {
+        var clock = new FakeClock();
+
+        // 1. IsEnabled() throws after GetBuffer succeeded in steady state -> ReleaseBuffer(0, false) called once.
+        {
+            var stream = new FakeRenderStream(clock, bufferFrames: 480);
+            var permit = new TrackingTransferPermit();
+            using var ear = new EarOutput("ear-isenabled-throw", () => stream, clock)
+            {
+                OnAfterFillBeforePermit = () => permit.ThrowOnNextIsEnabled = true
+            };
+
+            ear.Start(permit);
+            stream.WaitForWaitEntryCount(1);
+            stream.TriggerRenderEvent();
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State);
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, "IsEnabled() exception must still return acquired buffer with ReleaseBuffer(0, false).");
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(permit.BeginSuccessCount, permit.EndCount);
+            Assert.AreEqual(1, stream.StopCount);
+            Assert.AreEqual(1, stream.ResetCount);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+
+        // 2. TryBegin() throws after GetBuffer succeeded in steady state -> ReleaseBuffer(0, false) called once.
+        {
+            var stream = new FakeRenderStream(clock, bufferFrames: 480);
+            var permit = new TrackingTransferPermit();
+            using var ear = new EarOutput("ear-trybegin-throw", () => stream, clock)
+            {
+                OnAfterFillBeforePermit = () => permit.ThrowOnNextTryBegin = true
+            };
+
+            ear.Start(permit);
+            stream.WaitForWaitEntryCount(1);
+            stream.TriggerRenderEvent();
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State);
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, "TryBegin() exception must still return acquired buffer with ReleaseBuffer(0, false).");
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(permit.BeginSuccessCount, permit.EndCount);
+            Assert.AreEqual(1, stream.StopCount);
+            Assert.AreEqual(1, stream.ResetCount);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+
+        // 3. TryBegin() throws after GetBuffer succeeded during initial silence prefill -> ReleaseBuffer(0, false) once, Start never called.
+        {
+            var stream = new FakeRenderStream(clock, bufferFrames: 480);
+            var permit = new TrackingTransferPermit { ThrowOnNextTryBegin = true };
+            using var ear = new EarOutput("ear-init-trybegin-throw", () => stream, clock);
+
+            ear.Start(permit);
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome);
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State);
+            Assert.AreEqual(0, stream.StartCount);
+            Assert.AreEqual(1, stream.GetBufferCount);
+            Assert.AreEqual(1, stream.ReleaseBufferCount);
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount);
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+    }
+
     private static TransferPermit CreateActivePermit()
     {
         var permit = new TransferPermit();
@@ -1244,6 +1517,8 @@ public sealed class EarOutputPr3Tests
         private int ends;
 
         public bool RejectNextTryBegin { get; set; }
+        public bool ThrowOnNextIsEnabled { get; set; }
+        public bool ThrowOnNextTryBegin { get; set; }
         public int InFlight { get { lock (gate) return inFlight; } }
         public int BeginAttemptCount { get { lock (gate) return beginAttempts; } }
         public int BeginSuccessCount { get { lock (gate) return beginSuccesses; } }
@@ -1253,13 +1528,29 @@ public sealed class EarOutputPr3Tests
         public void Revoke() { lock (gate) { revoked = true; disabled = true; } }
 
         public bool IsRevoked() { lock (gate) return revoked; }
-        public bool IsEnabled() { lock (gate) return !revoked && !disabled; }
+        public bool IsEnabled()
+        {
+            lock (gate)
+            {
+                if (ThrowOnNextIsEnabled)
+                {
+                    ThrowOnNextIsEnabled = false;
+                    throw new InvalidOperationException("Simulated IsEnabled exception");
+                }
+                return !revoked && !disabled;
+            }
+        }
 
         public bool TryBegin()
         {
             lock (gate)
             {
                 beginAttempts++;
+                if (ThrowOnNextTryBegin)
+                {
+                    ThrowOnNextTryBegin = false;
+                    throw new InvalidOperationException("Simulated TryBegin exception");
+                }
                 if (revoked || disabled || RejectNextTryBegin)
                 {
                     RejectNextTryBegin = false;

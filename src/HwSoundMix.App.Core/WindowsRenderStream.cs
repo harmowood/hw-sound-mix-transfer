@@ -159,88 +159,99 @@ internal sealed unsafe class WindowsRenderStream : IRenderStream
         nint enumerator = 0;
         nint endpoint = 0;
         nint actualIdPtr = 0;
+        bool openSucceeded = false;
 
         try
         {
-            Guid clsid = RenderNative.ClsidMMDeviceEnumerator;
-            Guid iid = RenderNative.IidIMMDeviceEnumerator;
-            hr = RenderNative.CoCreateInstance(ref clsid, 0, RenderNative.ClsCtxAll, ref iid, out enumerator);
-            if (hr < 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr));
-
-            hr = RenderNative.GetDevice(enumerator, request.DeviceId, out device);
-            if (hr < 0 || device == 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.ENotFound));
-
-            hr = RenderNative.DeviceGetId(device, out actualIdPtr);
-            if (hr < 0 || actualIdPtr == 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer));
-
-            string? actualId = Marshal.PtrToStringUni(actualIdPtr);
-            if (!string.Equals(actualId, request.DeviceId, StringComparison.OrdinalIgnoreCase))
-                return FailAndRelease(RenderOpResult.Fail(RenderNative.EInvalidArg));
-
-            hr = RenderNative.QueryInterface(device, RenderNative.IidIMMEndpoint, out endpoint);
-            if (hr < 0 || endpoint == 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer));
-
-            hr = RenderNative.EndpointGetDataFlow(endpoint, out int dataFlow);
-            if (hr < 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr));
-            if (dataFlow != RenderNative.EDataFlowRender)
-                return FailAndRelease(RenderOpResult.Fail(RenderNative.EInvalidArg));
-
-            hr = RenderNative.DeviceGetState(device, out uint state);
-            if (hr < 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr));
-            if (state != RenderNative.DeviceStateActive)
-                return FailAndRelease(RenderOpResult.Lost(RenderNative.AudclntDeviceInvalidated));
-
-            hr = RenderNative.DeviceActivate(device, RenderNative.IidIAudioClient, RenderNative.ClsCtxAll, out audioClient);
-            if (hr < 0 || audioClient == 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer));
-
-            var format = new RenderNative.WaveFormatEx
+            try
             {
-                FormatTag = RenderNative.WaveFormatIeeeFloat,
-                Channels = checked((ushort)request.Channels),
-                SamplesPerSec = checked((uint)request.SampleRate),
-                BitsPerSample = checked((ushort)request.BitsPerSample),
-                BlockAlign = checked((ushort)request.BlockAlign),
-                AvgBytesPerSec = checked((uint)request.AvgBytesPerSec),
-                CbSize = 0
-            };
+                Guid clsid = RenderNative.ClsidMMDeviceEnumerator;
+                Guid iid = RenderNative.IidIMMDeviceEnumerator;
+                hr = RenderNative.CoCreateInstance(ref clsid, 0, RenderNative.ClsCtxAll, ref iid, out enumerator);
+                if (hr < 0)
+                    return RenderOpResult.FromHResult(hr);
 
-            hr = RenderNative.AudioClientInitialize(
-                audioClient,
-                request.ShareMode,
-                request.StreamFlags,
-                request.BufferDurationHns,
-                request.PeriodicityHns,
-                format);
-            if (hr < 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr));
+                hr = RenderNative.GetDevice(enumerator, request.DeviceId, out device);
+                if (hr < 0 || device == 0)
+                    return RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.ENotFound);
 
-            audioEvent = RenderNative.CreateEventW(0, manualReset: 0, initialState: 0, name: null);
-            if (audioEvent == 0)
-                return FailAndRelease(RenderOpResult.Fail(RenderNative.FromWin32(Marshal.GetLastPInvokeError())));
+                hr = RenderNative.DeviceGetId(device, out actualIdPtr);
+                if (hr < 0 || actualIdPtr == 0)
+                    return RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer);
 
-            hr = RenderNative.AudioClientSetEventHandle(audioClient, audioEvent);
-            if (hr < 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr));
+                string? actualId = Marshal.PtrToStringUni(actualIdPtr);
+                if (!string.Equals(actualId, request.DeviceId, StringComparison.OrdinalIgnoreCase))
+                    return RenderOpResult.Fail(RenderNative.EInvalidArg);
 
-            hr = RenderNative.AudioClientGetService(audioClient, RenderNative.IidIAudioRenderClient, out renderClient);
-            if (hr < 0 || renderClient == 0)
-                return FailAndRelease(RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer));
+                hr = RenderNative.QueryInterface(device, RenderNative.IidIMMEndpoint, out endpoint);
+                if (hr < 0 || endpoint == 0)
+                    return RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer);
 
-            return RenderOpResult.Ok;
+                hr = RenderNative.EndpointGetDataFlow(endpoint, out int dataFlow);
+                if (hr < 0)
+                    return RenderOpResult.FromHResult(hr);
+                if (dataFlow != RenderNative.EDataFlowRender)
+                    return RenderOpResult.Fail(RenderNative.EInvalidArg);
+
+                hr = RenderNative.DeviceGetState(device, out uint state);
+                if (hr < 0)
+                    return RenderOpResult.FromHResult(hr);
+                if (state != RenderNative.DeviceStateActive)
+                    return RenderOpResult.Lost(RenderNative.AudclntDeviceInvalidated);
+
+                hr = RenderNative.DeviceActivate(device, RenderNative.IidIAudioClient, RenderNative.ClsCtxAll, out audioClient);
+                if (hr < 0 || audioClient == 0)
+                    return RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer);
+
+                var format = new RenderNative.WaveFormatEx
+                {
+                    FormatTag = RenderNative.WaveFormatIeeeFloat,
+                    Channels = checked((ushort)request.Channels),
+                    SamplesPerSec = checked((uint)request.SampleRate),
+                    BitsPerSample = checked((ushort)request.BitsPerSample),
+                    BlockAlign = checked((ushort)request.BlockAlign),
+                    AvgBytesPerSec = checked((uint)request.AvgBytesPerSec),
+                    CbSize = 0
+                };
+
+                hr = RenderNative.AudioClientInitialize(
+                    audioClient,
+                    request.ShareMode,
+                    request.StreamFlags,
+                    request.BufferDurationHns,
+                    request.PeriodicityHns,
+                    format);
+                if (hr < 0)
+                    return RenderOpResult.FromHResult(hr);
+
+                audioEvent = RenderNative.CreateEventW(0, manualReset: 0, initialState: 0, name: null);
+                if (audioEvent == 0)
+                    return RenderOpResult.Fail(RenderNative.FromWin32(Marshal.GetLastPInvokeError()));
+
+                hr = RenderNative.AudioClientSetEventHandle(audioClient, audioEvent);
+                if (hr < 0)
+                    return RenderOpResult.FromHResult(hr);
+
+                hr = RenderNative.AudioClientGetService(audioClient, RenderNative.IidIAudioRenderClient, out renderClient);
+                if (hr < 0 || renderClient == 0)
+                    return RenderOpResult.FromHResult(hr < 0 ? hr : RenderNative.EPointer);
+
+                openSucceeded = true;
+                return RenderOpResult.Ok;
+            }
+            finally
+            {
+                // Always release local COM references and CoTaskMem allocations BEFORE CoUninitialize.
+                if (actualIdPtr != 0)
+                    RenderNative.CoTaskMemFree(actualIdPtr);
+                RenderNative.SafeRelease(ref endpoint);
+                RenderNative.SafeRelease(ref enumerator);
+            }
         }
         finally
         {
-            if (actualIdPtr != 0)
-                RenderNative.CoTaskMemFree(actualIdPtr);
-            RenderNative.SafeRelease(ref endpoint);
-            RenderNative.SafeRelease(ref enumerator);
+            if (!openSucceeded)
+                _ = ReleaseAll();
         }
     }
 
@@ -420,12 +431,6 @@ internal sealed unsafe class WindowsRenderStream : IRenderStream
         return allReleased && stickyReleaseError == 0
             ? RenderReleaseResult.Confirmed
             : RenderReleaseResult.Incomplete(stickyReleaseError != 0 ? stickyReleaseError : RenderNative.EFail);
-    }
-
-    private RenderOpResult FailAndRelease(RenderOpResult failure)
-    {
-        _ = ReleaseAll();
-        return failure;
     }
 
     private void EnsureOwnerThread()

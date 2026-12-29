@@ -52,7 +52,7 @@ internal sealed class EarOutput : LiveOutputBase
         }
         finally
         {
-            cleanupResult = CleanupStream(stream, started);
+            cleanupResult = CleanupStream(stream, context, started);
         }
 
         return cleanupResult;
@@ -245,6 +245,21 @@ internal sealed class EarOutput : LiveOutputBase
                 return;
             }
 
+            // Re-read clock after querying the device so monitor/stall deadlines and the
+            // 100 ms refill-gap check cannot be bypassed if time advanced during GetCurrentPadding.
+            now = clock.GetTimestamp();
+            if (!CheckDeadlines(
+                    stream,
+                    context,
+                    now,
+                    monitorIntervalTicks,
+                    stallTimeoutTicks,
+                    lastProgressTicks,
+                    ref nextMonitorDeadline))
+            {
+                return;
+            }
+
             int freeFrames = bufferFrames - paddingFrames;
             if (freeFrames == 0)
                 continue;
@@ -273,7 +288,7 @@ internal sealed class EarOutput : LiveOutputBase
         }
     }
 
-    private static StopResult CleanupStream(IRenderStream stream, bool started)
+    private static StopResult CleanupStream(IRenderStream stream, LiveOutputContext context, bool started)
     {
         bool stopConfirmed = !started;
         int stopFailureCode = 0;
@@ -298,6 +313,16 @@ internal sealed class EarOutput : LiveOutputBase
             catch (Exception ex)
             {
                 resetRes = RenderOpResult.Fail(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            }
+
+            // Record device loss independently of release confirmation so a stream invalidated
+            // during Stop/Reset stays Lost (NeedsReselect) instead of falling back to Stopped.
+            if (stopRes.IsLost || resetRes.IsLost)
+            {
+                int lostHr = stopRes.IsLost
+                    ? (stopRes.HResult != 0 ? stopRes.HResult : RenderNative.AudclntDeviceInvalidated)
+                    : (resetRes.HResult != 0 ? resetRes.HResult : RenderNative.AudclntDeviceInvalidated);
+                context.MarkLost(lostHr);
             }
 
             // Confirmed if Stop and Reset both succeeded, or failed specifically due to stream invalidation.
@@ -349,85 +374,75 @@ internal sealed class EarOutput : LiveOutputBase
             return false;
         }
 
-        int expectedSamples = checked(framesRequested * 2);
-        bool allSilent = true;
-        Exception? prepException = null;
-        bool badBufferLength = stereoBuffer.Length != expectedSamples;
-
-        if (!badBufferLength)
-        {
-            try
-            {
-                if (isInitialSilence)
-                {
-                    stereoBuffer.Clear();
-                    allSilent = true;
-                }
-                else
-                {
-                    reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
-                    OnAfterFillBeforePermit?.Invoke();
-                }
-            }
-            catch (Exception ex)
-            {
-                prepException = ex;
-            }
-        }
-
-        if (badBufferLength || prepException is not null)
-        {
-            int err = prepException is not null
-                ? (prepException.HResult != 0 ? prepException.HResult : RenderNative.EFail)
-                : RenderNative.EUnexpected;
-            context.MarkFailed(err);
-            ReleaseUnusedBuffer(stream);
-            return false;
-        }
-
-        if (!context.ShouldContinue())
-        {
-            ReleaseUnusedBuffer(stream);
-            return false;
-        }
-
-        if (!context.TryBeginTransfer())
-        {
-            ReleaseUnusedBuffer(stream);
-            return false;
-        }
-
-        RenderOpResult relResult;
+        bool releaseAttempted = false;
         try
         {
-            relResult = stream.ReleaseBuffer(framesRequested, silent: allSilent);
+            int expectedSamples = checked(framesRequested * 2);
+            if (stereoBuffer.Length != expectedSamples)
+            {
+                context.MarkFailed(RenderNative.EUnexpected);
+                return false;
+            }
+
+            bool allSilent;
+            if (isInitialSilence)
+            {
+                stereoBuffer.Clear();
+                allSilent = true;
+            }
+            else
+            {
+                reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
+                OnAfterFillBeforePermit?.Invoke();
+            }
+
+            if (!context.ShouldContinue())
+                return false;
+
+            if (!context.TryBeginTransfer())
+                return false;
+
+            RenderOpResult relResult;
+            try
+            {
+                releaseAttempted = true;
+                relResult = stream.ReleaseBuffer(framesRequested, silent: allSilent);
+            }
+            finally
+            {
+                context.EndTransfer();
+            }
+
+            if (!relResult.Succeeded)
+            {
+                MarkFailure(context, relResult);
+                return false;
+            }
+
+            return true;
         }
         catch (Exception ex)
         {
             context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
-            // Do NOT double-release if ReleaseBuffer itself threw.
             return false;
         }
         finally
         {
-            context.EndTransfer();
+            if (!releaseAttempted)
+            {
+                releaseAttempted = true;
+                ReleaseUnusedBuffer(stream, context);
+            }
         }
-
-        if (!relResult.Succeeded)
-        {
-            MarkFailure(context, relResult);
-            // Do NOT double-release if ReleaseBuffer returned an error.
-            return false;
-        }
-
-        return true;
     }
 
-    private static void ReleaseUnusedBuffer(IRenderStream stream)
+    private static void ReleaseUnusedBuffer(IRenderStream stream, LiveOutputContext context)
     {
         try
         {
-            _ = stream.ReleaseBuffer(0, silent: false);
+            RenderOpResult rel0 = stream.ReleaseBuffer(0, silent: false);
+            if (rel0.IsLost)
+                context.MarkLost(rel0.HResult != 0 ? rel0.HResult : RenderNative.AudclntDeviceInvalidated);
         }
         catch
         {
