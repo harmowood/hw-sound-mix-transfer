@@ -3,7 +3,7 @@ namespace HwSoundMix.M3.Acceptance.Tests;
 [TestClass]
 public sealed class RecoveryPresetTests
 {
-    // Handwritten from BuildPresetDataLocked and PresetSerializer.Serialize at 0d95d76.
+    // Handwritten from BuildPresetDataLocked and PresetSerializer.Serialize at 38efd8f.
     internal const string Legacy = """
         {"version":1,"name":"sample","autoReduce":false,
          "sources":[
