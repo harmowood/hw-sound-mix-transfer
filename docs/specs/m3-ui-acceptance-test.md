@@ -1,6 +1,6 @@
 # M3 操作画面の受け入れテスト
 
-[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15) の機器を使わない範囲。[操作画面の設計の確認条件](m3-ui.md#確認条件)から期待値を決めた。2026-12-28、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `6b0df4a`。ソリューションのビルドは警告・エラーとも0件で、全414件に合格した。操作画面の受け入れテスト112件（App.Core 104件、WPF 8件）を5回繰り返し、毎回全件合格、スキップ0件だった。
+[#15](https://github.com/harmowood/hw-sound-mix-transfer/issues/15) の機器を使わない範囲。[操作画面の設計の確認条件](m3-ui.md#確認条件)から期待値を決めた。2026-12-28、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `c5a8be8`。ソリューションのビルドは警告・エラーとも0件で、全414件に合格した。操作画面の受け入れテスト112件（App.Core 104件、WPF 8件）を5回繰り返し、毎回全件合格、スキップ0件だった。
 
 [App.Core のテスト](../../tests/HwSoundMix.M3.Acceptance.Tests/) は `net10.0`。[WPF のテスト](../../tests/HwSoundMix.M3.Wpf.Acceptance.Tests/) は `net10.0-windows` で、キーの振り分け、読み上げ用の名前、音量バーの UI Automation に絞った。Linux 用フィルターは Windows でビルドし、Linux 上の実行は未確認。
 
@@ -71,7 +71,7 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 
 ## 意図的な不具合の検出
 
-初回の検証（基準コミット `0d95d76`）で1種類ずつ本体に入れて該当テストだけを実行し、毎回元のバイト列に戻した。`git diff -- src` で当時残った変更はテスト用の `InternalsVisibleTo` 3行だけだった。
+初回の検証（基準コミット `38efd8f`）で1種類ずつ本体に入れて該当テストだけを実行し、毎回元のバイト列に戻した。`git diff -- src` で当時残った変更はテスト用の `InternalsVisibleTo` 3行だけだった。
 
 | 変更 | 失敗したテスト |
 | --- | --- |

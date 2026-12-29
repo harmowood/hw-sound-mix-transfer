@@ -51,7 +51,7 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 
 2026-12-27に、GitHubが用意する使い捨てのWindowsで、テスト署名したドライバーの導入、録音、削除ができた [12]。環境は上のビルドと同じイメージで、Windows Server 2025（ビルド26100）。GitHubの公式イメージは最初からTESTSIGNINGが有効で [15]、実測でもSecure Bootは無効だった。普段使うPCには何も入れない。
 
-| 試したこと | simpleaudiosample（未変更） | 仮想マイク（`f67781f`）[17] |
+| 試したこと | simpleaudiosample（未変更） | 仮想マイク（`3d62606`）[17] |
 | --- | --- | --- |
 | 導入、読み込み、録音デバイスの表示 | できた | できた |
 | 録音（条件17） | 1000 Hzの正弦波、−9 dBFS | 送信なしで全サンプル0 |
@@ -126,4 +126,4 @@ C#のテストとドライバーのビルドには、GitHubのWindows環境を�
 15. [windows-2025-vs2026のイメージ定義](https://github.com/actions/runner-images/blob/main/images/windows/templates/build.windows-2025-vs2026.pkr.hcl)
 16. [Driver Verifier Command Syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/verifier-command-line)
 17. [仮想マイクへのテスト音の送信と録音](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52117547066)（2026-12-27実行。ログは一定期間後に消える）
-18. 仕様外の要求、無効化、連続送信を加えた試験。ドライバーのソースは `0d95d76`。[Debug](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52211376711)、[Release](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52211379048)（2026-12-28実行。同上）
+18. 仕様外の要求、無効化、連続送信を加えた試験。ドライバーのソースは `38efd8f`。[Debug](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52211376711)、[Release](https://github.com/harmowood/hw-sound-mix-transfer/actions/runs/52211379048)（2026-12-28実行。同上）
