@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     private double lastAppliedTextScale = 1.0;
     private bool lastKnownSystemHighContrast;
     private string? themeSaveErrorNotice;
+    private long latestThemeSaveGeneration;
     private bool updatingThemeRadioControls;
 
     // In-window SaveAs overlay (avoids modal ShowDialog so StopAll remains clickable)
@@ -216,41 +217,43 @@ public partial class MainWindow : Window
         }
 
         // Save off the UI and audio threads so slow disk I/O never delays StopAll/Ctrl+Shift+S/StopSend.
-        settingsSaveQueue.Enqueue(new AppSettingsData(preference));
+        latestThemeSaveGeneration = settingsSaveQueue.Enqueue(new AppSettingsData(preference));
     }
 
     internal bool WaitForSettingsSave(TimeSpan timeout) => settingsSaveQueue.WaitForIdle(timeout);
 
-    private void OnSettingsSaveCompleted(bool succeeded)
+    private void OnSettingsSaveCompleted(long generation, bool succeeded)
     {
         if (closed)
             return;
 
-        _ = Dispatcher.BeginInvoke(() =>
-        {
-            if (closed)
-                return;
+        _ = Dispatcher.BeginInvoke(() => ApplySettingsSaveResult(generation, succeeded));
+    }
 
-            if (succeeded)
+    internal void ApplySettingsSaveResult(long generation, bool succeeded)
+    {
+        if (closed || generation != latestThemeSaveGeneration)
+            return;
+
+        if (succeeded)
+        {
+            if (themeSaveErrorNotice is not null)
             {
-                if (themeSaveErrorNotice is not null)
-                {
-                    themeSaveErrorNotice = null;
-                    UpdateSettingsThemeControlsInPlace();
-                    if (lastSnapshot is not null)
-                        UpdateFooter(lastSnapshot, lastSnapshot);
-                }
-            }
-            else
-            {
-                // Keep the chosen display mode active, and notify without exposing any file path or exception details.
-                themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
+                themeSaveErrorNotice = null;
                 UpdateSettingsThemeControlsInPlace();
                 if (lastSnapshot is not null)
                     UpdateFooter(lastSnapshot, lastSnapshot);
-                RaiseLiveAnnouncement(themeSaveErrorNotice, assertive: false);
             }
-        });
+        }
+        else
+        {
+            // Keep the chosen display mode active, and notify without exposing any file path or exception details.
+            themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
+            UpdateSettingsThemeControlsInPlace();
+            if (lastSnapshot is not null)
+                UpdateFooter(lastSnapshot, lastSnapshot);
+            RaiseLiveAnnouncement(themeSaveErrorNotice, assertive: false);
+        }
     }
 
     internal void HandleSystemPreferenceChanged()

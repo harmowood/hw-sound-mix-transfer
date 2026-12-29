@@ -165,101 +165,99 @@ public sealed class LocalFileAppSettingsStore : IAppSettingsStore
 public sealed class AppSettingsSaveQueue
 {
     private readonly IAppSettingsStore store;
-    private readonly Action<bool>? onSaveResult;
-    private readonly Lock gate = new();
+    private readonly Action<long, bool>? onSaveResult;
+    private readonly object gate = new();
     private AppSettingsData? pending;
     private long latestGeneration;
-    private Task? workerTask;
+    private bool workerRunning;
 
-    public AppSettingsSaveQueue(IAppSettingsStore store, Action<bool>? onSaveResult = null)
+    internal Action? OnBeforeWorkerExitForTests { get; set; }
+
+    public AppSettingsSaveQueue(IAppSettingsStore store, Action<long, bool>? onSaveResult = null)
     {
         this.store = store ?? throw new ArgumentNullException(nameof(store));
         this.onSaveResult = onSaveResult;
     }
 
-    public void Enqueue(AppSettingsData settings)
+    public long Enqueue(AppSettingsData settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
         lock (gate)
         {
             pending = settings;
-            latestGeneration++;
-            if (workerTask is null || workerTask.IsCompleted)
-                workerTask = Task.Run(DrainLoop);
+            long generation = ++latestGeneration;
+            if (!workerRunning)
+            {
+                workerRunning = true;
+                _ = Task.Run(DrainLoop);
+            }
+            return generation;
         }
     }
 
     public bool WaitForIdle(TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
-        while (true)
+        lock (gate)
         {
-            Task? current;
-            lock (gate)
-                current = workerTask;
-
-            if (current is null || current.IsCompleted)
+            while (workerRunning || pending is not null)
             {
-                lock (gate)
-                {
-                    if (pending is null && (workerTask is null || workerTask.IsCompleted))
-                        return true;
-                }
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                    return false;
+
+                Monitor.Wait(gate, remaining);
             }
 
-            TimeSpan remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-                return false;
-
-            if (current is not null)
-            {
-                try
-                {
-                    if (!current.Wait(remaining))
-                        return false;
-                }
-                catch
-                {
-                    // DrainLoop handles store exceptions internally.
-                }
-            }
+            return true;
         }
     }
 
     private void DrainLoop()
     {
-        while (true)
+        try
         {
-            AppSettingsData toSave;
-            long generation;
-            lock (gate)
+            while (true)
             {
-                if (pending is null)
-                    return;
+                AppSettingsData toSave;
+                long generation;
+                lock (gate)
+                {
+                    if (pending is null)
+                    {
+                        workerRunning = false;
+                        Monitor.PulseAll(gate);
+                        return;
+                    }
 
-                toSave = pending;
-                pending = null;
-                generation = latestGeneration;
+                    toSave = pending;
+                    pending = null;
+                    generation = latestGeneration;
+                }
+
+                bool ok;
+                try
+                {
+                    store.Save(toSave);
+                    ok = true;
+                }
+                catch
+                {
+                    ok = false;
+                }
+
+                bool isLatest;
+                lock (gate)
+                    isLatest = generation == latestGeneration && pending is null;
+
+                if (isLatest)
+                    onSaveResult?.Invoke(generation, ok);
             }
-
-            bool ok;
-            try
-            {
-                store.Save(toSave);
-                ok = true;
-            }
-            catch
-            {
-                ok = false;
-            }
-
-            bool isLatest;
-            lock (gate)
-                isLatest = generation == latestGeneration && pending is null;
-
-            if (isLatest)
-                onSaveResult?.Invoke(ok);
+        }
+        finally
+        {
+            OnBeforeWorkerExitForTests?.Invoke();
         }
     }
 }

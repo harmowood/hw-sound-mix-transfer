@@ -174,7 +174,7 @@ public sealed class AppSettingsTests
                 savedValues.Add(data.Theme);
         });
 
-        var queue = new AppSettingsSaveQueue(store, ok =>
+        var queue = new AppSettingsSaveQueue(store, (_, ok) =>
         {
             lock (results)
                 results.Add(ok);
@@ -199,6 +199,49 @@ public sealed class AppSettingsTests
         Assert.AreEqual(ThemePreference.Dark, savedValues[1]);
         Assert.HasCount(1, results);
         Assert.IsTrue(results[0]);
+    }
+
+    [TestMethod]
+    public void EnqueueDuringWorkerExitBeforeTaskCompletionStillSavesLatestAndReachesIdle()
+    {
+        var exitingEntered = new ManualResetEventSlim(false);
+        var allowExit = new ManualResetEventSlim(false);
+        var savedValues = new List<ThemePreference>();
+        int exitHooks = 0;
+
+        var store = new DelegateAppSettingsStore(data =>
+        {
+            lock (savedValues)
+                savedValues.Add(data.Theme);
+        });
+
+        var queue = new AppSettingsSaveQueue(store);
+        queue.OnBeforeWorkerExitForTests = () =>
+        {
+            if (Interlocked.Increment(ref exitHooks) == 1)
+            {
+                exitingEntered.Set();
+                allowExit.Wait();
+            }
+        };
+
+        try
+        {
+            queue.Enqueue(new AppSettingsData(ThemePreference.Light));
+            Assert.IsTrue(exitingEntered.Wait(5_000), "First worker must reach exit window.");
+
+            // Enqueue AFTER DrainLoop saw pending==null and released lock, BEFORE Task finishes!
+            queue.Enqueue(new AppSettingsData(ThemePreference.Dark));
+        }
+        finally
+        {
+            allowExit.Set();
+        }
+
+        Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(1)), "Queue must process the enqueued Dark setting and become idle.");
+        Assert.HasCount(2, savedValues);
+        Assert.AreEqual(ThemePreference.Light, savedValues[0]);
+        Assert.AreEqual(ThemePreference.Dark, savedValues[1]);
     }
 
     private sealed class DelegateAppSettingsStore(Action<AppSettingsData> onSave) : IAppSettingsStore

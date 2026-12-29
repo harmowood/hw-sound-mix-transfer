@@ -1006,6 +1006,103 @@ public sealed class MainWindowTests
     }
 
     [TestMethod]
+    public void StaleSaveResultQueuedOnDispatcherNeverOverwritesNewerSelectionNotice()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var secondSaveEntered = new ManualResetEventSlim(false);
+            var secondSaveRelease = new ManualResetEventSlim(false);
+            int callNo = 0;
+
+            var store = new BlockingAppSettingsStore(data =>
+            {
+                int n = Interlocked.Increment(ref callNo);
+                if (n == 1)
+                    throw new IOException("first save fails");
+                if (n == 2)
+                {
+                    secondSaveEntered.Set();
+                    secondSaveRelease.Wait();
+                }
+            });
+
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            demo.Controller.OpenSettingsOverlay();
+
+            var win = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                powerNotificationRegistrar: null,
+                settingsStore: store);
+            win.StopPollingForTests();
+            win.ForceApplySnapshotForTests();
+
+            try
+            {
+                // 1. First selection (Light) fails and queues a Dispatcher callback (NOT yet pumped).
+                win.SelectThemePreference(ThemePreference.Light);
+                Assert.IsTrue(win.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+
+                // 2. Before Dispatcher processes the stale failure, user selects Dark (save #2 is in-flight).
+                win.SelectThemePreference(ThemePreference.Dark);
+                Assert.IsTrue(secondSaveEntered.Wait(5_000));
+
+                // 3. Now Dispatcher runs the queued stale failure callback from Light!
+                //    Because Dark is now the active selection, the stale failure MUST NOT appear.
+                StaTestRunner.PumpDispatcher();
+                Assert.IsNull(win.ThemeSaveErrorNoticeForTests, "Stale failure from an older selection must not show after a newer selection.");
+                Assert.AreEqual(Visibility.Collapsed, win.OverlayThemeErrorBannerForTests!.Visibility);
+            }
+            finally
+            {
+                secondSaveRelease.Set();
+            }
+
+            Assert.IsTrue(win.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+            StaTestRunner.PumpDispatcher();
+            Assert.IsNull(win.ThemeSaveErrorNoticeForTests);
+
+            // 4. Reverse direction: after a newer failing selection displays its error, a stale success from an older generation MUST NOT clear it!
+            int callNo2 = 0;
+            var failOnSecond = new BlockingAppSettingsStore(_ =>
+            {
+                if (Interlocked.Increment(ref callNo2) == 2)
+                    throw new IOException("second save fails");
+            });
+
+            var win2 = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                powerNotificationRegistrar: null,
+                settingsStore: failOnSecond);
+            win2.StopPollingForTests();
+            win2.ForceApplySnapshotForTests();
+
+            win2.SelectThemePreference(ThemePreference.Light); // gen 1 -> succeeds
+            Assert.IsTrue(win2.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+            StaTestRunner.PumpDispatcher();
+
+            win2.SelectThemePreference(ThemePreference.Dark); // gen 2 -> fails
+            Assert.IsTrue(win2.WaitForSettingsSave(TimeSpan.FromSeconds(5)));
+            StaTestRunner.PumpDispatcher();
+            Assert.IsNotNull(win2.ThemeSaveErrorNoticeForTests);
+            Assert.AreEqual(Visibility.Visible, win2.OverlayThemeErrorBannerForTests!.Visibility);
+
+            // Simulate delayed stale success for gen 1 arriving after gen 2's error is shown.
+            win2.ApplySettingsSaveResult(generation: 1, succeeded: true);
+            Assert.IsNotNull(win2.ThemeSaveErrorNoticeForTests, "Stale success from an older generation must not clear a newer failure notice.");
+            Assert.AreEqual(Visibility.Visible, win2.OverlayThemeErrorBannerForTests!.Visibility);
+
+            win2.Close();
+            win.Close();
+        });
+    }
+
+    [TestMethod]
     public void MenuActualTemplateRenderingHighlightSubmenuLongListScrollAndEmergencyStop()
     {
         StaTestRunner.Run(() =>
