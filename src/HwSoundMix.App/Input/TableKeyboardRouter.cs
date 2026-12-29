@@ -13,6 +13,7 @@ internal enum FocusedUiKind
     AddSourceButton,
     AddDestinationButton,
     OverlayAutoReduceToggle,
+    OverlayThemeOption,
     OverlayOther,
     HeaderControl,
     FooterControl,
@@ -29,6 +30,7 @@ internal enum RoutedKeyActionKind
     CloseOverlay,
     MoveOverlayTab,
     ToggleOverlayAutoReduce,
+    SelectOverlayThemeOption,
     Undo,
     MoveTableFocus,
     OpenHeaderMenu,
@@ -119,6 +121,27 @@ internal static class TableKeyboardRouter
                 return isRepeat
                     ? RoutedKeyAction.Swallow
                     : new RoutedKeyAction(RoutedKeyActionKind.ToggleOverlayAutoReduce);
+            }
+
+            // Theme mode radio group in Settings: Arrow/Home/End move and select; Space/Enter confirm; repeat swallowed.
+            if (overlayKind == OverlayKind.Settings && actualFocus.Kind == FocusedUiKind.OverlayThemeOption)
+            {
+                int cur = Math.Clamp(actualFocus.PrimaryId, 0, 2);
+                int? next = key switch
+                {
+                    Key.Left or Key.Up => (cur + 2) % 3,
+                    Key.Right or Key.Down => (cur + 1) % 3,
+                    Key.Home => 0,
+                    Key.End => 2,
+                    Key.Space or Key.Enter => cur,
+                    _ => null
+                };
+                if (next is int targetIdx)
+                {
+                    return isRepeat
+                        ? RoutedKeyAction.Swallow
+                        : new RoutedKeyAction(RoutedKeyActionKind.SelectOverlayThemeOption, TargetPrimaryId: targetIdx);
+                }
             }
 
             // All table shortcuts are blocked while an overlay is open.

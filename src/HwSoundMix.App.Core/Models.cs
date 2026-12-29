@@ -45,6 +45,7 @@ public enum FocusArea
     OverlayRefreshButton,
     OverlayCloseButton,
     OverlayAutoReduceToggle,
+    OverlayThemeGroup,
     StopSendingButton,
     StopAllButton,
     ReturnToStoppedButton

@@ -886,6 +886,7 @@ public sealed partial class AppController
         if (overlayKind == OverlayKind.Settings)
         {
             ring.Add(new FocusTarget(FocusArea.OverlayAutoReduceToggle));
+            ring.Add(new FocusTarget(FocusArea.OverlayThemeGroup));
             ring.Add(new FocusTarget(FocusArea.OverlayCloseButton));
         }
         else if (overlayKind != OverlayKind.None)

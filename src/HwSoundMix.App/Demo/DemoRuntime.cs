@@ -14,27 +14,31 @@ internal sealed class DemoRuntime : IDisposable
 {
     public const string DemoBannerText = "見本モード（マイクもアプリも使っていません）";
 
-    private readonly string tempPresetDir;
+    private readonly string tempRootDir;
     private readonly DemoCaptureFactory captureFactory;
     private readonly DemoOutputFactory outputFactory;
     private readonly DemoSourceCatalog sourceCatalog;
     private readonly DemoDestinationCatalog destinationCatalog;
     private readonly LocalFilePresetStore presetStore;
+    private readonly LocalFileAppSettingsStore settingsStore;
 
     public AppController Controller { get; }
     public DemoCaptureFactory Captures => captureFactory;
     public DemoOutputFactory Outputs => outputFactory;
     public DemoSourceCatalog SourceCatalog => sourceCatalog;
     public DemoDestinationCatalog DestinationCatalog => destinationCatalog;
+    public IAppSettingsStore SettingsStore => settingsStore;
+    public string TempRootDirForTests => tempRootDir;
 
     public DemoRuntime(bool populateMockLayout = true, bool autoFeedAudio = true)
     {
-        tempPresetDir = Path.Combine(Path.GetTempPath(), "HwSoundMix-demo", Guid.NewGuid().ToString("N"));
+        tempRootDir = Path.Combine(Path.GetTempPath(), "HwSoundMix-demo", Guid.NewGuid().ToString("N"));
         captureFactory = new DemoCaptureFactory(autoFeedAudio);
         outputFactory = new DemoOutputFactory();
         sourceCatalog = new DemoSourceCatalog();
         destinationCatalog = new DemoDestinationCatalog();
-        presetStore = new LocalFilePresetStore(tempPresetDir);
+        presetStore = new LocalFilePresetStore(Path.Combine(tempRootDir, "presets"));
+        settingsStore = new LocalFileAppSettingsStore(Path.Combine(tempRootDir, "settings.json"));
 
         Controller = new AppController(
             captureFactory,
@@ -121,8 +125,8 @@ internal sealed class DemoRuntime : IDisposable
         Controller.Dispose();
         try
         {
-            if (Directory.Exists(tempPresetDir))
-                Directory.Delete(tempPresetDir, recursive: true);
+            if (Directory.Exists(tempRootDir))
+                Directory.Delete(tempRootDir, recursive: true);
         }
         catch
         {
