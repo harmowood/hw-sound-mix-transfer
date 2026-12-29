@@ -11,6 +11,13 @@ public sealed class MixEngine : IDisposable
     private readonly Mixer mixer = new(MixFormat.MaxSources, MixFormat.MaxOutputs);
     private readonly float[] inputBuffer = new float[MixFormat.MaxSources * MixFormat.BlockFrames];
     private readonly float[] outputBuffer = new float[MixFormat.MaxOutputs * MixFormat.BlockFrames];
+    private readonly QueueReadResult[] sourceReads = new QueueReadResult[MixFormat.MaxSources];
+    private readonly bool[] outputAdopted = new bool[MixFormat.MaxOutputs];
+    private readonly bool[] activeOutputs = new bool[MixFormat.MaxOutputs];
+    private readonly bool[] hasBoundary = new bool[MixFormat.MaxSources * MixFormat.MaxOutputs];
+    private readonly int[] boundarySession = new int[MixFormat.MaxSources * MixFormat.MaxOutputs];
+    private readonly long[] boundaryPosition = new long[MixFormat.MaxSources * MixFormat.MaxOutputs];
+    private readonly int[] sourceSkipFrames = new int[MixFormat.MaxSources * MixFormat.MaxOutputs];
     private readonly int[] appliedOutputGen = new int[MixFormat.MaxOutputs];
     private readonly long[] sourcePeakState = new long[MixFormat.MaxSources];
     private readonly long[] outputPeakState = new long[MixFormat.MaxOutputs];
@@ -23,6 +30,8 @@ public sealed class MixEngine : IDisposable
     private readonly Action? onAddOutputBeforePlanSwap;
     private readonly Action? onAfterPlanApply;
     private readonly Action? onAfterReadPlan;
+    private readonly Action? onBeforeAdoptCommit;
+    private readonly IMixEngineOutputObserver? outputObserver;
 
     private MixSettings currentSettings = new(MixFormat.MaxSources, MixFormat.MaxOutputs);
     private EnginePlan currentPlan;
@@ -55,7 +64,9 @@ public sealed class MixEngine : IDisposable
         Action? onFailAfterMark = null,
         Action? onAddOutputBeforePlanSwap = null,
         Action? onAfterPlanApply = null,
-        Action? onAfterReadPlan = null)
+        Action? onAfterReadPlan = null,
+        IMixEngineOutputObserver? outputObserver = null,
+        Action? onBeforeAdoptCommit = null)
     {
         this.timerFactory = timerFactory;
         this.stopTimeout = stopTimeout ?? DefaultStopTimeout;
@@ -64,6 +75,8 @@ public sealed class MixEngine : IDisposable
         this.onAddOutputBeforePlanSwap = onAddOutputBeforePlanSwap;
         this.onAfterPlanApply = onAfterPlanApply;
         this.onAfterReadPlan = onAfterReadPlan;
+        this.outputObserver = outputObserver;
+        this.onBeforeAdoptCommit = onBeforeAdoptCommit;
         currentPlan = BuildPlan();
     }
 
@@ -133,8 +146,17 @@ public sealed class MixEngine : IDisposable
         }
     }
 
-    public OutputId AddOutput(AudioQueue queue)
+    public OutputId AddOutput(AudioQueue queue) => AddOutputCore(queue, startFlag: null);
+
+    public OutputId AddOutput(AudioQueue queue, OutputStartFlag startFlag)
     {
+        ArgumentNullException.ThrowIfNull(startFlag);
+        return AddOutputCore(queue, startFlag);
+    }
+
+    private OutputId AddOutputCore(AudioQueue queue, OutputStartFlag? startFlag)
+    {
+        OutputId id;
         lock (opLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -146,6 +168,9 @@ public sealed class MixEngine : IDisposable
             if (slot < 0)
                 throw new InvalidOperationException("No free output slots available.");
 
+            if (startFlag is not null && !startFlag.TryBind())
+                throw new ArgumentException("OutputStartFlag has already been registered.", nameof(startFlag));
+
             bool shouldStart;
             lock (statusLock)
                 shouldStart = state == EngineState.Running && !failedMark;
@@ -154,7 +179,7 @@ public sealed class MixEngine : IDisposable
             onAddOutputBeforePlanSwap?.Invoke();
 
             int gen = ++nextOutputGeneration;
-            outputSlots[slot] = new OutputSlot(queue, gen, session);
+            outputSlots[slot] = new OutputSlot(queue, gen, session, startFlag);
             currentSettings = ClearOutputRoutes(currentSettings, slot);
             EnginePlan newPlan = BuildPlan();
 
@@ -166,26 +191,37 @@ public sealed class MixEngine : IDisposable
             }
 
             if (needStop)
+            {
+                startFlag?.Expire();
                 queue.Stop();
+            }
 
-            return new OutputId(slot, gen);
+            id = new OutputId(slot, gen);
         }
+
+        outputObserver?.OnOutputAdded(this, queue, id);
+        return id;
     }
 
     public void RemoveOutput(OutputId output)
     {
+        outputObserver?.OnRemoveOutputEntered(this, output);
+
         lock (opLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             ThrowIfPoisoned();
             ValidateOutput(output);
 
-            AudioQueue queue = outputSlots[output.Slot].Queue!;
+            OutputSlot removed = outputSlots[output.Slot];
             outputSlots[output.Slot] = default;
             currentSettings = ClearOutputRoutes(currentSettings, output.Slot);
             PublishPlan(BuildPlan());
-            queue.Stop();
+            removed.StartFlag?.Expire();
+            removed.Queue!.Stop();
         }
+
+        outputObserver?.OnOutputRemoved(this, output);
     }
 
     public Route GetRoute(SourceId source, OutputId output)
@@ -357,6 +393,13 @@ public sealed class MixEngine : IDisposable
             mixer.Reset();
             mixer.Apply(currentSettings);
             Array.Clear(inputBuffer);
+            Array.Clear(sourceReads);
+            Array.Clear(outputAdopted);
+            Array.Clear(activeOutputs);
+            Array.Clear(hasBoundary);
+            Array.Clear(boundarySession);
+            Array.Clear(boundaryPosition);
+            Array.Clear(sourceSkipFrames);
 
             for (int s = 0; s < MixFormat.MaxSources; s++)
             {
@@ -372,7 +415,9 @@ public sealed class MixEngine : IDisposable
                     outputSlots[o] = outputSlots[o] with { Session = session };
                 }
 
-                Volatile.Write(ref appliedOutputGen[o], outputSlots[o].Generation);
+                bool immediate = outputSlots[o].Queue is not null && outputSlots[o].StartFlag is null;
+                outputAdopted[o] = immediate;
+                Volatile.Write(ref appliedOutputGen[o], immediate ? outputSlots[o].Generation : 0);
                 Interlocked.Exchange(ref outputPeakState[o], PackPeak(outputSlots[o].Generation, 0));
             }
 
@@ -430,7 +475,10 @@ public sealed class MixEngine : IDisposable
     private void StopLocked(bool throwOnTimeout)
     {
         for (int o = 0; o < MixFormat.MaxOutputs; o++)
+        {
+            outputSlots[o].StartFlag?.Expire();
             outputSlots[o].Queue?.Stop();
+        }
 
         lock (statusLock)
         {
@@ -530,27 +578,31 @@ public sealed class MixEngine : IDisposable
                         plan.Sources[s].Queue?.Flush();
                 }
 
+                AdoptSignaledOutputs(plan);
+
                 for (int s = 0; s < MixFormat.MaxSources; s++)
                 {
                     SourceSlot srcSlot = plan.Sources[s];
                     Span<float> slice = inputBuffer.AsSpan(s * MixFormat.BlockFrames, MixFormat.BlockFrames);
                     if (srcSlot.Queue is not null)
                     {
-                        srcSlot.Queue.Read(slice);
+                        sourceReads[s] = srcSlot.Queue.ReadWithInfo(slice);
                         RecordPeak(sourcePeakState, s, srcSlot.Generation, ComputeSanitizedPeak(slice));
                     }
                     else
                     {
+                        sourceReads[s] = default;
                         slice.Clear();
                     }
                 }
 
-                mixer.Process(inputBuffer, outputBuffer);
+                PrepareOutputMasks(plan);
+                mixer.Process(inputBuffer, outputBuffer, activeOutputs, sourceSkipFrames);
 
                 for (int o = 0; o < MixFormat.MaxOutputs; o++)
                 {
                     OutputSlot outSlot = plan.Outputs[o];
-                    if (outSlot.Queue is not null)
+                    if (activeOutputs[o] && outSlot.Queue is not null)
                     {
                         Span<float> outSlice = outputBuffer.AsSpan(o * MixFormat.BlockFrames, MixFormat.BlockFrames);
                         outSlot.Queue.Write(outSlot.Session, outSlice);
@@ -589,6 +641,7 @@ public sealed class MixEngine : IDisposable
             {
                 mixer.ResetSource(s);
                 next.Sources[s].Queue?.Flush();
+                ClearSourceBoundaries(s);
                 Interlocked.Exchange(ref sourcePeakState[s], PackPeak(next.Sources[s].Generation, 0));
             }
         }
@@ -598,12 +651,148 @@ public sealed class MixEngine : IDisposable
             if (prev.Outputs[o].Generation != next.Outputs[o].Generation)
             {
                 mixer.ResetOutput(o);
-                Volatile.Write(ref appliedOutputGen[o], next.Outputs[o].Generation);
+                ClearOutputBoundaries(o);
+                bool immediate = next.Outputs[o].Queue is not null && next.Outputs[o].StartFlag is null;
+                outputAdopted[o] = immediate;
+                Volatile.Write(ref appliedOutputGen[o], immediate ? next.Outputs[o].Generation : 0);
                 Interlocked.Exchange(ref outputPeakState[o], PackPeak(next.Outputs[o].Generation, 0));
             }
         }
 
         mixer.Apply(next.Settings);
+    }
+
+    private void AdoptSignaledOutputs(EnginePlan plan)
+    {
+        for (int o = 0; o < MixFormat.MaxOutputs; o++)
+        {
+            OutputSlot outSlot = plan.Outputs[o];
+            if (outSlot.Queue is null || outSlot.StartFlag is not { } flag || outputAdopted[o])
+                continue;
+
+            if (!flag.TryBeginAdopt())
+                continue;
+
+            mixer.ResetOutput(o);
+            Interlocked.Exchange(ref outputPeakState[o], PackPeak(outSlot.Generation, 0));
+            RecordOutputBoundaries(plan, o);
+            onBeforeAdoptCommit?.Invoke();
+
+            if (!flag.TryCommitAdopt())
+            {
+                ClearOutputBoundaries(o);
+                outputAdopted[o] = false;
+                Volatile.Write(ref appliedOutputGen[o], 0);
+                Interlocked.Exchange(ref outputPeakState[o], PackPeak(outSlot.Generation, 0));
+                continue;
+            }
+
+            outputAdopted[o] = true;
+            Volatile.Write(ref appliedOutputGen[o], outSlot.Generation);
+        }
+    }
+
+    private void RecordOutputBoundaries(EnginePlan plan, int output)
+    {
+        for (int s = 0; s < MixFormat.MaxSources; s++)
+        {
+            int index = s * MixFormat.MaxOutputs + output;
+            if (plan.Sources[s].Queue is { } srcQueue)
+            {
+                QueuePosition pos = srcQueue.Position;
+                hasBoundary[index] = true;
+                boundarySession[index] = pos.Session;
+                boundaryPosition[index] = pos.WritePosition;
+            }
+            else
+            {
+                hasBoundary[index] = false;
+                boundarySession[index] = 0;
+                boundaryPosition[index] = 0;
+            }
+        }
+    }
+
+    private void ClearSourceBoundaries(int source)
+    {
+        int rowStart = source * MixFormat.MaxOutputs;
+        for (int o = 0; o < MixFormat.MaxOutputs; o++)
+        {
+            int index = rowStart + o;
+            hasBoundary[index] = false;
+            boundarySession[index] = 0;
+            boundaryPosition[index] = 0;
+            sourceSkipFrames[index] = 0;
+        }
+    }
+
+    private void ClearOutputBoundaries(int output)
+    {
+        for (int s = 0; s < MixFormat.MaxSources; s++)
+        {
+            int index = s * MixFormat.MaxOutputs + output;
+            hasBoundary[index] = false;
+            boundarySession[index] = 0;
+            boundaryPosition[index] = 0;
+            sourceSkipFrames[index] = 0;
+        }
+    }
+
+    private void PrepareOutputMasks(EnginePlan plan)
+    {
+        for (int o = 0; o < MixFormat.MaxOutputs; o++)
+        {
+            OutputSlot outSlot = plan.Outputs[o];
+            bool active = outSlot.Queue is not null && (outSlot.StartFlag is null || outputAdopted[o]);
+            activeOutputs[o] = active;
+            if (!active)
+                continue;
+
+            for (int s = 0; s < MixFormat.MaxSources; s++)
+            {
+                int index = s * MixFormat.MaxOutputs + o;
+                if (!hasBoundary[index])
+                {
+                    sourceSkipFrames[index] = 0;
+                    continue;
+                }
+
+                QueueReadResult read = sourceReads[s];
+                if (read.Session != boundarySession[index])
+                {
+                    hasBoundary[index] = false;
+                    sourceSkipFrames[index] = 0;
+                    continue;
+                }
+
+                if (read.RealFrames == 0)
+                {
+                    sourceSkipFrames[index] = MixFormat.BlockFrames;
+                    continue;
+                }
+
+                long boundary = boundaryPosition[index];
+                if (read.StartPosition >= boundary)
+                {
+                    hasBoundary[index] = false;
+                    sourceSkipFrames[index] = 0;
+                    continue;
+                }
+
+                long remaining = boundary - read.StartPosition;
+                if (remaining >= read.RealFrames)
+                {
+                    sourceSkipFrames[index] = MixFormat.BlockFrames;
+                    if (remaining == read.RealFrames)
+                        hasBoundary[index] = false;
+                }
+                else
+                {
+                    sourceSkipFrames[index] = (int)remaining;
+                    hasBoundary[index] = false;
+                }
+            }
+        }
     }
 
     private void FailWorker(int hr)
@@ -618,7 +807,10 @@ public sealed class MixEngine : IDisposable
         onFailAfterMark?.Invoke();
 
         for (int o = 0; o < MixFormat.MaxOutputs; o++)
+        {
+            latestPlan.Outputs[o].StartFlag?.Expire();
             latestPlan.Outputs[o].Queue?.Stop();
+        }
 
         lock (statusLock)
         {
@@ -807,7 +999,7 @@ public sealed class MixEngine : IDisposable
         OperatingSystem.IsWindows() ? new WindowsEngineTimer() : new PortableEngineTimer();
 
     private readonly record struct SourceSlot(AudioQueue? Queue, int Generation);
-    private readonly record struct OutputSlot(AudioQueue? Queue, int Generation, int Session);
+    private readonly record struct OutputSlot(AudioQueue? Queue, int Generation, int Session, OutputStartFlag? StartFlag);
 
     private sealed class EnginePlan(SourceSlot[] sources, OutputSlot[] outputs, MixSettings settings)
     {
