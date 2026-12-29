@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using static HwSoundMix.M3.Acceptance.Tests.RecoveryPresetTests;
 
 namespace HwSoundMix.M3.Acceptance.Tests;
@@ -25,6 +27,7 @@ public sealed class PresetFileTests
         var writer = Task.Run(() =>
         {
             Await(ready);
+            int successes = 0;
             string previous = Legacy;
             for (int i = 0; i < 20; i++)
             {
@@ -33,6 +36,7 @@ public sealed class PresetFileTests
                 {
                     store.WriteJsonAtomic(Name, next);
                     previous = next;
+                    successes++;
                 }
                 catch (Exception e) when (OperatingSystem.IsWindows() &&
                     e is UnauthorizedAccessException or IOException)
@@ -41,6 +45,7 @@ public sealed class PresetFileTests
                     Assert.AreEqual(previous, store.ReadJson(Name));
                 }
             }
+            Assert.IsGreaterThan(0, successes, "No concurrent replacement succeeded");
         });
         try
         {
@@ -48,10 +53,12 @@ public sealed class PresetFileTests
             do
             {
                 // Allow replacement while the reader holds the old file open on Windows.
-                using var stream = File.Open(Target, FileMode.Open, FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                string observed = reader.ReadToEnd();
+                string observed;
+                using (var stream = File.Open(Target, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream))
+                    observed = reader.ReadToEnd();
+                Thread.Yield();
                 Assert.IsTrue(observed == Legacy || observed == updated, $"Unexpected length {observed.Length}");
             }
             while (!writer.IsCompleted);
@@ -91,60 +98,99 @@ public sealed class PresetFileTests
     }
 
     private const int Padding = 16 * 1024 * 1024;
+    private static string NextPreset => Legacy.Replace(":75", ":150").Insert(1, new string(' ', Padding));
 
     // VSTest loads the assembly directly. Only the separately launched writer enters Main.
     public static int Main(string[] args)
     {
         if (args is not ["--write-presets", var path]) return 1;
         var store = new LocalFilePresetStore(path);
-        string next = Legacy.Replace(":75", ":150").Insert(1, new string(' ', Padding));
+        string next = NextPreset;
         var timer = Stopwatch.StartNew();
-        while (timer.Elapsed < TimeSpan.FromSeconds(15))
-        {
-            store.WriteJsonAtomic(Name, Legacy);
-            Console.WriteLine("ready");
+        while (timer.Elapsed < TimeSpan.FromSeconds(10))
             store.WriteJsonAtomic(Name, next);
-        }
         return 2;
+    }
+
+    private static string DotnetHost()
+    {
+        string exe = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        string? host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+        if (File.Exists(host)) return host;
+        if (Environment.ProcessPath is { } process &&
+            Path.GetFileName(process).Equals(exe, StringComparison.OrdinalIgnoreCase)) return process;
+        if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { } root &&
+            File.Exists(Path.Combine(root, exe))) return Path.Combine(root, exe);
+        return exe;
+    }
+
+    // Directory entries on Windows can report zero until close. Query metadata only,
+    // without requesting read access to the exclusively opened staging file.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+    private static long CurrentLength(FileInfo file)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            try { return file.Length; }
+            catch (FileNotFoundException) { return -1; } // Already renamed.
+        }
+        using var handle = CreateFileW(file.FullName, 0, FileShare.ReadWrite | FileShare.Delete,
+            IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+        return handle.IsInvalid ? -1 : RandomAccess.GetLength(handle);
     }
 
     [TestMethod]
     public async Task InterruptedWriteRestoresPreviousPreset()
     {
-        Store.WriteJsonAtomic(Name, Legacy);
-        byte[] before = File.ReadAllBytes(Target);
-        var start = new ProcessStartInfo("dotnet")
+        var start = new ProcessStartInfo(DotnetHost())
         {
             UseShellExecute = false,
-            RedirectStandardOutput = true,
             ArgumentList = { typeof(PresetFileTests).Assembly.Location, "--write-presets", folder.FullName }
         };
-        using var child = Process.Start(start)!;
-        try
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            Assert.AreEqual("ready", await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)));
-            // The design requires staging under a separate name. Ignore its naming convention.
-            var timer = Stopwatch.StartNew();
-            while (folder.GetFiles().All(f => f.FullName == Target))
+            Store.WriteJsonAtomic(Name, Legacy);
+            byte[] before = File.ReadAllBytes(Target);
+            using var child = Process.Start(start)!;
+            FileInfo? staged = null;
+            try
             {
-                Assert.IsFalse(child.HasExited, "Writer exited before interruption");
-                Assert.IsLessThan(TimeSpan.FromSeconds(10), timer.Elapsed);
-                Thread.Yield();
+                var timer = Stopwatch.StartNew();
+                while (timer.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Assert.IsFalse(child.HasExited, "Writer exited before interruption");
+                    staged = folder.GetFiles().FirstOrDefault(f =>
+                        f.FullName != Target && CurrentLength(f) is > 0 and < Padding);
+                    if (staged != null) break;
+                    Thread.Yield();
+                }
             }
-            // Directory metadata can show zero length until close on Windows.
-            Thread.Sleep(2);
-        }
-        finally
-        {
-            if (!child.HasExited) child.Kill();
-            Assert.IsTrue(child.WaitForExit(5000));
-        }
+            finally
+            {
+                if (!child.HasExited) child.Kill();
+                Assert.IsTrue(child.WaitForExit(5000));
+            }
 
-        var partial = folder.GetFiles().Single(f => f.FullName != Target);
-        Assert.IsGreaterThan(0L, partial.Length);
-        Assert.IsLessThan((long)Padding, partial.Length);
-        CollectionAssert.AreEqual(before, File.ReadAllBytes(Target));
-        await CheckRestart();
+            // If scheduling allowed a full replacement, verify it before retrying.
+            if (new FileInfo(Target).Length != before.Length)
+                Assert.AreEqual(NextPreset, Store.ReadJson(Name));
+            else
+            {
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(Target));
+                staged?.Refresh();
+                if (staged is { Exists: true, Length: > 0 and < Padding })
+                {
+                    await CheckRestart();
+                    return;
+                }
+            }
+            foreach (var file in folder.GetFiles().Where(f => f.FullName != Target))
+                file.Delete();
+        }
+        Assert.Fail("Could not interrupt a partial write in three attempts");
     }
 
     [TestMethod]

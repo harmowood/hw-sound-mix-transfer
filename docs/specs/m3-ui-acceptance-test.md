@@ -54,13 +54,13 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 
 [#59](https://github.com/harmowood/hw-sound-mix-transfer/issues/59) の[追加テスト](../../tests/HwSoundMix.M3.Acceptance.Tests/PresetFileTests.cs)は、テストごとに一時フォルダーを作り、実際の `LocalFilePresetStore` を使う。終了時にフォルダーごと削除する。取得、出力、録音には試験用の部品を使う。
 
-2026-12-29、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `a7fbcba`。追加6件を含む全670件が3回連続で合格した（各33〜41秒）。同じWindows環境で `dotnet test HwSoundMix.Linux.slnf --no-build` も650件すべて合格した。Linux上での実行と電源断時の復旧は未確認。
+2026-12-29、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `6762433` にレビュー対応を加えて検証した。PATH から `dotnet` を外し、強制終了のテストだけを20回連続で実行してすべて合格した。追加6件を含む全670件も3回連続で合格した（各36〜53秒）。同じWindows環境で `dotnet test HwSoundMix.Linux.slnf --no-build` も650件すべて合格した。Linux上での実行と電源断時の復旧は未確認。
 
 | テスト | 確認したこと |
 | --- | --- |
-| `ReadersSeeOnlyCompleteVersions` | 2種類の設定を交互に保存し、並行して読んだ内容が常にどちらかの全文と一致。Windows で読み取り中に置換を拒否された場合は前の全文が残る |
+| `ReadersSeeOnlyCompleteVersions` | 2種類の設定を交互に保存し、並行読み取り中に1回以上の置換が成功し、読んだ内容が常にどちらかの全文と一致。Windows で読み取り中に置換を拒否された場合は前の全文が残る |
 | `WindowsDeniedReplaceKeepsLiveSettings`（Windows のみ） | ファイルを開いて置換を拒否させると通知が出て、設定と送信を維持。元のファイルはバイト単位で一致 |
-| `InterruptedWriteRestoresPreviousPreset` | 子プロセスで通常の設定と空白を16 MiB加えた別の設定を繰り返し保存。別名ファイルの出現後にその子だけを強制終了し、書きかけのファイルと元の設定の全バイトを確認。新しいコントローラーで元の音量75%、ミュート解除、ロックを復元 |
+| `InterruptedWriteRestoresPreviousPreset` | 親が元の設定を保存し、子が音量を変更して空白を16 MiB加えた設定だけを繰り返し保存。別名ファイルが0バイト超・16 MiB未満の時点で子だけを強制終了し、終了後も書きかけで元の設定が全バイト一致することを確認。置換が先に完了した場合は新版の全文を照合して再試行（最大3回の試行）。新しいコントローラーで元の音量75%、ミュート解除、ロックを復元 |
 | `CorruptFileStopsAllAndPreservesBytes`（2件） | 送信中に途切れたJSON、ミュート欠落を読み込むと取得・出力・録音が停止。空の表と通知を確認し、破損ファイルはバイト単位で一致 |
 | `ExistingPresetStartsSilent` | 保存済みの設定を一覧に表示し、明示的に読み込んだ後も取得元と送り先の生成が0件 |
 
