@@ -354,7 +354,8 @@ public sealed class VirtualMicOutputPr4Tests
         int writesBeforeChange = mic.WriteCount;
         waiter.ReleaseOne(advanceMs: 10);
 
-        Assert.IsTrue(SpinWait.SpinUntil(() => vmic.Status.State == CaptureState.Lost, TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(SpinWait.SpinUntil(() => !vmic.HasActiveWorker, TimeSpan.FromSeconds(5)));
+        Assert.AreEqual(CaptureState.Lost, vmic.Status.State);
         Assert.AreEqual(writesBeforeChange + 1, mic.WriteCount, "Must not retry on the new generation.");
         Assert.IsTrue(mic.Closed);
         Assert.IsFalse(mic.SeenWriteGenerations.Contains(43u), "Must never send WRITE with generation 43.");
@@ -1026,6 +1027,236 @@ public sealed class VirtualMicOutputPr4Tests
 
         Assert.AreEqual(1_005, cycles);
         Assert.AreEqual(0L, allocAfter - allocBefore, "Steady-state replenishment over 1,000 blocks must allocate 0 bytes.");
+    }
+
+    [TestMethod]
+    [DataRow(false)] // capturing=0 during STATUS while StopSend cancels
+    [DataRow(true)]  // generation changed during STATUS while StopSend cancels
+    public void ReviewFix1_StopSendConcurrentWithCaptureLossRecordsLostAndBlocksReconnectUntilReselect(bool generationChanged)
+    {
+        var clock = new FakeClock();
+        var timer = new FakeEngineTimer();
+        var waiter = new StepWaiter(clock, pauseEachWait: true);
+        var enteredStatus = new ManualResetEventSlim(false);
+        var releaseStatus = new ManualResetEventSlim(false);
+        var initialDone = new ManualResetEventSlim(false);
+        int openCount = 0;
+
+        var dos = new FixedDosQuery(new DosDeviceQueryResult(DosDeviceQueryStatus.Found, DestinationValidator.VirtualMicDosTarget));
+        var vmicInfo = new OutputDeviceInfo(
+            DestinationValidator.VirtualMicDeviceId, DestinationValidator.VirtualMicDisplayName, DestinationKind.VirtualMic, false);
+
+        VirtualMicOutput? firstOutput = null;
+        ScriptedMicDevice? firstMic = null;
+
+        var factory = new DelegateOutputFactory(
+            createVirtualMic: id =>
+            {
+                int n = Interlocked.Increment(ref openCount);
+                if (n == 1)
+                {
+                    firstMic = new ScriptedMicDevice
+                    {
+                        Capturing = true,
+                        Generation = 10,
+                        BeforeControl = cmd =>
+                        {
+                            if (cmd == CmdStatus)
+                            {
+                                enteredStatus.Set();
+                                releaseStatus.Wait();
+                                if (generationChanged)
+                                    firstMic!.Generation = 11;
+                                else
+                                    firstMic!.Capturing = false;
+                                firstMic!.Queued = 0;
+                            }
+                        }
+                    };
+                    firstOutput = new VirtualMicOutput(id, dos, () => firstMic, clock, waiter)
+                    {
+                        OnAfterInitialSilence = () => initialDone.Set()
+                    };
+                    return firstOutput;
+                }
+
+                return new VirtualMicOutput(id, dos, () => new ScriptedMicDevice { Capturing = true, Generation = 20 }, clock, new StepWaiter(clock, pauseEachWait: true));
+            },
+            createEar: _ => new SimpleEarOutput(clock));
+
+        using var controller = new AppController(
+            () => new MixEngine(() => timer),
+            new FakeCaptureFactory(),
+            factory,
+            new FakeSourceCatalog(),
+            new FakeDestinationCatalog(),
+            new InMemoryPresetStore(),
+            clock);
+
+        int vmicId = controller.AddDestination(vmicInfo).ExistingId!.Value;
+
+        try
+        {
+            controller.StartSend();
+            Assert.IsTrue(initialDone.Wait(TimeSpan.FromSeconds(5)));
+            Assert.IsTrue(waiter.WaitUntilBlocked(1, TimeSpan.FromSeconds(5)));
+
+            // Release into STATUS IOCTL and pause there.
+            waiter.ReleaseOne(advanceMs: 10);
+            Assert.IsTrue(enteredStatus.Wait(TimeSpan.FromSeconds(5)));
+
+            // Cancel via StopSend() BEFORE STATUS returns capturing=0 / new generation!
+            controller.StopSend();
+            releaseStatus.Set();
+
+            controller.WaitForReconcileIdle();
+            Assert.IsFalse(firstOutput!.HasActiveWorker);
+            Assert.IsTrue(firstMic!.Closed);
+            Assert.AreEqual(CaptureState.Lost, firstOutput.Status.State);
+            Assert.AreEqual(VirtualMicFailureReason.CaptureLost, firstOutput.FailureReason);
+
+            // Column must remain Lost (NeedsReselect) and subsequent StartSend() MUST NOT reconnect without ReselectDestination!
+            DestinationSnapshot snap = controller.GetSnapshot().Destinations.Single(d => d.Id == vmicId);
+            Assert.AreEqual(CaptureState.Lost, snap.RuntimeState);
+            Assert.IsTrue(snap.NeedsReselect);
+
+            controller.StartSend();
+            controller.WaitForReconcileIdle();
+            Assert.AreEqual(1, Volatile.Read(ref openCount), "Lost virtual mic must not reopen on StartSend without reselect.");
+
+            // Only explicit ReselectDestination reopens it.
+            Assert.IsTrue(controller.ReselectDestination(vmicId, vmicInfo).Succeeded);
+            controller.WaitForReconcileIdle();
+            Assert.AreEqual(2, Volatile.Read(ref openCount));
+        }
+        finally
+        {
+            releaseStatus.Set();
+            controller.StopAll();
+            controller.WaitForReconcileIdle();
+        }
+    }
+
+    [TestMethod]
+    public void ReviewFix2_RepeatedPartialAcceptanceDropsOnlyExpiredOldChunkAndKeepsFreshChunk()
+    {
+        var clock = new FakeClock();
+        var waiter = new StepWaiter(clock, pauseEachWait: true);
+        var mic = new ScriptedMicDevice { Capturing = true, Generation = 15 };
+        var dos = new FixedDosQuery(new DosDeviceQueryResult(DosDeviceQueryStatus.Found, DestinationValidator.VirtualMicDosTarget));
+        var initialDone = new ManualResetEventSlim(false);
+        using var output = new VirtualMicOutput(DestinationValidator.VirtualMicDeviceId, dos, () => mic, clock, waiter)
+        {
+            OnAfterInitialSilence = () => initialDone.Set()
+        };
+
+        var permit = new TransferPermit();
+        permit.TryActivate();
+        output.Start(permit);
+        Assert.IsTrue(initialDone.Wait(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(waiter.WaitUntilBlocked(1, TimeSpan.FromSeconds(5)));
+
+        // Seed 2 blocks: Marker A (10_000) then Marker B (20_000), 960 frames total satisfies AudioQueue PrebufferFrames.
+        int session = output.Queue.Start();
+        const short markerA = 10_000;
+        const short markerB = 20_000;
+        output.Queue.Write(session, Enumerable.Repeat(markerA / 32_767f, MixFormat.BlockFrames).ToArray());
+        output.Queue.Write(session, Enumerable.Repeat(markerB / 32_767f, MixFormat.BlockFrames).ToArray());
+
+        // t = 10 ms: consume 480, accept only 100 -> 380 frames of Marker A (@ 10 ms) remain in pending.
+        mic.Consume(480);
+        mic.AcceptLimit = 100;
+        waiter.StepAndWaitBlocked(advanceMs: 10);
+
+        // t = 100 ms (90 ms later, < 100 ms refill gap): consume 480 -> queued = 1440 - 480 + 100 - 480 = 580 -> need = 860.
+        // Sends [380 of A (@ 10 ms), 480 of B (@ 100 ms)]; accept only 100 -> [280 of A (@ 10 ms), 480 of B (@ 100 ms)] remain!
+        mic.Consume(480);
+        mic.AcceptLimit = 100;
+        waiter.StepAndWaitBlocked(advanceMs: 90);
+
+        // Flush queue so any newly read frames would be 0 (making B unmistakable).
+        output.Queue.Flush();
+
+        // t = 110 ms: A is 100 ms old (EXPIRED -> dropped!), B is 10 ms old (FRESH -> kept!).
+        int receivedBefore = mic.Received.Count;
+        mic.Queued = VirtualMicOutput.DefaultTargetQueuedFrames - MixFormat.BlockFrames;
+        mic.AcceptLimit = 4_800;
+        waiter.StepAndWaitBlocked(advanceMs: 10);
+
+        short[] deliveredAt110 = mic.Received.Skip(receivedBefore).ToArray();
+        Assert.HasCount(MixFormat.BlockFrames, deliveredAt110);
+        Assert.IsTrue(deliveredAt110.All(s => s == markerB),
+            "At 110 ms, expired Marker A (100 ms old) must be dropped while fresh Marker B (10 ms old) is delivered intact.");
+
+        Assert.AreEqual(StopOutcome.Succeeded, output.Stop().Outcome);
+    }
+
+    [TestMethod]
+    [DataRow(99, false)]  // carry-derived chunk is 99 ms old -> still delivered
+    [DataRow(100, true)]  // carry-derived chunk is 100 ms old -> dropped, fresh chunk delivered
+    public void ReviewFix2_CarryMovedToPendingPreservesOriginalCreationTimeAndExpiresAt100Ms(int carryAgeMs, bool expectCarryDropped)
+    {
+        var clock = new FakeClock();
+        var waiter = new StepWaiter(clock, pauseEachWait: true);
+        var mic = new ScriptedMicDevice { Capturing = true, Generation = 16 };
+        var dos = new FixedDosQuery(new DosDeviceQueryResult(DosDeviceQueryStatus.Found, DestinationValidator.VirtualMicDosTarget));
+        var initialDone = new ManualResetEventSlim(false);
+        using var output = new VirtualMicOutput(DestinationValidator.VirtualMicDeviceId, dos, () => mic, clock, waiter)
+        {
+            OnAfterInitialSilence = () => initialDone.Set()
+        };
+
+        var permit = new TransferPermit();
+        permit.TryActivate();
+        output.Start(permit);
+        Assert.IsTrue(initialDone.Wait(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(waiter.WaitUntilBlocked(1, TimeSpan.FromSeconds(5)));
+
+        // Seed 2 blocks: Marker A (10_000) then Marker B (20_000).
+        int session = output.Queue.Start();
+        const short markerA = 10_000;
+        const short markerB = 20_000;
+        output.Queue.Write(session, Enumerable.Repeat(markerA / 32_767f, MixFormat.BlockFrames).ToArray());
+        output.Queue.Write(session, Enumerable.Repeat(markerB / 32_767f, MixFormat.BlockFrames).ToArray());
+
+        // t = 10 ms: consume 240 -> reads 480 of A, sends 240, leaves 240 of A in carry (@ 10 ms).
+        mic.Consume(240);
+        mic.AcceptLimit = 4_800;
+        waiter.StepAndWaitBlocked(advanceMs: 10);
+
+        // t = 80 ms (+70 ms): consume 720 -> moves 240 of A (@ 10 ms) from carry + reads 480 of B (@ 80 ms) into pending.
+        // Driver accepts 100 -> [140 of A (@ 10 ms), 480 of B (@ 80 ms)] remain in pending!
+        mic.Consume(720);
+        mic.AcceptLimit = 100;
+        waiter.StepAndWaitBlocked(advanceMs: 70);
+
+        output.Queue.Flush();
+
+        // Advance from t = 80 ms to t = 10 + carryAgeMs (i.e. +29 ms for 99 ms, +30 ms for 100 ms).
+        int deltaMs = (10 + carryAgeMs) - 80;
+        int receivedBefore = mic.Received.Count;
+        mic.Queued = VirtualMicOutput.DefaultTargetQueuedFrames - 620;
+        mic.AcceptLimit = 4_800;
+        waiter.StepAndWaitBlocked(advanceMs: deltaMs);
+
+        short[] delivered = mic.Received.Skip(receivedBefore).ToArray();
+        Assert.HasCount(620, delivered);
+
+        if (!expectCarryDropped)
+        {
+            // At 99 ms: 140 of A (@ 10 ms) followed by 480 of B (@ 80 ms).
+            Assert.IsTrue(delivered.Take(140).All(s => s == markerA), "Carry-derived chunk at 99 ms must still be sent.");
+            Assert.IsTrue(delivered.Skip(140).Take(480).All(s => s == markerB), "Fresh chunk must follow carry-derived chunk.");
+        }
+        else
+        {
+            // At 100 ms: 140 of A (@ 10 ms) DROPPED, so 480 of B (@ 80 ms) sent first (followed by 140 silence from flushed queue).
+            Assert.IsFalse(delivered.Contains(markerA), "Carry-derived chunk at 100 ms must be discarded.");
+            Assert.IsTrue(delivered.Take(480).All(s => s == markerB), "Fresh chunk B (30 ms old) must be sent intact.");
+            Assert.IsTrue(delivered.Skip(480).All(s => s == 0));
+        }
+
+        Assert.AreEqual(StopOutcome.Succeeded, output.Stop().Outcome);
     }
 
     private static void RunToExit(VirtualMicOutput output, out CaptureStatus status, out VirtualMicFailureReason reason)

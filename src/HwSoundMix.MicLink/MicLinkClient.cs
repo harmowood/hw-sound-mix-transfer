@@ -97,9 +97,11 @@ public sealed class MicLinkException : Exception
     public int NativeErrorCode => Error.NativeErrorCode;
     public string UserMessage => Error.GetUserMessage();
     public string Detail => Error.FormatDetail();
+    public override string Message => Error.FormatDetail();
 
+    // Keep construction allocation-free of string formatting on audio threads; format lazily outside audio processing.
     public MicLinkException(MicLinkError error, Exception? innerException = null)
-        : base(error.FormatDetail(), innerException)
+        : base(null, innerException)
     {
         Error = error;
         HResult = error.HResult;

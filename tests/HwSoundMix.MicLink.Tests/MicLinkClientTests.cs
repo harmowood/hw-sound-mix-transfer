@@ -317,4 +317,22 @@ public sealed class MicLinkClientTests
         Assert.AreEqual(0, mic.Polls);
         Assert.AreEqual(0, mic.Writes);
     }
+
+    [TestMethod]
+    public void MicLinkExceptionDefersStringFormattingUntilAccessed()
+    {
+        var err = new MicLinkError(MicLinkErrorKind.VersionMismatch, MicLinkOperation.Connect, 1306);
+        var ex = new MicLinkException(err);
+
+        Assert.AreEqual(err, ex.Error);
+        Assert.AreEqual(MicLinkErrorKind.VersionMismatch, ex.Kind);
+        Assert.AreEqual(MicLinkOperation.Connect, ex.Operation);
+        Assert.AreEqual(1306, ex.NativeErrorCode);
+        Assert.AreEqual(err.HResult, ex.HResult);
+
+        // Lazy formatting outside audio processing produces consistent Detail / Message / UserMessage.
+        Assert.AreEqual("Connect failed (VersionMismatch, error=1306)", ex.Detail);
+        Assert.AreEqual(ex.Detail, ex.Message);
+        Assert.AreEqual("仮想マイクのバージョンが対応していません", ex.UserMessage);
+    }
 }

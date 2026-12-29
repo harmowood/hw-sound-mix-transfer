@@ -60,8 +60,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     private readonly float[] readBlock = new float[MixFormat.BlockFrames];
     private readonly short[] pcmBlock = new short[MixFormat.BlockFrames];
     private readonly short[] carryBuffer = new short[MixFormat.BlockFrames];
-    private readonly short[] pendingBuffer = new short[MicLinkClient.MaxWriteFrames];
-    private readonly short[] writeBuffer = new short[MicLinkClient.MaxWriteFrames];
+    private readonly PendingAudioBuffer pendingBuffer = new(MicLinkClient.MaxWriteFrames);
 
     private VirtualMicFailureReason failureReason;
     private MicLinkError lastMicLinkError;
@@ -370,9 +369,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         int carryCount = 0;
         long carryCreatedTicks = 0;
 
-        int pendingOffset = 0;
-        int pendingCount = 0;
-        long pendingCreatedTicks = 0;
+        pendingBuffer.Clear();
 
         long lastRefillTicks = clock.GetTimestamp();
 
@@ -380,10 +377,10 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         int initialNeed = Math.Min(MicLinkClient.MaxWriteFrames, Math.Max(0, targetQueuedFrames - status.Queued));
         if (initialNeed > 0)
         {
-            writeBuffer.AsSpan(0, initialNeed).Clear();
             long nowTicks = clock.GetTimestamp();
+            pendingBuffer.AppendSilence(initialNeed, nowTicks);
 
-            if (!TryPermittedWrite(context, client, generation, writeBuffer.AsSpan(0, initialNeed), out status))
+            if (!TryPermittedWrite(context, client, generation, pendingBuffer.GetFrontSpan(initialNeed), out status))
                 return;
 
             lastRefillTicks = nowTicks;
@@ -395,14 +392,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                 return;
             }
 
-            if (status.Accepted < initialNeed)
-            {
-                int rem = initialNeed - status.Accepted;
-                writeBuffer.AsSpan(status.Accepted, rem).CopyTo(pendingBuffer.AsSpan(0, rem));
-                pendingOffset = 0;
-                pendingCount = rem;
-                pendingCreatedTicks = nowTicks;
-            }
+            pendingBuffer.ConsumeFront(status.Accepted);
 
             if (UpdateAndCheckStall(status, nowTicks, frequency, ref lastConsumed, ref stallTracking, ref stallStartTicks))
             {
@@ -430,17 +420,18 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                 return;
             }
 
-            if (!context.ShouldContinue())
-                return;
-
             long nowTicks = clock.GetTimestamp();
             UpdateDriverDeltas(context, status, ref hasFirstAccept, ref baselineSilence, ref baselineOverrun);
 
+            // Evaluate capture loss on the retrieved reply BEFORE checking cancellation so concurrent stop + loss records Lost.
             if (!IsSameCapture(status, generation))
             {
                 MarkCaptureLost(context);
                 return;
             }
+
+            if (!context.ShouldContinue())
+                return;
 
             if (UpdateAndCheckStall(status, nowTicks, frequency, ref lastConsumed, ref stallTracking, ref stallStartTicks))
             {
@@ -454,19 +445,14 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                 // If replenishment was interrupted for >= 100 ms, discard carry/pending and flush queue before refilling.
                 if (IsElapsedAtLeastMs(nowTicks - lastRefillTicks, frequency, RefillGapTimeoutMs))
                 {
-                    pendingOffset = 0;
-                    pendingCount = 0;
+                    pendingBuffer.Clear();
                     carryOffset = 0;
                     carryCount = 0;
                     context.Queue.Flush();
                 }
                 else
                 {
-                    if (pendingCount > 0 && IsElapsedAtLeastMs(nowTicks - pendingCreatedTicks, frequency, RefillGapTimeoutMs))
-                    {
-                        pendingOffset = 0;
-                        pendingCount = 0;
-                    }
+                    pendingBuffer.DropExpired(nowTicks, frequency, RefillGapTimeoutMs);
 
                     if (carryCount > 0 && IsElapsedAtLeastMs(nowTicks - carryCreatedTicks, frequency, RefillGapTimeoutMs))
                     {
@@ -475,34 +461,23 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                     }
                 }
 
-                int fromPending = Math.Min(pendingCount, need);
-                int written = 0;
-
-                if (fromPending > 0)
+                if (pendingBuffer.TotalFrames < need && carryCount > 0)
                 {
-                    pendingBuffer.AsSpan(pendingOffset, fromPending).CopyTo(writeBuffer.AsSpan(0, fromPending));
-                    written = fromPending;
-                }
-
-                if (written < need && carryCount > 0)
-                {
-                    int fromCarry = Math.Min(carryCount, need - written);
-                    carryBuffer.AsSpan(carryOffset, fromCarry).CopyTo(writeBuffer.AsSpan(written, fromCarry));
+                    int fromCarry = Math.Min(carryCount, need - pendingBuffer.TotalFrames);
+                    pendingBuffer.Append(carryBuffer.AsSpan(carryOffset, fromCarry), carryCreatedTicks);
                     carryOffset += fromCarry;
                     carryCount -= fromCarry;
                     if (carryCount == 0)
                         carryOffset = 0;
-                    written += fromCarry;
                 }
 
-                while (written < need)
+                while (pendingBuffer.TotalFrames < need)
                 {
                     context.Queue.Read(readBlock);
                     SampleConverter.ToInt16(readBlock, pcmBlock);
 
-                    int take = Math.Min(MixFormat.BlockFrames, need - written);
-                    pcmBlock.AsSpan(0, take).CopyTo(writeBuffer.AsSpan(written, take));
-                    written += take;
+                    int take = Math.Min(MixFormat.BlockFrames, need - pendingBuffer.TotalFrames);
+                    pendingBuffer.Append(pcmBlock.AsSpan(0, take), nowTicks);
 
                     if (take < MixFormat.BlockFrames)
                     {
@@ -514,7 +489,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                     }
                 }
 
-                if (!TryPermittedWrite(context, client, generation, writeBuffer.AsSpan(0, written), out status))
+                if (!TryPermittedWrite(context, client, generation, pendingBuffer.GetFrontSpan(need), out status))
                     return;
 
                 lastRefillTicks = nowTicks;
@@ -526,33 +501,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
                     return;
                 }
 
-                int accepted = status.Accepted;
-                if (fromPending < pendingCount)
-                {
-                    // Pending exceeded need: advance front by accepted only.
-                    pendingOffset += accepted;
-                    pendingCount -= accepted;
-                    if (pendingCount == 0)
-                        pendingOffset = 0;
-                }
-                else
-                {
-                    // All prior pending (if any) was included in writeBuffer[0..fromPending].
-                    int rem = written - accepted;
-                    if (rem == 0)
-                    {
-                        pendingOffset = 0;
-                        pendingCount = 0;
-                    }
-                    else
-                    {
-                        writeBuffer.AsSpan(accepted, rem).CopyTo(pendingBuffer.AsSpan(0, rem));
-                        pendingOffset = 0;
-                        pendingCount = rem;
-                        if (accepted >= fromPending)
-                            pendingCreatedTicks = nowTicks;
-                    }
-                }
+                pendingBuffer.ConsumeFront(status.Accepted);
 
                 if (UpdateAndCheckStall(status, nowTicks, frequency, ref lastConsumed, ref stallTracking, ref stallStartTicks))
                 {
@@ -714,4 +663,124 @@ internal sealed class VirtualMicOutput : LiveOutputBase
 
     private static int HResultFromWin32(int code) =>
         unchecked((int)(0x80070000u | ((uint)code & 0xFFFFu)));
+
+    // Pre-allocated chunked audio buffer that tracks each chunk's original creation timestamp with 0 steady-state allocations.
+    private sealed class PendingAudioBuffer(int capacity)
+    {
+        private struct Chunk
+        {
+            public int Length;
+            public long CreatedTicks;
+        }
+
+        private readonly short[] samples = new short[capacity];
+        private readonly Chunk[] chunks = new Chunk[capacity];
+        private int totalFrames;
+        private int chunkCount;
+
+        public int TotalFrames => totalFrames;
+
+        public void Clear()
+        {
+            totalFrames = 0;
+            chunkCount = 0;
+        }
+
+        public ReadOnlySpan<short> GetFrontSpan(int count) => samples.AsSpan(0, count);
+
+        public void AppendSilence(int count, long createdTicks)
+        {
+            if (count <= 0)
+                return;
+
+            samples.AsSpan(totalFrames, count).Clear();
+            AppendChunk(count, createdTicks);
+            totalFrames += count;
+        }
+
+        public void Append(ReadOnlySpan<short> data, long createdTicks)
+        {
+            if (data.IsEmpty)
+                return;
+
+            data.CopyTo(samples.AsSpan(totalFrames, data.Length));
+            AppendChunk(data.Length, createdTicks);
+            totalFrames += data.Length;
+        }
+
+        public void DropExpired(long nowTicks, long frequency, long timeoutMs)
+        {
+            int dropChunks = 0;
+            int dropFrames = 0;
+            while (dropChunks < chunkCount &&
+                   IsElapsedAtLeastMs(nowTicks - chunks[dropChunks].CreatedTicks, frequency, timeoutMs))
+            {
+                dropFrames += chunks[dropChunks].Length;
+                dropChunks++;
+            }
+
+            if (dropChunks == 0)
+                return;
+
+            if (dropChunks == chunkCount)
+            {
+                Clear();
+                return;
+            }
+
+            int remainingFrames = totalFrames - dropFrames;
+            samples.AsSpan(dropFrames, remainingFrames).CopyTo(samples.AsSpan(0, remainingFrames));
+
+            int remainingChunks = chunkCount - dropChunks;
+            chunks.AsSpan(dropChunks, remainingChunks).CopyTo(chunks.AsSpan(0, remainingChunks));
+
+            totalFrames = remainingFrames;
+            chunkCount = remainingChunks;
+        }
+
+        public void ConsumeFront(int accepted)
+        {
+            if (accepted <= 0)
+                return;
+
+            if (accepted >= totalFrames)
+            {
+                Clear();
+                return;
+            }
+
+            int remainingFrames = totalFrames - accepted;
+            samples.AsSpan(accepted, remainingFrames).CopyTo(samples.AsSpan(0, remainingFrames));
+            totalFrames = remainingFrames;
+
+            int leftToConsume = accepted;
+            int dropChunks = 0;
+            while (dropChunks < chunkCount && leftToConsume >= chunks[dropChunks].Length)
+            {
+                leftToConsume -= chunks[dropChunks].Length;
+                dropChunks++;
+            }
+
+            if (dropChunks > 0)
+            {
+                int remainingChunks = chunkCount - dropChunks;
+                chunks.AsSpan(dropChunks, remainingChunks).CopyTo(chunks.AsSpan(0, remainingChunks));
+                chunkCount = remainingChunks;
+            }
+
+            if (leftToConsume > 0 && chunkCount > 0)
+                chunks[0].Length -= leftToConsume;
+        }
+
+        private void AppendChunk(int length, long createdTicks)
+        {
+            if (chunkCount > 0 && chunks[chunkCount - 1].CreatedTicks == createdTicks)
+            {
+                chunks[chunkCount - 1].Length += length;
+                return;
+            }
+
+            chunks[chunkCount++] = new Chunk { Length = length, CreatedTicks = createdTicks };
+        }
+    }
 }
