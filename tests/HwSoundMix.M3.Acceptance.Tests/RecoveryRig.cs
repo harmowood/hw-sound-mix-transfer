@@ -48,7 +48,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
         if (monitor) Ui.CheckMonitorNow();
     }
 
-    public RecoveryRig(bool gaps = false, string? previous = null)
+    public RecoveryRig(bool gaps = false, string? previous = null, IPresetStore? store = null)
     {
         if (previous != null) Files["previous"] = previous;
         Ui = new(() => Engine = new MixEngine(() => Timer = new(this),
@@ -56,7 +56,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
             {
                 Interlocked.Increment(ref Registrations);
                 Visit("add");
-            }), this, this, this, this, this, this,
+            }), this, this, this, this, store ?? this, this,
             onBeforeRemoveVirtualMic: () => Visit("remove"), enableMonitorGapStop: gaps);
     }
 

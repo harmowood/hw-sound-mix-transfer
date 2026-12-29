@@ -23,7 +23,7 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 
 | 条件 | テストと確認結果 | 残る確認・制約 |
 | --- | --- | --- |
-| 1 起動 | `ColdStart` で保存済みデータの有無と明示的な読み込み後に機器の生成0件 | WPF 起動時の実ファイル探索 |
+| 1 起動 | `ColdStart` で保存済みデータの有無と明示的な読み込み後に機器の生成0件 | 実ファイルの一覧取得は下記で確認。WPF 起動操作は対象外 |
 | 2 新規経路 | `NewRoutes` で全マスが初期ミュート、両出力が全サンプル0、解除後は指定先だけに届く | 実機 |
 | 3 ミュート | `MuteLayers` で8通りと解除後の50%を照合。`MuteAnnouncement` でマス自身と行・列の理由を区別 | ナレーターでの実際の発話 |
 | 4 ロック | `LockedCell`、`VolumeAutomation` で直接変更、キー、100%復帰、支援機能経由の変更を防ぎ、消音、試聴、停止は可能 | 実マウスのドラッグ |
@@ -33,9 +33,9 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 | 8 開始・停止の重なり | `StopDuringStart`、`PendingRestart` で取得とエンジンの開始を別々に保留。編集の保持、停止、停止中の再開と取り消しを確認 | OS 内での待ち |
 | 9 連続変更 | `LatestVolume` で1,000回変更し、最終75%と出力 +0.1875、反映処理3回以内を確認 | 3回は保留中の処理・最新の目標・残った通知を数えた試験上の目安。仕様には回数の上限なし |
 | 10 合成失敗 | `EngineRecovery` で処理中の例外と、停止通知を保留して待ち時間を0にした実際の時間切れを発生。全停止後、新しい部品でのみ再開 | 実時間の障害 |
-| 11 保存・読み込み | `LoadWhileSending` で全保存項目、フォルダーとプロセスIDの除外、送信停止、アプリと不在機器の未割り当てを確認 | 実保存先 |
-| 12 破損 | `BadFile` で不正なJSON、−5、205、102%を拒否。元データを残して空に戻る | 実ファイル破損 |
-| 13 保存失敗 | `FailedSave` で書き込み・置換に相当する2種類の例外後も旧データ、操作状態、出力を保持 | 偽の保存先での検査。実ファイルの置換の原子性や異常終了時の復旧は未確認 |
+| 11 保存・読み込み | `LoadWhileSending` で全保存項目、フォルダーとプロセスIDの除外、送信停止、アプリと不在機器の未割り当てを確認 | 実ファイルの復旧は下記で確認。普段の保存先は対象外 |
+| 12 破損 | `BadFile` で不正なJSON、−5、205、102%を拒否。元データを残して空に戻る | 実ファイルでは下記の2種類を確認 |
+| 13 保存失敗 | `FailedSave` で書き込み・置換に相当する2種類の例外後も旧データ、操作状態、出力を保持 | 実ファイルでは下記の置換拒否と書き込み中の強制終了を確認 |
 | 14 追加制限 | `UniqueTargets`、`OverlayCapacity` で重複、耳の2列目、同名アプリの起動時刻、17行目・9列目を確認。`UnsupportedApps` でアプリ非対応時の案内、マイク選択、アプリの直接追加の拒否を確認 | 実際の非対応環境 |
 | 15 元に戻す | `UndoMuted`、`InvalidateUndo` で行・列の音量とロックを保持し、復元時は消音。追加、選び直し、読み込み後は復元不可 | 無効化の3操作は行で確認 |
 | 16 注意 | `WarningsFollowAppRow` で親子と自己返送を警告。アプリ変更時は指定を残し、削除・マイク変更時は解除 | Windows の実プロセスの親子判定 |
@@ -49,6 +49,20 @@ dotnet test tests/HwSoundMix.M3.Wpf.Acceptance.Tests --no-build
 | 24 強い自動調整 | `ListenAgainstIndependentEngine` で +4 から −0.125 へ切り替え。調整中の表示と条件17と同じ出力比較に合格 | 条件17と同じ |
 | 25 選択位置 | `KeyboardJourney`、`ReselectColumnAndClose` で空から連続追加、移動、行・列の選び直し、削除後の次・前・角への移動を確認 | コントローラー上の選択位置。実際のキーボードフォーカスは手動 |
 | 26 追加・設定 | `StopWithOverlay`、`OverlayKeys`、`OverlayCapacity`、`ReselectColumnAndClose`、`ErrorClosesOverlay` で3状態、停止と経路、キー制限、上限、エラー復帰を確認。`RefreshMissingChoice` で更新後の選択維持と次の候補への移動、`RefreshLastChoice` で音源・送り先とも最後の候補が消えたら前の［追加］、選べる候補がなくなれば［閉じる］への移動を確認 | 実ウィンドウの重なり、すべてのTab順は手動 |
+
+## 一時フォルダーでの保存と復旧（条件1、11〜13）
+
+[#59](https://github.com/harmowood/hw-sound-mix-transfer/issues/59) の[追加テスト](../../tests/HwSoundMix.M3.Acceptance.Tests/PresetFileTests.cs)は、テストごとに一時フォルダーを作り、実際の `LocalFilePresetStore` を使う。終了時にフォルダーごと削除する。取得、出力、録音には試験用の部品を使う。
+
+2026-12-29、Windows 11（ビルド26300）、.NET SDK 10.0.405、基準コミット `a7fbcba`。追加6件を含む全670件が3回連続で合格した（各33〜41秒）。同じWindows環境で `dotnet test HwSoundMix.Linux.slnf --no-build` も650件すべて合格した。Linux上での実行と電源断時の復旧は未確認。
+
+| テスト | 確認したこと |
+| --- | --- |
+| `ReadersSeeOnlyCompleteVersions` | 2種類の設定を交互に保存し、並行して読んだ内容が常にどちらかの全文と一致。Windows で読み取り中に置換を拒否された場合は前の全文が残る |
+| `WindowsDeniedReplaceKeepsLiveSettings`（Windows のみ） | ファイルを開いて置換を拒否させると通知が出て、設定と送信を維持。元のファイルはバイト単位で一致 |
+| `InterruptedWriteRestoresPreviousPreset` | 子プロセスで通常の設定と空白を16 MiB加えた別の設定を繰り返し保存。別名ファイルの出現後にその子だけを強制終了し、書きかけのファイルと元の設定の全バイトを確認。新しいコントローラーで元の音量75%、ミュート解除、ロックを復元 |
+| `CorruptFileStopsAllAndPreservesBytes`（2件） | 送信中に途切れたJSON、ミュート欠落を読み込むと取得・出力・録音が停止。空の表と通知を確認し、破損ファイルはバイト単位で一致 |
+| `ExistingPresetStartsSilent` | 保存済みの設定を一覧に表示し、明示的に読み込んだ後も取得元と送り先の生成が0件 |
 
 ## 見つけて直した不具合
 
