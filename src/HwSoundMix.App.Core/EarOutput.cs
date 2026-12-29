@@ -250,6 +250,9 @@ internal sealed class EarOutput : LiveOutputBase
                 return;
             }
 
+            if (!context.ShouldContinue())
+                return;
+
             // Re-read clock after querying the device so monitor/stall deadlines and the
             // 100 ms refill-gap check cannot be bypassed if time advanced during GetCurrentPadding.
             now = clock.GetTimestamp();
@@ -291,6 +294,9 @@ internal sealed class EarOutput : LiveOutputBase
 
             if (commitOutcome == BufferCommitOutcome.AbortedStallDeadline)
             {
+                if (!context.ShouldContinue())
+                    return;
+
                 // Buffer has already been returned unused via ReleaseBuffer(0, false).
                 // Probe device state and close while NOT holding a render buffer.
                 long stallNow = clock.GetTimestamp();
@@ -307,6 +313,9 @@ internal sealed class EarOutput : LiveOutputBase
 
             if (commitOutcome == BufferCommitOutcome.AbortedRefillGap)
             {
+                if (!context.ShouldContinue())
+                    return;
+
                 // Buffer has already been returned unused via ReleaseBuffer(0, false).
                 // Re-check monitor/stall deadlines and flush remainder + queue while NOT holding a render buffer.
                 long gapNow = clock.GetTimestamp();
@@ -462,7 +471,7 @@ internal sealed class EarOutput : LiveOutputBase
             if (!releaseAttempted)
             {
                 releaseAttempted = true;
-                if (ReleaseUnusedBuffer(stream, context))
+                if (!ReleaseUnusedBuffer(stream, context))
                     outcome = BufferCommitOutcome.AbortedStopOrFailure;
             }
         }
@@ -490,6 +499,9 @@ internal sealed class EarOutput : LiveOutputBase
             return BufferCommitOutcome.AbortedStopOrFailure;
         }
 
+        if (!context.ShouldContinue())
+            return BufferCommitOutcome.AbortedStopOrFailure;
+
         bool allSilent;
         if (isInitialSilence)
         {
@@ -501,6 +513,10 @@ internal sealed class EarOutput : LiveOutputBase
             reader!.FillStereo(context.Queue, stereoBuffer, out allSilent);
             OnAfterFillBeforePermit?.Invoke();
         }
+
+        // Stop / permit revocation ALWAYS takes priority over monotonic deadlines.
+        if (!context.ShouldContinue())
+            return BufferCommitOutcome.AbortedStopOrFailure;
 
         // Re-check monotonic stall and refill-gap deadlines right before commit.
         // If exceeded during GetBuffer or fill, return the buffer unused in finally
@@ -514,9 +530,6 @@ internal sealed class EarOutput : LiveOutputBase
             if (IsRefillGapExceeded(commitNow, lastRefillBaselineTicks, clockFrequency))
                 return BufferCommitOutcome.AbortedRefillGap;
         }
-
-        if (!context.ShouldContinue())
-            return BufferCommitOutcome.AbortedStopOrFailure;
 
         if (!context.TryBeginTransfer())
             return BufferCommitOutcome.AbortedStopOrFailure;
@@ -555,18 +568,19 @@ internal sealed class EarOutput : LiveOutputBase
         try
         {
             RenderOpResult rel0 = stream.ReleaseBuffer(0, silent: false);
-            if (rel0.IsLost)
+            if (!rel0.Succeeded)
             {
-                context.MarkLost(rel0.HResult != 0 ? rel0.HResult : RenderNative.AudclntDeviceInvalidated);
-                return true;
+                MarkFailure(context, rel0);
+                return false;
             }
-        }
-        catch
-        {
-            // Never double-release or hide stop/failure cleanup.
-        }
 
-        return false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            context.MarkFailed(ex.HResult != 0 ? ex.HResult : RenderNative.EFail);
+            return false;
+        }
     }
 
     private static bool CheckDeadlines(

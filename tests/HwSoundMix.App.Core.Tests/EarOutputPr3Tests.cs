@@ -1451,6 +1451,179 @@ public sealed class EarOutputPr3Tests
     }
 
     [TestMethod]
+    public void Fix3_UnusedReleaseFailureOrExceptionOnRefillGap_FailsImmediatelyWithoutFurtherOutput()
+    {
+        foreach (bool throwException in new[] { false, true })
+        {
+            var clock = new FakeClock();
+            bool armed = false;
+            var stream = new FakeRenderStream(clock, bufferFrames: 960)
+            {
+                RecordReleasedAudio = true,
+                PaddingValueProvider = (cap, started) => started ? cap - 200 : 0
+            };
+
+            if (throwException)
+            {
+                stream.OnReleaseBuffer = (frames, _, started) =>
+                {
+                    if (started && frames == 0)
+                        throw new InvalidOperationException("Simulated ReleaseBuffer(0, false) exception");
+                };
+            }
+            else
+            {
+                stream.ReleaseBufferResultProvider = (frames, _, started) =>
+                    started && frames == 0 ? RenderOpResult.Fail(RenderNative.EFail) : RenderOpResult.Ok;
+            }
+
+            using var ear = new EarOutput("ear-unused-rel-fail", () => stream, clock)
+            {
+                OnAfterFillBeforePermit = () =>
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1); // 99 ms -> 100 ms -> triggers AbortedRefillGap -> ReleaseBuffer(0, false)
+                    }
+                }
+            };
+
+            int session = ear.Queue.Start();
+            ear.Start(CreateActivePermit());
+            stream.WaitForWaitEntryCount(1);
+
+            ear.Queue.Write(session, MakeRamp(startIndex: 1, count: 960));
+            stream.TriggerRenderEvent();
+            stream.WaitForWaitEntryCount(2);
+
+            int nonZeroBefore = stream.NonZeroReleaseCount;
+            int samplesBefore = stream.RecordedLeft.Count;
+
+            clock.AdvanceMs(99);
+            armed = true;
+            stream.TriggerRenderEvent();
+
+            // Must exit immediately as Failed rather than continuing to wait for another render event!
+            WaitUntil(() => !ear.HasActiveWorker);
+            StopResult stop = ear.Stop();
+
+            string label = throwException ? "throw" : "E_FAIL";
+            Assert.AreEqual(StopOutcome.Succeeded, stop.Outcome, $"{label}: cleanup should confirm stop.");
+            Assert.AreEqual(CaptureState.Failed, ear.Status.State, $"{label}: ReleaseBuffer(0, false) failure must fail output.");
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, $"{label}: ReleaseBuffer(0, false) must be called once.");
+            Assert.AreEqual(nonZeroBefore, stream.NonZeroReleaseCount, $"{label}: no further audio may be committed.");
+            Assert.AreEqual(samplesBefore, stream.RecordedLeft.Count);
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+            Assert.AreEqual(1, stream.StopCount);
+            Assert.AreEqual(1, stream.ResetCount);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+    }
+
+    [TestMethod]
+    public void Fix3_StopRequestedWhileAt999To1000MsBoundary_TakesPriorityOverStallTimeout()
+    {
+        // Test all 3 stages: during GetBuffer, during OnAfterFillBeforePermit, and during ReleaseBuffer(0, false) after stall abort.
+        foreach (string stage in new[] { "GetBuffer", "OnAfterFillBeforePermit", "ReleaseUnusedBuffer" })
+        {
+            var clock = new FakeClock();
+            var entered = new ManualResetEventSlim(false);
+            var resume = new ManualResetEventSlim(false);
+            bool armed = false;
+
+            var stream = new FakeRenderStream(clock, bufferFrames: 480)
+            {
+                PaddingValueProvider = (cap, started) => started ? cap - 240 : 0
+            };
+
+            using var ear = new EarOutput($"ear-stop-priority-{stage}", () => stream, clock);
+            if (stage == "GetBuffer")
+            {
+                stream.OnGetBuffer = (_, started) =>
+                {
+                    if (started && armed)
+                    {
+                        armed = false;
+                        entered.Set();
+                        resume.Wait();
+                    }
+                };
+            }
+            else if (stage == "OnAfterFillBeforePermit")
+            {
+                ear.OnAfterFillBeforePermit = () =>
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        entered.Set();
+                        resume.Wait();
+                    }
+                };
+            }
+            else
+            {
+                // Advance to 1,000 ms in OnAfterFillBeforePermit (so AbortedStallDeadline is chosen),
+                // then pause inside ReleaseBuffer(0, false) while Stop() arrives before CheckDeadlines runs!
+                ear.OnAfterFillBeforePermit = () =>
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        clock.AdvanceMs(1);
+                    }
+                };
+                stream.OnReleaseBuffer = (frames, _, started) =>
+                {
+                    if (started && frames == 0)
+                    {
+                        entered.Set();
+                        resume.Wait();
+                    }
+                };
+            }
+
+            ear.Start(CreateActivePermit());
+            stream.WaitForWaitEntryCount(1);
+
+            Task<StopResult>? stopTask = null;
+            try
+            {
+                clock.AdvanceMs(999);
+                armed = true;
+                stream.TriggerRenderEvent();
+                Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)), $"{stage}: worker did not reach pause point.");
+
+                stopTask = Task.Run(() => ear.Stop());
+                WaitUntil(() => ear.IsStopRequested);
+
+                if (stage != "ReleaseUnusedBuffer")
+                    clock.AdvanceMs(1); // 999 ms -> 1,000 ms AFTER stop request was accepted!
+            }
+            finally
+            {
+                resume.Set();
+            }
+
+            Assert.IsNotNull(stopTask);
+            Assert.IsTrue(stopTask.Wait(TimeSpan.FromSeconds(5)), $"{stage}: Stop() timed out.");
+            Assert.AreEqual(StopOutcome.Succeeded, stopTask.Result.Outcome, $"{stage}: Stop() should succeed.");
+            Assert.AreEqual(CaptureState.Stopped, ear.Status.State,
+                $"{stage}: stop request must take priority over 1 s stall timeout (must not become Failed 0x800705B4).");
+            Assert.AreEqual(0, ear.Status.ErrorCode, $"{stage}: stopped output must have ErrorCode 0.");
+            Assert.AreEqual(1, stream.ZeroFrameReleaseCount, $"{stage}: acquired buffer must be returned unused once.");
+            Assert.AreEqual(stream.GetBufferCount, stream.ReleaseBufferCount);
+            Assert.IsFalse(stream.DoubleReleaseViolation);
+            Assert.IsFalse(stream.QueryWhileBufferHeldViolation);
+            Assert.AreEqual(1, stream.StopCount);
+            Assert.AreEqual(1, stream.ResetCount);
+            Assert.AreEqual(1, stream.ReleaseAllCount);
+        }
+    }
+
+    [TestMethod]
     public void Fix4_PermitCheckExceptionsAfterGetBufferAlwaysReleaseUnusedBufferOnce()
     {
         var clock = new FakeClock();
