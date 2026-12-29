@@ -84,14 +84,27 @@ public sealed class OutputIntegrationPr5Tests
         // Run C: Same as Run A, EXCEPT [聴] (Listening) is active on Source 1 (500 Hz) cell!
         FourToneRunResult runC = ExecuteFourToneScenario(unselectedToneAmplitude: 0.4f, listenCellOn500Hz: true);
 
-        // 1. Before selection (initial mutes): Checking opens Ear ONLY (0 vmic opens) and all samples are 0.
+        const int expectedPreUnmuteFrames = 8 * MixFormat.BlockFrames;  // 3,840 frames
+        const int expectedRoutedFrames = 20 * MixFormat.BlockFrames;    // 9,600 frames
+        const int expectedPostMuteFrames = 6 * MixFormat.BlockFrames;   // 2,880 frames
+
+        // 1. Before selection (initial mutes): Checking opens Ear ONLY (0 vmic opens) and all expected frames are 0.
         Assert.AreEqual(0, runA.VmicCreateCountDuringChecking, "StartCheck must never open VirtualMic.");
-        Assert.IsTrue(runA.PreUnmuteEarLeft.All(x => x == 0f), "Ear must output all zeros before unmuting.");
-        Assert.IsTrue(runA.PreUnmuteVmicPcm.All(x => x == 0), "VirtualMic must output all zeros before unmuting.");
+        foreach (FourToneRunResult run in new[] { runA, runB, runC })
+        {
+            Assert.HasCount(expectedPreUnmuteFrames, run.PreUnmuteEarLeft, "Pre-unmute Ear frame count mismatch.");
+            Assert.HasCount(expectedPreUnmuteFrames, run.PreUnmuteVmicPcm, "Pre-unmute VirtualMic frame count mismatch.");
+            Assert.IsTrue(run.PreUnmuteEarLeft.All(x => x == 0f), "Ear must output all zeros before unmuting.");
+            Assert.IsTrue(run.PreUnmuteVmicPcm.All(x => x == 0), "VirtualMic must output all zeros before unmuting.");
+        }
 
         // 2. Bit-for-bit A/B zero-leak proof: changing unselected 1700 Hz from 0.4f to 0f MUST NOT change a single sample!
-        Assert.IsNotEmpty(runA.RoutedEarLeft);
-        Assert.IsNotEmpty(runA.RoutedVmicPcm);
+        Assert.HasCount(expectedRoutedFrames, runA.RoutedEarLeft, "Routed Ear frame count mismatch.");
+        Assert.HasCount(expectedRoutedFrames, runA.RoutedVmicPcm, "Routed VirtualMic frame count mismatch.");
+        Assert.HasCount(expectedRoutedFrames, runB.RoutedEarLeft);
+        Assert.HasCount(expectedRoutedFrames, runB.RoutedVmicPcm);
+        Assert.HasCount(expectedRoutedFrames, runC.RoutedEarLeft);
+        Assert.HasCount(expectedRoutedFrames, runC.RoutedVmicPcm);
         CollectionAssert.AreEqual(runB.RoutedEarLeft, runA.RoutedEarLeft,
             "Unselected 1700 Hz tone leaked into Ear float32 output.");
         CollectionAssert.AreEqual(runB.RoutedVmicPcm, runA.RoutedVmicPcm,
@@ -121,11 +134,14 @@ public sealed class OutputIntegrationPr5Tests
         Assert.IsLessThan(0.002, ToneAmplitude(listenedEar, 700), "[聴] Ear must suppress non-listened 700 Hz.");
         Assert.IsLessThan(0.002, ToneAmplitude(listenedEar, 1100), "[聴] Ear must suppress non-listened 1100 Hz.");
 
-        // 5. After muting and passing transition/prebuffer blocks, BOTH Ear and VirtualMic are exact 0!
-        Assert.IsNotEmpty(runA.PostMuteEarTail);
-        Assert.IsNotEmpty(runA.PostMuteVmicTail);
-        Assert.IsTrue(runA.PostMuteEarTail.All(x => x == 0f), "Ear must reach exact 0 after mute transition.");
-        Assert.IsTrue(runA.PostMuteVmicTail.All(x => x == 0), "VirtualMic must reach exact 0 after mute transition.");
+        // 5. After muting and passing transition/prebuffer blocks, BOTH Ear and VirtualMic emit exact 0 for all expected frames!
+        foreach (FourToneRunResult run in new[] { runA, runB, runC })
+        {
+            Assert.HasCount(expectedPostMuteFrames, run.PostMuteEarTail, "Post-mute Ear frame count mismatch.");
+            Assert.HasCount(expectedPostMuteFrames, run.PostMuteVmicTail, "Post-mute VirtualMic frame count mismatch.");
+            Assert.IsTrue(run.PostMuteEarTail.All(x => x == 0f), "Ear must reach exact 0 after mute transition.");
+            Assert.IsTrue(run.PostMuteVmicTail.All(x => x == 0), "VirtualMic must reach exact 0 after mute transition.");
+        }
     }
 
     [TestMethod]

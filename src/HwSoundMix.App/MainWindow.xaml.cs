@@ -89,6 +89,7 @@ public partial class MainWindow : Window
     internal Border HeadphoneBannerForTests => HeadphoneBanner;
     internal Border EarOverlapBannerForTests => EarOverlapBanner;
     internal TextBlock EarOverlapBannerTextForTests => EarOverlapBannerText;
+    internal Button DismissEarOverlapButtonForTests => DismissEarOverlapButton;
     internal Border? OverlayEarOverlapAdvisoryForTests => overlayEarOverlapAdvisory;
     internal TextBlock? OverlayEarOverlapAdvisoryTextForTests => overlayEarOverlapAdvisoryText;
     internal ThemePreference CurrentThemePreference => currentThemePreference;
@@ -1842,13 +1843,10 @@ public partial class MainWindow : Window
             }
         }
         if (lossMessages.Count > 0)
-        {
             RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
-            return;
-        }
 
-        // 3. Warnings (self-loopback & parent-child)
-        var warnings = new List<string>();
+        // 3-6. Collect all Polite announcements occurring in this tick so none are dropped.
+        var politeMessages = new List<string>();
         var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
         var dstNames = snap.Destinations.ToDictionary(d => d.Id, d => d.Name);
 
@@ -1859,7 +1857,7 @@ public partial class MainWindow : Window
             {
                 string sName = srcNames.GetValueOrDefault(sid, "音源");
                 string dName = dstNames.GetValueOrDefault(did, "送り先");
-                warnings.Add(dName.EndsWith("へ", StringComparison.Ordinal)
+                politeMessages.Add(dName.EndsWith("へ", StringComparison.Ordinal)
                     ? $"注意：{sName}の音が{dName}戻ります"
                     : $"注意：{sName}の音が{dName}へ戻ります");
             }
@@ -1868,29 +1866,13 @@ public partial class MainWindow : Window
         bool hadParentChild = prev.Sources.Any(s => s.HasParentChildWarning);
         bool hasParentChild = snap.Sources.Any(s => s.HasParentChildWarning);
         if (!hadParentChild && hasParentChild)
-            warnings.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
+            politeMessages.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
 
-        if (warnings.Count > 0)
-        {
-            RaiseLiveAnnouncement(string.Join("。", warnings), assertive: false);
-            return;
-        }
-
-        // 4. Notice / Undo
         if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice)
-        {
-            RaiseLiveAnnouncement(snap.Notice, assertive: false);
-            return;
-        }
+            politeMessages.Add(snap.Notice);
+        else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
+            politeMessages.Add($"{snap.UndoText}。元に戻すことができます。");
 
-        if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
-        {
-            RaiseLiveAnnouncement($"{snap.UndoText}。元に戻すことができます。", assertive: false);
-            return;
-        }
-
-        // 5. Newly waiting for capture (VirtualMic WaitingForCapture)
-        var waitMessages = new List<string>();
         foreach (DestinationSnapshot d in snap.Destinations)
         {
             if (d.RuntimeState == CaptureState.Starting &&
@@ -1899,19 +1881,33 @@ public partial class MainWindow : Window
             {
                 DestinationSnapshot? old = prev.Destinations.FirstOrDefault(x => x.Id == d.Id);
                 if (old is null || old.RuntimeState != CaptureState.Starting || old.WaitReason != OutputWaitReason.WaitingForCapture)
-                    waitMessages.Add($"{d.Name}：{d.StatusText}");
+                    politeMessages.Add($"{d.Name}：{d.StatusText}");
             }
         }
 
-        if (waitMessages.Count > 0)
-        {
-            RaiseLiveAnnouncement(string.Join("。", waitMessages), assertive: false);
-            return;
-        }
-
-        // 6. Newly hearing App audio in Ear -> polite overlap advisory
         if (!IsHearingAppAudioInEar(prev) && IsHearingAppAudioInEar(snap) && !earOverlapDismissedForCurrentSession)
-            RaiseLiveAnnouncement(DestinationValidator.EarOverlapAdvisoryText, assertive: false);
+            politeMessages.Add(DestinationValidator.EarOverlapAdvisoryText);
+
+        if (politeMessages.Count > 0)
+            RaiseLiveAnnouncement(JoinJapaneseAnnouncements(politeMessages), assertive: false);
+    }
+
+    private static string JoinJapaneseAnnouncements(List<string> parts)
+    {
+        if (parts.Count == 1)
+            return parts[0];
+
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            string part = parts[i].Trim();
+            if (part.Length == 0)
+                continue;
+            if (sb.Length > 0 && sb[^1] != '。')
+                sb.Append('。');
+            sb.Append(part);
+        }
+        return sb.ToString();
     }
 
     private void RaiseLiveAnnouncement(string text, bool assertive)
@@ -2130,9 +2126,12 @@ public partial class MainWindow : Window
 
     private void OnDismissEarOverlapClick(object sender, RoutedEventArgs e)
     {
+        bool hadFocus = ReferenceEquals(Keyboard.FocusedElement, DismissEarOverlapButton) || DismissEarOverlapButton.IsKeyboardFocusWithin;
         earOverlapDismissedForCurrentSession = true;
         if (lastSnapshot is not null)
             UpdateBanners(lastSnapshot, lastSnapshot);
+        if (hadFocus && lastSnapshot is not null)
+            FocusTableEntry(lastSnapshot);
     }
 
     internal ContextMenu BuildPresetPickerMenu()
@@ -2651,6 +2650,8 @@ public partial class MainWindow : Window
         }
         if (HeadphoneBanner.Visibility == Visibility.Visible && DismissHeadphoneButton.IsEnabled)
             list.Add(DismissHeadphoneButton);
+        if (EarOverlapBanner.Visibility == Visibility.Visible && DismissEarOverlapButton.IsEnabled)
+            list.Add(DismissEarOverlapButton);
         return list;
     }
 

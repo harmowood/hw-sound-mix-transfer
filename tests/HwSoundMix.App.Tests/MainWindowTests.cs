@@ -1897,6 +1897,117 @@ public sealed class MainWindowTests
         });
     }
 
+    [TestMethod]
+    public void Fix1_Fix2_EarOverlapKeyboardTabDismissAndSimultaneousPoliteAnnouncements()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var earInfo = new OutputDeviceInfo("{0.0.0.00000000}.{ear-real-1}", "ヘッドホン", DestinationKind.Ear, IsPlaceholder: false);
+            var vmicInfo = new OutputDeviceInfo(
+                DestinationValidator.VirtualMicDeviceId,
+                DestinationValidator.VirtualMicDisplayName,
+                DestinationKind.VirtualMic,
+                IsPlaceholder: false);
+
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [earInfo],
+                VirtualMics = [vmicInfo]
+            };
+
+            var toWaitCapture = new ManualResetEventSlim(false);
+            var enteredWaitCapture = new ManualResetEventSlim(false);
+            var outputFactory = new ScriptedLiveOutputFactory(
+                createEar: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    ctx.MarkRunningAndSignalStart();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }),
+                createVirtualMic: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    toWaitCapture.Wait();
+                    if (!ctx.ShouldContinue()) return StopResult.Success;
+                    ctx.SetWaitingForCapture();
+                    enteredWaitCapture.Set();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }));
+
+            using var controller = new AppController(
+                new DemoCaptureFactory(autoFeedAudio: false),
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var window = new MainWindow(controller, isDemoMode: false, ownsController: false)
+            {
+                AllowFocusSyncForTests = true
+            };
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            try
+            {
+                int appId = controller.AddAppSource(new PlayingApp(DemoSourceCatalog.CallAKey, "CallAppA.exe")).ExistingId!.Value;
+                int earId = controller.AddDestination(earInfo).ExistingId!.Value;
+                int vmicId = controller.AddDestination(vmicInfo).ExistingId!.Value;
+                controller.RenameSource(appId, "通話Aの声");
+                controller.SetDestinationTargetApp(vmicId, appId);
+
+                controller.StartSend();
+                Assert.IsTrue(SpinWait.SpinUntil(() => controller.GetSnapshot().Mode == AppMode.Sending, 5_000));
+                controller.Poll();
+                window.ForceApplySnapshotForTests();
+
+                // Fix 2a: Simultaneous self-loopback warning + Ear overlap advisory + WaitingForCapture in ONE update tick!
+                // While listening to VirtualMic column, unmute TargetApp cell AND enter WaitingForCapture before ApplySnapshot.
+                Assert.IsTrue(controller.ToggleListenDestination(vmicId).Succeeded);
+                window.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
+
+                toWaitCapture.Set();
+                Assert.IsTrue(enteredWaitCapture.Wait(TimeSpan.FromSeconds(5)));
+                controller.Poll();
+                controller.SetCellMute(appId, vmicId, false); // triggers self-loopback AND hearing app in Ear!
+                window.ForceApplySnapshotForTests();
+
+                Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                string announced = window.LastPoliteAnnouncementForTests;
+                Assert.Contains("戻ります", announced, "Self-loopback warning must be included.");
+                Assert.Contains("受け手で仮想マイクを選んでください", announced, "WaitingForCapture must not be dropped.");
+                Assert.Contains(DestinationValidator.EarOverlapAdvisoryText, announced, "Ear overlap advisory must not be dropped.");
+
+                // Fix 1: Keyboard Tab / Shift+Tab reaches DismissEarOverlapButton and invoking it closes the banner!
+                AppSnapshot snap = controller.GetSnapshot();
+                TableCellControl cell = window.GetCellForTests(appId, vmicId)!;
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap),
+                    "Shift+Tab from table should move to top bar / DismissEarOverlapButton.");
+                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
+                    "Shift+Tab from table must land on DismissEarOverlapButton when EarOverlapBanner is visible.");
+
+                // Forward Tab from DismissEarOverlapButton moves into the table.
+                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: false, snap));
+                Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
+
+                // Keyboard / UIA Invoke on DismissEarOverlapButton closes the banner (ButtonAutomationPeer.Invoke dispatches Click asynchronously).
+                var peer = UIElementAutomationPeer.CreatePeerForElement(window.DismissEarOverlapButtonForTests)!;
+                var invoke = (IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)!;
+                invoke.Invoke();
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
+            }
+            finally
+            {
+                toWaitCapture.Set();
+                controller.StopAll();
+                SpinWait.SpinUntil(() => !controller.GetSnapshot().IsStopping, 5_000);
+                window.Close();
+            }
+        });
+    }
+
     private static IEnumerable<TextBlock> FindAllTextBlocks(DependencyObject root)
     {
         foreach (object childObj in LogicalTreeHelper.GetChildren(root))
