@@ -575,8 +575,9 @@ public sealed class LiveOutputAndCatalogPr2Tests
             Assert.AreEqual(OutputWaitReason.None, dAfterStalePoll.WaitReason);
             Assert.IsNull(dAfterStalePoll.StatusText);
 
-            // Wait for StopSend to finish; Ear stays Running!
+            // Wait for StopSend to finish and Ear worker to reach Running!
             moveToRunning.Set();
+            Assert.IsTrue(SpinWait.SpinUntil(() => earOut is not null && earOut.Status.State == CaptureState.Running, TimeSpan.FromSeconds(5)));
             controller.WaitForReconcileIdle();
             controller.Poll();
             Assert.AreEqual(CaptureState.Running, controller.GetSnapshot().Destinations.Single(d => d.Id == earDestId).RuntimeState);

@@ -8,6 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="HwSoundMix.M3.Acceptance.Tests" />
     <InternalsVisibleTo Include="HwSoundMix.App.Core.Tests" />
+    <InternalsVisibleTo Include="HwSoundMix.App.Tests" />
     <ProjectReference Include="../HwSoundMix.Capture/HwSoundMix.Capture.csproj" />
     <ProjectReference Include="../HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
     <ProjectReference Include="../HwSoundMix.MicLink/HwSoundMix.MicLink.csproj" />
