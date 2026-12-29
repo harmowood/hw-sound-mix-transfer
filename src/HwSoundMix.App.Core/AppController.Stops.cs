@@ -23,6 +23,8 @@ public sealed partial class AppController
         public IDisposable? Handle;
         public DestinationTarget? Target;
         public OutputId? Output;
+        public RegistrationSignal? RegistrationSignal;
+        public OutputStartFlag? StartFlag;
         public bool Cancelled, Detached;
         public bool UnregisterPending;
         public long UnregisteredAt;
@@ -62,6 +64,7 @@ public sealed partial class AppController
     private bool isShuttingDown;
     private BlockingCollection<Action> registration = new();
     internal Action? OnAfterOutputRegistered { get; set; }
+    internal Action<RegistrationSignal>? OnRegistrationSignalCreated { get; set; }
 
     private bool CanStartByPowerLocked =>
         !isShuttingDown && !powerNotificationBlocked && !powerSuspended && !powerStopPending;
@@ -412,6 +415,8 @@ public sealed partial class AppController
             try { p.Handle?.Dispose(); }
             catch (Exception ex) { result = StopResult.Failure(ex); }
         }
+        if (p.RegistrationSignal is { } sig && (p.Handle is not ILiveOutput liveOut || !liveOut.HasActiveWorker))
+            sig.MarkOutputFinishedOrNeverStarted();
         p.Finished = new Completion(result, clock.GetTimestamp());
         lock (stateLock)
         {
@@ -425,6 +430,7 @@ public sealed partial class AppController
     {
         p.Permit.Revoke();
         p.Cancelled = true;
+        p.RegistrationSignal?.CloseReservations();
         p.Deadline ??= now + 5 * clock.Frequency;
         if (signal) p.Stop.Set();
         monitorWake.Set();
@@ -467,7 +473,7 @@ public sealed partial class AppController
             if (p.Kind == PartKind.Capture)
                 ApplyCaptureTerminalStateLocked(p.Id, p.Version, terminal);
             else if (p.Kind == PartKind.Output)
-                ApplyOutputTerminalStateLocked(p.Id, p.Version, terminal);
+                ApplyOutputTerminalStateLocked(p.Id, p.Version, terminal, p.Handle as IOutputHandle);
         }
 
         if (result.Outcome != StopOutcome.Succeeded)
@@ -524,6 +530,27 @@ public sealed partial class AppController
             p.Detached = false;
             RequestLocked(p, now);
         }
+        foreach (var (destId, rt) in runtimeOutputs)
+        {
+            var d = destinations.FirstOrDefault(x => x.Id == destId && x.InstanceVersion == rt.InstanceVersion);
+            if (d is not null)
+            {
+                if (d.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                    d.RuntimeState = CaptureState.Stopped;
+                d.WaitReason = OutputWaitReason.None;
+            }
+        }
+        foreach (var p in parts)
+        {
+            if (p.Kind != PartKind.Output) continue;
+            var d = destinations.FirstOrDefault(x => x.Id == p.Id && x.InstanceVersion == p.Version);
+            if (d is not null)
+            {
+                if (d.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                    d.RuntimeState = CaptureState.Stopped;
+                d.WaitReason = OutputWaitReason.None;
+            }
+        }
         runtimeCaptures.Clear();
         runtimeOutputs.Clear();
         lastSentRoutesByDest.Clear();
@@ -566,6 +593,13 @@ public sealed partial class AppController
             {
                 lock (stateLock) if (p.Cancelled) return;
                 p.Handle = create();
+                if (p.Handle is ILiveOutput live)
+                {
+                    p.RegistrationSignal = new RegistrationSignal();
+                    p.StartFlag = new OutputStartFlag();
+                    OnRegistrationSignalCreated?.Invoke(p.RegistrationSignal);
+                    live.AttachRegistration(p.RegistrationSignal, p.StartFlag);
+                }
                 lock (stateLock) if (p.Cancelled) return;
                 start(p.Handle);
             }
@@ -574,6 +608,14 @@ public sealed partial class AppController
             {
                 lock (stateLock)
                 {
+                    if (p.RegistrationSignal is { } sig)
+                    {
+                        bool workerActive = p.Handle is ILiveOutput live && live.HasActiveWorker;
+                        if (p.Cancelled || p.StartError is not null)
+                            sig.CloseReservations();
+                        if (!workerActive)
+                            sig.MarkOutputFinishedOrNeverStarted();
+                    }
                     p.Ready.Set();
                     if (p.Detached && !p.Done.Task.IsCompleted)
                         RequestLocked(p, clock.GetTimestamp());
@@ -682,9 +724,16 @@ public sealed partial class AppController
                 continue;
             p.Cancelled = true;
             p.Permit.Revoke();
+            p.RegistrationSignal?.CloseReservations();
             runtimeOutputs.Remove(p.Id);
             lastSentRoutesByDest.Remove(p.Id);
             if (destMeters.TryGetValue(p.Id, out var meter)) meter.Reset();
+            if (d != null && d.InstanceVersion == p.Version)
+            {
+                if (d.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                    d.RuntimeState = CaptureState.Stopped;
+                d.WaitReason = OutputWaitReason.None;
+            }
             if (!p.Ready.IsSet)
             {
                 p.Detached = true;
@@ -750,34 +799,46 @@ public sealed partial class AppController
         var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (stateLock)
         {
-            if (p.Cancelled) return false;
+            if (p.Cancelled)
+            {
+                p.RegistrationSignal?.CloseReservations();
+                return false;
+            }
             registration.Add(() =>
             {
                 bool published = false;
+                bool reservedSignal = false;
                 try
                 {
                     lock (stateLock)
                     {
-                        if (p.Cancelled) return;
+                        if (p.Cancelled)
+                        {
+                            p.RegistrationSignal?.CloseReservations();
+                            return;
+                        }
                         if (!IsOutputStillDesired(plan, dest))
                         {
                             RequestLocked(p, clock.GetTimestamp());
                             return;
                         }
                     }
-                    var preStatus = handle.Status;
-                    if (preStatus.State is CaptureState.Lost or CaptureState.Failed)
+                    LiveOutputStatus preStatus = ReadOutputStatus(handle);
+                    if (preStatus.Status.State is CaptureState.Lost or CaptureState.Failed)
                     {
                         lock (stateLock)
                         {
-                            ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, preStatus);
+                            ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, preStatus.Status, handle);
                             if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
+                            else p.RegistrationSignal?.CloseReservations();
                             MarkTopologyChangedLocked();
                         }
                         return;
                     }
-                    var id = plan.Engine.AddOutput(handle.Queue);
-                    var status = handle.Status;
+                    OutputId id = p.StartFlag is not null
+                        ? plan.Engine.AddOutput(handle.Queue, p.StartFlag)
+                        : plan.Engine.AddOutput(handle.Queue);
+                    LiveOutputStatus status = ReadOutputStatus(handle);
                     lock (stateLock)
                     {
                         if (!p.Cancelled && IsOutputStillDesired(plan, dest) && p.Permit.TryActivate())
@@ -785,12 +846,23 @@ public sealed partial class AppController
                             p.Output = id;
                             registeredEngineOutputs.Add(id);
                             runtimeOutputs[dest.Id] = new RuntimeOutput(handle, id, dest.InstanceVersion);
-                            destinations.First(x => x.Id == dest.Id).RuntimeState = status.State;
+                            var destEntry = destinations.First(x => x.Id == dest.Id);
+                            destEntry.RuntimeState = status.Status.State;
+                            destEntry.WaitReason = status.Status.State == CaptureState.Starting
+                                ? status.WaitReason
+                                : OutputWaitReason.None;
+                            reservedSignal = p.RegistrationSignal?.TryReserveForSignal() ?? false;
                             published = true;
+                        }
+                        else
+                        {
+                            p.RegistrationSignal?.CloseReservations();
                         }
                     }
                     if (published)
                     {
+                        if (reservedSignal)
+                            p.RegistrationSignal!.SignalReserved();
                         OnAfterOutputRegistered?.Invoke();
                         return;
                     }
@@ -798,10 +870,26 @@ public sealed partial class AppController
                     lock (stateLock)
                         if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
                 }
-                finally { completed.TrySetResult(published); }
+                finally
+                {
+                    if (!published)
+                        p.RegistrationSignal?.CloseReservations();
+                    completed.TrySetResult(published);
+                }
             });
         }
         return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+
+    private static LiveOutputStatus ReadOutputStatus(IOutputHandle handle)
+    {
+        if (handle is ILiveOutput live)
+            return live.ReadStatus();
+
+        CaptureStatus st = handle.Status;
+        return new LiveOutputStatus(
+            st,
+            st.State == CaptureState.Starting ? OutputWaitReason.Preparing : OutputWaitReason.None);
     }
 
     private static CaptureStatus? TryReadTerminalStatus(ICaptureHandle input)
@@ -848,17 +936,25 @@ public sealed partial class AppController
             listening = ListeningTarget.None;
     }
 
-    private void ApplyOutputTerminalStateLocked(int destId, int instanceVersion, CaptureStatus st)
+    private void ApplyOutputTerminalStateLocked(int destId, int instanceVersion, CaptureStatus st, IOutputHandle? sourceHandle = null)
     {
         DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == destId);
         if (dest is null || dest.InstanceVersion != instanceVersion)
             return;
+
+        if (sourceHandle is not null &&
+            runtimeOutputs.TryGetValue(destId, out RuntimeOutput? current) &&
+            !ReferenceEquals(current.Handle, sourceHandle))
+        {
+            return;
+        }
 
         if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
         {
             dest.RuntimeState = st.State;
             dest.ErrorCode = st.ErrorCode;
         }
+        dest.WaitReason = OutputWaitReason.None;
 
         if (destMeters.TryGetValue(destId, out MeterTracker? m))
             m.Reset();

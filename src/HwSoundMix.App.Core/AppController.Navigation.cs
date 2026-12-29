@@ -631,6 +631,8 @@ public sealed partial class AppController
         {
             foreach (OutputDeviceInfo v in vmics)
             {
+                if (v.Kind != DestinationKind.VirtualMic || !DestinationValidator.IsValidDeviceId(v.Id))
+                    continue;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.VirtualMic &&
@@ -668,6 +670,8 @@ public sealed partial class AppController
         {
             foreach (OutputDeviceInfo p in playbacks)
             {
+                if (p.Kind != DestinationKind.Ear || !DestinationValidator.IsValidDeviceId(p.Id))
+                    continue;
                 DestinationEntry? added = destinations.FirstOrDefault(d =>
                     !(overlayKind == OverlayKind.ReselectDestination && d.Id == overlayTargetId && d.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     d.Kind == DestinationKind.Ear &&
@@ -1152,7 +1156,8 @@ public sealed partial class AppController
                 d.Target.IsPlaceholder,
                 needsReselect,
                 canListen,
-                d.Kind == DestinationKind.Ear ? null : (canListen ? null : listenReason)));
+                d.Kind == DestinationKind.Ear ? null : (canListen ? null : listenReason),
+                d.RuntimeState == CaptureState.Starting ? d.WaitReason : OutputWaitReason.None));
         }
 
         var cellSnaps = new Dictionary<(int, int), CellSnapshot>(cells.Count);
@@ -1306,7 +1311,9 @@ public sealed partial class AppController
 
         return d.RuntimeState switch
         {
-            CaptureState.Starting => "開始しています",
+            CaptureState.Starting => d.WaitReason == OutputWaitReason.WaitingForCapture
+                ? "受け手で仮想マイクを選んでください"
+                : "開始しています",
             CaptureState.Lost => "機器がありません",
             CaptureState.Failed => "出力できません",
             _ => null

@@ -9,6 +9,7 @@ public sealed partial class AppController
     private readonly Dictionary<int, Dictionary<int, Route>> lastSentRoutesByDest = [];
     private int reconcileCompletedVersion;
     private int reconcileRequestedVersion;
+    internal Action? OnBeforePollApply { get; set; }
 
     internal void WaitForReconcileIdle(int timeoutMs = 5_000)
     {
@@ -102,13 +103,14 @@ public sealed partial class AppController
         }
 
         // 3. Read output statuses, peaks, and stats (single read per output!).
-        var outResults = new List<(int Id, int InstanceVersion, CaptureStatus Status, bool Registered, float Peak, OutputStats Stats)>(outList.Count);
+        var outResults = new List<(int Id, int InstanceVersion, IOutputHandle Handle, OutputId? EngineOutputId, LiveOutputStatus LiveStatus, float Peak, OutputStats Stats)>(outList.Count);
         foreach ((int id, RuntimeOutput rt) in outList)
         {
-            CaptureStatus st;
-            try { st = rt.Handle.Status; }
+            LiveOutputStatus liveStatus;
+            try { liveStatus = ReadOutputStatus(rt.Handle); }
             catch (ObjectDisposedException) { continue; }
 
+            CaptureStatus st = liveStatus.Status;
             bool registered = rt.EngineOutputId.HasValue;
             float peak = 0f;
             var stats = new OutputStats(1f, 0);
@@ -131,10 +133,12 @@ public sealed partial class AppController
                 }
             }
 
-            outResults.Add((id, rt.InstanceVersion, st, registered, peak, stats));
+            outResults.Add((id, rt.InstanceVersion, rt.Handle, rt.EngineOutputId, liveStatus, peak, stats));
         }
 
-        // 4. Apply polled observations under stateLock (matching InstanceVersion!).
+        OnBeforePollApply?.Invoke();
+
+        // 4. Apply polled observations under stateLock (matching InstanceVersion and active registration!).
         lock (stateLock)
         {
             if (disposed || !ReferenceEquals(engine, currentEngine))
@@ -170,16 +174,33 @@ public sealed partial class AppController
                 }
             }
 
-            foreach ((int id, int version, CaptureStatus st, bool registered, float peak, OutputStats stats) in outResults)
+            foreach ((int id, int version, IOutputHandle polledHandle, OutputId? polledOutputId, LiveOutputStatus liveStatus, float peak, OutputStats stats) in outResults)
             {
                 DestinationEntry? dest = destinations.FirstOrDefault(d => d.Id == id);
                 if (dest is null || dest.InstanceVersion != version)
                     continue;
 
+                if (!runtimeOutputs.TryGetValue(id, out RuntimeOutput? currentRt) ||
+                    !ReferenceEquals(currentRt.Handle, polledHandle) ||
+                    currentRt.EngineOutputId != polledOutputId)
+                {
+                    continue;
+                }
+
+                CaptureStatus st = liveStatus.Status;
+                OutputWaitReason normalizedReason = st.State == CaptureState.Starting
+                    ? liveStatus.WaitReason
+                    : OutputWaitReason.None;
+
                 if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
                 {
                     dest.RuntimeState = st.State;
                     dest.ErrorCode = st.ErrorCode;
+                    dest.WaitReason = normalizedReason;
+                }
+                else
+                {
+                    dest.WaitReason = OutputWaitReason.None;
                 }
 
                 if (dest.RuntimeState is CaptureState.Lost or CaptureState.Failed)
@@ -193,7 +214,7 @@ public sealed partial class AppController
                     }
                     needTopologyReconcile = true;
                 }
-                else if (registered && mode is AppMode.Checking or AppMode.Sending)
+                else if (polledOutputId.HasValue && dest.RuntimeState == CaptureState.Running && mode is AppMode.Checking or AppMode.Sending)
                 {
                     if (destMeters.TryGetValue(id, out MeterTracker? m))
                         m.UpdateOutput(peak, stats, currentAutoReduce, nowTicks, freq);
@@ -650,6 +671,11 @@ public sealed partial class AppController
             {
                 if (!IsOutputStillDesired(plan, dest)) return false;
                 if (runtimeOutputs.ContainsKey(dest.Id)) continue;
+                if (!DestinationValidator.IsValidDeviceId(dest.Target.DeviceId))
+                {
+                    MarkDestinationFailed(dest.Id, dest.InstanceVersion, unchecked((int)0x80070057));
+                    return false;
+                }
                 if (IsUnavailableLocked(dest.Target.Kind, dest.Target.DeviceId))
                 {
                     MarkDestinationFailed(dest.Id, dest.InstanceVersion, unchecked((int)0x800705B4));
@@ -847,6 +873,7 @@ public sealed partial class AppController
 
             dest.RuntimeState = CaptureState.Failed;
             dest.ErrorCode = code;
+            dest.WaitReason = OutputWaitReason.None;
 
             if (destMeters.TryGetValue(destId, out MeterTracker? m))
                 m.Reset();

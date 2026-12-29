@@ -1,0 +1,192 @@
+namespace HwSoundMix.App.Core;
+
+public enum DosDeviceQueryStatus
+{
+    NotFound,
+    Found,
+    Failed
+}
+
+public readonly record struct DosDeviceQueryResult(
+    DosDeviceQueryStatus Status,
+    string? FirstTarget = null,
+    int ErrorCode = 0);
+
+public interface IDosDeviceQuery
+{
+    DosDeviceQueryResult Query(string deviceName);
+}
+
+public readonly record struct PlaybackEndpointCandidate(string? Id, string? FriendlyName);
+
+public sealed class DestinationCatalogException : Exception
+{
+    public int ErrorCode { get; }
+
+    public DestinationCatalogException(string message, int errorCode = 0, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        ErrorCode = errorCode;
+    }
+}
+
+public static class DestinationValidator
+{
+    public const string VirtualMicDeviceId = "HwSoundMixMic1";
+    public const string VirtualMicDosTarget = @"\Device\HwSoundMixMic1";
+    public const string VirtualMicDisplayName = "HW Sound Mix Virtual Microphone";
+    public const string VirtualMicNotFoundMessage = "仮想マイクが見つかりません。自分の耳だけで確認できます";
+    public const string VirtualMicQueryFailedMessage = "仮想マイクの一覧を取得できませんでした";
+
+    public static bool IsValidDeviceId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && id.IndexOf('\0') < 0;
+
+    public static bool IsValidVirtualMicId(string? id) =>
+        IsValidDeviceId(id) && string.Equals(id, VirtualMicDeviceId, StringComparison.OrdinalIgnoreCase);
+
+    public static OutputDeviceInfo? MatchPresetDestination(
+        DestinationKind kind,
+        string? savedDeviceId,
+        IReadOnlyList<OutputDeviceInfo> candidates)
+    {
+        if (!IsValidDeviceId(savedDeviceId) || candidates.Count == 0)
+            return null;
+
+        OutputDeviceInfo? matched = null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            OutputDeviceInfo candidate = candidates[i];
+            if (candidate.Kind != kind || !IsValidDeviceId(candidate.Id))
+                continue;
+
+            if (!string.Equals(candidate.Id, savedDeviceId, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (matched is not null)
+                return null; // Multiple matches -> do not open.
+
+            matched = candidate;
+        }
+
+        return matched;
+    }
+
+    public static string? ParseFirstDosTarget(ReadOnlySpan<char> multiSzBuffer)
+    {
+        if (multiSzBuffer.IsEmpty)
+            return null;
+
+        int nul = multiSzBuffer.IndexOf('\0');
+        ReadOnlySpan<char> first = nul >= 0 ? multiSzBuffer.Slice(0, nul) : multiSzBuffer;
+        return first.IsEmpty ? null : first.ToString();
+    }
+}
+
+public static class DestinationCatalogBuilder
+{
+    private const int DisambiguationSuffixLength = 6;
+
+    public static IReadOnlyList<OutputDeviceInfo> BuildPlaybackDevices(
+        IEnumerable<PlaybackEndpointCandidate> rawEndpoints)
+    {
+        ArgumentNullException.ThrowIfNull(rawEndpoints);
+
+        var valid = new List<(string Id, string BaseName)>();
+        var nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (PlaybackEndpointCandidate endpoint in rawEndpoints)
+        {
+            if (!DestinationValidator.IsValidDeviceId(endpoint.Id))
+                continue;
+
+            string id = endpoint.Id!;
+            string baseName = string.IsNullOrWhiteSpace(endpoint.FriendlyName)
+                ? id
+                : endpoint.FriendlyName.Trim();
+
+            valid.Add((id, baseName));
+            nameCounts[baseName] = nameCounts.GetValueOrDefault(baseName) + 1;
+        }
+
+        if (valid.Count == 0)
+            return [];
+
+        var seenIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<OutputDeviceInfo>(valid.Count);
+
+        foreach ((string id, string baseName) in valid)
+        {
+            string displayName = baseName;
+            if (nameCounts[baseName] > 1)
+            {
+                int index = seenIndices.GetValueOrDefault(baseName) + 1;
+                seenIndices[baseName] = index;
+                string suffix = id.Length <= DisambiguationSuffixLength
+                    ? id
+                    : id[^DisambiguationSuffixLength..];
+                displayName = $"{baseName} ({index}・…{suffix})";
+            }
+
+            result.Add(new OutputDeviceInfo(id, displayName, DestinationKind.Ear, IsPlaceholder: false));
+        }
+
+        return result;
+    }
+
+    public static IReadOnlyList<OutputDeviceInfo> BuildVirtualMics(DosDeviceQueryResult queryResult)
+    {
+        switch (queryResult.Status)
+        {
+            case DosDeviceQueryStatus.NotFound:
+                return [];
+
+            case DosDeviceQueryStatus.Found:
+                if (string.Equals(queryResult.FirstTarget, DestinationValidator.VirtualMicDosTarget, StringComparison.Ordinal))
+                {
+                    return
+                    [
+                        new OutputDeviceInfo(
+                            DestinationValidator.VirtualMicDeviceId,
+                            DestinationValidator.VirtualMicDisplayName,
+                            DestinationKind.VirtualMic,
+                            IsPlaceholder: false)
+                    ];
+                }
+
+                throw new DestinationCatalogException(
+                    DestinationValidator.VirtualMicQueryFailedMessage,
+                    queryResult.ErrorCode);
+
+            default:
+                throw new DestinationCatalogException(
+                    DestinationValidator.VirtualMicQueryFailedMessage,
+                    queryResult.ErrorCode);
+        }
+    }
+}
+
+public sealed class LiveDestinationCatalog : IDestinationCatalog
+{
+    private readonly Func<IReadOnlyList<PlaybackEndpointCandidate>> enumeratePlayback;
+    private readonly IDosDeviceQuery dosQuery;
+
+    public LiveDestinationCatalog(
+        Func<IReadOnlyList<PlaybackEndpointCandidate>> enumeratePlayback,
+        IDosDeviceQuery dosQuery)
+    {
+        this.enumeratePlayback = enumeratePlayback ?? throw new ArgumentNullException(nameof(enumeratePlayback));
+        this.dosQuery = dosQuery ?? throw new ArgumentNullException(nameof(dosQuery));
+    }
+
+    public IReadOnlyList<OutputDeviceInfo> GetVirtualMics()
+    {
+        DosDeviceQueryResult result = dosQuery.Query(DestinationValidator.VirtualMicDeviceId);
+        return DestinationCatalogBuilder.BuildVirtualMics(result);
+    }
+
+    public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices()
+    {
+        IReadOnlyList<PlaybackEndpointCandidate> raw = enumeratePlayback();
+        return DestinationCatalogBuilder.BuildPlaybackDevices(raw);
+    }
+}
