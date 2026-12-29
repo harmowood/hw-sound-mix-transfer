@@ -22,6 +22,9 @@ public partial class MainWindow : Window
     private readonly bool isDemoMode;
     private readonly bool ownsController;
     private readonly Func<Task>? onShutdownRequestedAsync;
+    private readonly IAppSettingsStore settingsStore;
+    private readonly AppSettingsSaveQueue settingsSaveQueue;
+    private readonly ISystemThemeReader systemThemeReader;
     private readonly DispatcherTimer pollTimer;
     private readonly PowerNotificationBridge powerBridge;
 
@@ -36,6 +39,18 @@ public partial class MainWindow : Window
 
     private readonly Dictionary<string, Button> overlayCandidateButtons = [];
     private Button? overlayAutoReduceButton;
+    private readonly Dictionary<ThemePreference, RadioButton> overlayThemeButtons = [];
+    private Border? overlayThemeErrorBanner;
+    private TextBlock? overlayThemeErrorText;
+    private TextBlock? overlayHighContrastNote;
+
+    private ThemePreference currentThemePreference;
+    private AppThemeMode currentEffectiveTheme;
+    private double lastAppliedTextScale = 1.0;
+    private bool lastKnownSystemHighContrast;
+    private string? themeSaveErrorNotice;
+    private long latestThemeSaveGeneration;
+    private bool updatingThemeRadioControls;
 
     // In-window SaveAs overlay (avoids modal ShowDialog so StopAll remains clickable)
     private bool isSaveAsOverlayOpen;
@@ -61,6 +76,14 @@ public partial class MainWindow : Window
     internal TextBox? SaveAsInputBoxForTests => saveAsInputBox;
     internal Button? SaveAsConfirmButtonForTests => saveAsConfirmButton;
     internal Button? OverlayAutoReduceButtonForTests => overlayAutoReduceButton;
+    internal IReadOnlyDictionary<ThemePreference, RadioButton> OverlayThemeButtonsForTests => overlayThemeButtons;
+    internal TextBlock? OverlayHighContrastNoteForTests => overlayHighContrastNote;
+    internal Border? OverlayThemeErrorBannerForTests => overlayThemeErrorBanner;
+    internal TextBlock? OverlayThemeErrorTextForTests => overlayThemeErrorText;
+    internal ThemePreference CurrentThemePreference => currentThemePreference;
+    internal AppThemeMode CurrentEffectiveTheme => currentEffectiveTheme;
+    internal string? ThemeSaveErrorNoticeForTests => themeSaveErrorNotice;
+    internal int ThemeApplyCountForTests { get; private set; }
     internal string LastPoliteAnnouncementForTests { get; private set; } = string.Empty;
     internal string LastAssertiveAnnouncementForTests { get; private set; } = string.Empty;
     internal UIElement? LastRegionTabTargetForTests { get; private set; }
@@ -79,20 +102,32 @@ public partial class MainWindow : Window
         bool isDemoMode,
         bool ownsController,
         Func<Task>? onShutdownRequestedAsync,
-        IPowerNotificationRegistrar? powerNotificationRegistrar)
+        IPowerNotificationRegistrar? powerNotificationRegistrar = null,
+        IAppSettingsStore? settingsStore = null,
+        ThemePreference? initialThemePreference = null,
+        ISystemThemeReader? systemThemeReader = null)
     {
         this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
         this.isDemoMode = isDemoMode;
         this.ownsController = ownsController;
         this.onShutdownRequestedAsync = onShutdownRequestedAsync;
+        this.settingsStore = settingsStore ?? new InMemoryAppSettingsStore();
+        settingsSaveQueue = new AppSettingsSaveQueue(this.settingsStore, OnSettingsSaveCompleted);
+        this.systemThemeReader = systemThemeReader ?? WindowsSystemThemeReader.Instance;
+        currentThemePreference = initialThemePreference ?? this.settingsStore.Load().Theme;
+        lastKnownSystemHighContrast = this.systemThemeReader.IsHighContrast;
+        lastAppliedTextScale = this.systemThemeReader.TextScaleFactor;
         powerBridge = new PowerNotificationBridge(
             this.controller,
             powerNotificationRegistrar ?? new WindowsPowerNotificationRegistrar());
 
-        if (Application.Current is null || !Application.Current.Resources.Contains("BgBrush"))
-            ThemeManager.Apply(Resources, AppThemeMode.Light, 1.0);
-
         InitializeComponent();
+
+        if (Application.Current is null || !Application.Current.Resources.Contains("BgBrush"))
+            currentEffectiveTheme = ThemeManager.Apply(Resources, currentThemePreference, this.systemThemeReader);
+        else
+            currentEffectiveTheme = ThemeManager.ResolveEffectiveTheme(currentThemePreference, this.systemThemeReader);
+
         InitializeStaticButtonVisuals();
         WireFocusTracking();
 
@@ -150,11 +185,117 @@ public partial class MainWindow : Window
 
     internal void ApplyTheme(AppThemeMode themeMode, double textScaleFactor = 1.0)
     {
+        if (themeMode is AppThemeMode.System or AppThemeMode.Light or AppThemeMode.Dark)
+        {
+            currentThemePreference = themeMode switch
+            {
+                AppThemeMode.Light => ThemePreference.Light,
+                AppThemeMode.Dark => ThemePreference.Dark,
+                _ => ThemePreference.System
+            };
+        }
+
+        if (Application.Current is not null)
+            ThemeManager.Apply(Application.Current.Resources, themeMode, textScaleFactor);
         ThemeManager.Apply(Resources, themeMode, textScaleFactor);
-        RefreshThemeMetrics();
+        currentEffectiveTheme = ThemeManager.ResolveEffectiveTheme(themeMode);
+        lastAppliedTextScale = textScaleFactor;
+        UpdateSettingsThemeControlsInPlace();
+        RefreshThemeMetrics(rebuildOverlay: true);
     }
 
-    internal void RefreshThemeMetrics()
+    internal void SelectThemePreference(ThemePreference preference, bool focusOption = false)
+    {
+        currentThemePreference = preference;
+        ApplyEffectiveThemeFromState(textScaleOverride: null);
+
+        if (focusOption && overlayThemeButtons.TryGetValue(preference, out RadioButton? rb))
+        {
+            controller.SetFocus(new FocusTarget(FocusArea.OverlayThemeGroup));
+            if (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests)
+                rb.Focus();
+        }
+
+        // Save off the UI and audio threads so slow disk I/O never delays StopAll/Ctrl+Shift+S/StopSend.
+        latestThemeSaveGeneration = settingsSaveQueue.Enqueue(new AppSettingsData(preference));
+    }
+
+    internal bool WaitForSettingsSave(TimeSpan timeout) => settingsSaveQueue.WaitForIdle(timeout);
+
+    private void OnSettingsSaveCompleted(long generation, bool succeeded)
+    {
+        if (closed)
+            return;
+
+        _ = Dispatcher.BeginInvoke(() => ApplySettingsSaveResult(generation, succeeded));
+    }
+
+    internal void ApplySettingsSaveResult(long generation, bool succeeded)
+    {
+        if (closed || generation != latestThemeSaveGeneration)
+            return;
+
+        if (succeeded)
+        {
+            if (themeSaveErrorNotice is not null)
+            {
+                themeSaveErrorNotice = null;
+                UpdateSettingsThemeControlsInPlace();
+                if (lastSnapshot is not null)
+                    UpdateFooter(lastSnapshot, lastSnapshot);
+            }
+        }
+        else
+        {
+            // Keep the chosen display mode active, and notify without exposing any file path or exception details.
+            themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
+            UpdateSettingsThemeControlsInPlace();
+            if (lastSnapshot is not null)
+                UpdateFooter(lastSnapshot, lastSnapshot);
+            RaiseLiveAnnouncement(themeSaveErrorNotice, assertive: false);
+        }
+    }
+
+    internal void HandleSystemPreferenceChanged()
+    {
+        bool isHC = systemThemeReader.IsHighContrast;
+        double textScale = systemThemeReader.TextScaleFactor;
+        AppThemeMode nextEffective = ThemeManager.ResolveEffectiveTheme(currentThemePreference, systemThemeReader);
+
+        bool themeChanged = nextEffective != currentEffectiveTheme;
+        bool hcChanged = isHC != lastKnownSystemHighContrast;
+        bool scaleChanged = Math.Abs(textScale - lastAppliedTextScale) > 0.001;
+
+        // While High Contrast is active, switching between High Contrast color schemes keeps IsHighContrast==true,
+        // so always re-apply brushes to refresh OS system colors.
+        if (!themeChanged && !hcChanged && !scaleChanged && !isHC)
+            return;
+
+        ApplyEffectiveThemeFromState(textScaleOverride: textScale);
+    }
+
+    private void ApplyEffectiveThemeFromState(double? textScaleOverride)
+    {
+        bool isHC = systemThemeReader.IsHighContrast;
+        double scale = textScaleOverride ?? systemThemeReader.TextScaleFactor;
+        bool scaleChanged = Math.Abs(scale - lastAppliedTextScale) > 0.001;
+
+        AppThemeMode effective = ThemeManager.ResolveEffectiveTheme(currentThemePreference, systemThemeReader);
+        if (Application.Current is not null)
+            effective = ThemeManager.Apply(Application.Current.Resources, currentThemePreference, systemThemeReader, scale);
+        if (Application.Current is null || Resources.Contains("BgBrush"))
+            effective = ThemeManager.Apply(Resources, currentThemePreference, systemThemeReader, scale);
+
+        currentEffectiveTheme = effective;
+        lastKnownSystemHighContrast = isHC;
+        lastAppliedTextScale = scale;
+        ThemeApplyCountForTests++;
+
+        UpdateSettingsThemeControlsInPlace();
+        RefreshThemeMetrics(rebuildOverlay: scaleChanged);
+    }
+
+    internal void RefreshThemeMetrics(bool rebuildOverlay = true)
     {
         if (TryFindResource("SourceHeaderWidth") is double srcW)
             SourceHeaderColDef.Width = new GridLength(srcW);
@@ -162,7 +303,7 @@ public partial class MainWindow : Window
         UpdateResponsiveHeaderPlacement(ActualWidth > 0 ? ActualWidth : Width);
         SyncRowAndHeaderHeights();
         UpdateColumnWidths();
-        if (lastSnapshot is not null)
+        if (rebuildOverlay && lastSnapshot is not null)
         {
             lastRenderedOverlay = null;
             ApplySnapshot(lastSnapshot);
@@ -360,6 +501,7 @@ public partial class MainWindow : Window
         closed = true;
         shutdownCompleted = true;
         controller.StopAll();
+        settingsSaveQueue.WaitForIdle(TimeSpan.FromMilliseconds(1500));
         if (ownsController)
         {
             Task disposeTask = Task.Run(() =>
@@ -826,6 +968,8 @@ public partial class MainWindow : Window
 
         string? footerNotice = snap.Notice;
         if (string.IsNullOrEmpty(footerNotice))
+            footerNotice = themeSaveErrorNotice;
+        if (string.IsNullOrEmpty(footerNotice))
         {
             SourceSnapshot? lostSrc = snap.Sources.FirstOrDefault(s => s.RuntimeState is CaptureState.Lost or CaptureState.Failed);
             DestinationSnapshot? lostDst = snap.Destinations.FirstOrDefault(d => d.RuntimeState is CaptureState.Lost or CaptureState.Failed);
@@ -872,6 +1016,10 @@ public partial class MainWindow : Window
                 OverlayBodyPanel.Children.Clear();
                 overlayCandidateButtons.Clear();
                 overlayAutoReduceButton = null;
+                overlayThemeButtons.Clear();
+                overlayThemeErrorBanner = null;
+                overlayThemeErrorText = null;
+                overlayHighContrastNote = null;
                 lastRenderedOverlay = null;
             }
             return false;
@@ -894,6 +1042,10 @@ public partial class MainWindow : Window
         lastRenderedOverlay = ov;
         overlayCandidateButtons.Clear();
         overlayAutoReduceButton = null;
+        overlayThemeButtons.Clear();
+        overlayThemeErrorBanner = null;
+        overlayThemeErrorText = null;
+        overlayHighContrastNote = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = ov.Kind switch
@@ -1020,6 +1172,160 @@ public partial class MainWindow : Window
         Grid.SetColumn(switchBtn, 1);
         row.Children.Add(switchBtn);
         OverlayBodyPanel.Children.Add(row);
+
+        // Divider between AutoReduce and Display Mode
+        var divider = new Border
+        {
+            Height = 1,
+            Margin = new Thickness(20, 4, 20, 4)
+        };
+        divider.SetResourceReference(Border.BackgroundProperty, "EdgeBrush");
+        OverlayBodyPanel.Children.Add(divider);
+
+        // Display Mode (System / Light / Dark)
+        var themeSection = new StackPanel { Margin = new Thickness(20, 12, 20, 12) };
+
+        var themeTitle = new TextBlock
+        {
+            Text = "表示モード",
+            FontWeight = FontWeights.SemiBold
+        };
+        themeTitle.SetResourceReference(TextBlock.FontSizeProperty, "FontBody");
+        themeTitle.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        themeSection.Children.Add(themeTitle);
+
+        var themeDesc = new TextBlock
+        {
+            Text = "画面の明るさを選びます。「システム」はWindowsの設定に合わせます。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 10)
+        };
+        themeDesc.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        themeDesc.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+        themeSection.Children.Add(themeDesc);
+
+        var radioGroupPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal
+        };
+        AutomationProperties.SetName(radioGroupPanel, "表示モード");
+
+        (ThemePreference Pref, string Label)[] options =
+        [
+            (ThemePreference.System, "システム"),
+            (ThemePreference.Light, "ライト"),
+            (ThemePreference.Dark, "ダーク")
+        ];
+
+        updatingThemeRadioControls = true;
+        try
+        {
+            for (int i = 0; i < options.Length; i++)
+            {
+                ThemePreference pref = options[i].Pref;
+                string label = options[i].Label;
+                var rb = new RadioButton
+                {
+                    Content = label,
+                    GroupName = "ThemeModeGroup",
+                    IsChecked = currentThemePreference == pref,
+                    Margin = i < options.Length - 1 ? new Thickness(0, 0, 8, 4) : new Thickness(0, 0, 0, 4)
+                };
+                rb.SetResourceReference(StyleProperty, "ThemeOptionRadioStyle");
+                AutomationProperties.SetName(rb, $"表示モード：{label}");
+                AutomationProperties.SetPositionInSet(rb, i + 1);
+                AutomationProperties.SetSizeOfSet(rb, options.Length);
+
+                rb.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayThemeGroup));
+                rb.Click += (_, _) =>
+                {
+                    if (!updatingThemeRadioControls)
+                        SelectThemePreference(pref, focusOption: true);
+                };
+
+                overlayThemeButtons[pref] = rb;
+                radioGroupPanel.Children.Add(rb);
+            }
+        }
+        finally
+        {
+            updatingThemeRadioControls = false;
+        }
+
+        themeSection.Children.Add(radioGroupPanel);
+
+        var hcNote = new TextBlock
+        {
+            Text = "Windowsのハイコントラストがオンのため、ハイコントラスト表示を優先しています。",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        hcNote.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        hcNote.SetResourceReference(TextBlock.ForegroundProperty, "WarnBrush");
+        overlayHighContrastNote = hcNote;
+        themeSection.Children.Add(hcNote);
+
+        var errText = new TextBlock
+        {
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        errText.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        errText.SetResourceReference(TextBlock.ForegroundProperty, "MuteBrush");
+        overlayThemeErrorText = errText;
+
+        var errBanner = new Border
+        {
+            Margin = new Thickness(0, 10, 0, 0),
+            Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Child = errText,
+            Visibility = Visibility.Collapsed
+        };
+        errBanner.SetResourceReference(Border.BackgroundProperty, "PinkBrush");
+        errBanner.SetResourceReference(Border.BorderBrushProperty, "MuteBrush");
+        overlayThemeErrorBanner = errBanner;
+        themeSection.Children.Add(errBanner);
+
+        OverlayBodyPanel.Children.Add(themeSection);
+        UpdateSettingsThemeControlsInPlace();
+    }
+
+    private void UpdateSettingsThemeControlsInPlace()
+    {
+        bool isHC = systemThemeReader.IsHighContrast;
+        string hcHelp = isHC
+            ? "Windowsのハイコントラストがオンのため、ハイコントラスト表示を優先しています"
+            : string.Empty;
+
+        updatingThemeRadioControls = true;
+        try
+        {
+            foreach ((ThemePreference pref, RadioButton rb) in overlayThemeButtons)
+            {
+                bool shouldCheck = currentThemePreference == pref;
+                if (rb.IsChecked != shouldCheck)
+                    rb.IsChecked = shouldCheck;
+                AutomationProperties.SetHelpText(rb, hcHelp);
+            }
+        }
+        finally
+        {
+            updatingThemeRadioControls = false;
+        }
+
+        if (overlayHighContrastNote is not null)
+            overlayHighContrastNote.Visibility = isHC ? Visibility.Visible : Visibility.Collapsed;
+
+        if (overlayThemeErrorBanner is not null && overlayThemeErrorText is not null)
+        {
+            bool hasErr = !string.IsNullOrEmpty(themeSaveErrorNotice);
+            overlayThemeErrorText.Text = themeSaveErrorNotice ?? string.Empty;
+            overlayThemeErrorBanner.Visibility = hasErr ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void BuildCandidateOverlayBody(OverlaySnapshot ov)
@@ -1277,6 +1583,10 @@ public partial class MainWindow : Window
         lastRenderedOverlay = null;
         overlayCandidateButtons.Clear();
         overlayAutoReduceButton = null;
+        overlayThemeButtons.Clear();
+        overlayThemeErrorBanner = null;
+        overlayThemeErrorText = null;
+        overlayHighContrastNote = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = "プリセットを別名で保存";
@@ -1672,6 +1982,8 @@ public partial class MainWindow : Window
     {
         AppSnapshot snap = controller.GetSnapshot();
         var menu = new ContextMenu();
+        if (Application.Current is null)
+            menu.Resources.MergedDictionaries.Add(Resources);
         AttachEmergencyStopToMenu(menu);
 
         if (snap.PresetNames.Count == 0)
@@ -1713,6 +2025,8 @@ public partial class MainWindow : Window
     {
         AppSnapshot snap = controller.GetSnapshot();
         var menu = new ContextMenu();
+        if (Application.Current is null)
+            menu.Resources.MergedDictionaries.Add(Resources);
         AttachEmergencyStopToMenu(menu);
 
         var overwriteItem = new MenuItem
@@ -1811,6 +2125,12 @@ public partial class MainWindow : Window
 
         if (ReferenceEquals(focusedElement, overlayAutoReduceButton))
             return new FocusedUiTarget(FocusedUiKind.OverlayAutoReduceToggle);
+
+        foreach ((ThemePreference pref, RadioButton rb) in overlayThemeButtons)
+        {
+            if (ReferenceEquals(focusedElement, rb))
+                return new FocusedUiTarget(FocusedUiKind.OverlayThemeOption, (int)pref);
+        }
 
         if (focusedElement is TableCellControl cell)
             return new FocusedUiTarget(FocusedUiKind.Cell, cell.SourceId, cell.DestinationId);
@@ -1937,6 +2257,18 @@ public partial class MainWindow : Window
                 controller.SetAutoReduce(!snap.AutoReduce);
                 ApplySnapshot(controller.GetSnapshot());
                 return true;
+
+            case RoutedKeyActionKind.SelectOverlayThemeOption:
+            {
+                ThemePreference pref = action.TargetPrimaryId switch
+                {
+                    1 => ThemePreference.Light,
+                    2 => ThemePreference.Dark,
+                    _ => ThemePreference.System
+                };
+                SelectThemePreference(pref, focusOption: true);
+                return true;
+            }
 
             case RoutedKeyActionKind.Undo:
                 if (controller.HandleTableShortcut("Z", ctrl: true))
@@ -2221,6 +2553,9 @@ public partial class MainWindow : Window
         FocusArea.OverlayRefreshButton => OverlayRefreshButton,
         FocusArea.OverlayCloseButton => OverlayCloseButton,
         FocusArea.OverlayAutoReduceToggle => overlayAutoReduceButton,
+        FocusArea.OverlayThemeGroup => overlayThemeButtons.TryGetValue(currentThemePreference, out RadioButton? themeRb)
+            ? themeRb
+            : overlayThemeButtons.Values.FirstOrDefault(),
         FocusArea.OverlayCandidate when snap.Focus.CandidateKey is not null &&
             overlayCandidateButtons.TryGetValue(snap.Focus.CandidateKey, out Button? candBtn) => candBtn,
         FocusArea.StopSendingButton => StopSendButton,
@@ -2246,4 +2581,11 @@ public partial class MainWindow : Window
     internal SourceHeaderControl? GetSourceHeaderForTests(int sourceId) => sourceHeaders.GetValueOrDefault(sourceId);
     internal DestinationHeaderControl? GetDestHeaderForTests(int destId) => destHeaders.GetValueOrDefault(destId);
     internal TableCellControl? GetCellForTests(int sourceId, int destId) => cellControls.GetValueOrDefault((sourceId, destId));
+
+    private sealed class InMemoryAppSettingsStore : IAppSettingsStore
+    {
+        private AppSettingsData current = AppSettingsData.Default;
+        public AppSettingsData Load() => current;
+        public void Save(AppSettingsData settings) => current = settings;
+    }
 }
