@@ -43,6 +43,9 @@ public partial class MainWindow : Window
     private Border? overlayThemeErrorBanner;
     private TextBlock? overlayThemeErrorText;
     private TextBlock? overlayHighContrastNote;
+    private Border? overlayEarOverlapAdvisory;
+    private TextBlock? overlayEarOverlapAdvisoryText;
+    private bool earOverlapDismissedForCurrentSession;
 
     private ThemePreference currentThemePreference;
     private AppThemeMode currentEffectiveTheme;
@@ -80,6 +83,15 @@ public partial class MainWindow : Window
     internal TextBlock? OverlayHighContrastNoteForTests => overlayHighContrastNote;
     internal Border? OverlayThemeErrorBannerForTests => overlayThemeErrorBanner;
     internal TextBlock? OverlayThemeErrorTextForTests => overlayThemeErrorText;
+    internal Border InfoStripBannerForTests => InfoStripBanner;
+    internal TextBlock DemoBadgeTextForTests => DemoBadgeText;
+    internal TextBlock PlaceholderBannerTextForTests => PlaceholderBannerText;
+    internal Border HeadphoneBannerForTests => HeadphoneBanner;
+    internal Border EarOverlapBannerForTests => EarOverlapBanner;
+    internal TextBlock EarOverlapBannerTextForTests => EarOverlapBannerText;
+    internal Button DismissEarOverlapButtonForTests => DismissEarOverlapButton;
+    internal Border? OverlayEarOverlapAdvisoryForTests => overlayEarOverlapAdvisory;
+    internal TextBlock? OverlayEarOverlapAdvisoryTextForTests => overlayEarOverlapAdvisoryText;
     internal ThemePreference CurrentThemePreference => currentThemePreference;
     internal AppThemeMode CurrentEffectiveTheme => currentEffectiveTheme;
     internal string? ThemeSaveErrorNoticeForTests => themeSaveErrorNotice;
@@ -621,6 +633,18 @@ public partial class MainWindow : Window
 
         HeadphoneBanner.Visibility = snap.HeadphoneWarningPending ? Visibility.Visible : Visibility.Collapsed;
 
+        bool hearingAppInEar = IsHearingAppAudioInEar(snap);
+        if (!hearingAppInEar)
+            earOverlapDismissedForCurrentSession = false;
+
+        bool showEarOverlap = hearingAppInEar && !earOverlapDismissedForCurrentSession;
+        EarOverlapBanner.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
+        if (showEarOverlap)
+        {
+            EarOverlapBannerText.Text = DestinationValidator.EarOverlapAdvisoryText;
+            AutomationProperties.SetName(EarOverlapBannerText, DestinationValidator.EarOverlapAdvisoryText);
+        }
+
         if (snap.Mode == AppMode.Error)
         {
             ErrorBanner.Visibility = Visibility.Visible;
@@ -1020,6 +1044,8 @@ public partial class MainWindow : Window
                 overlayThemeErrorBanner = null;
                 overlayThemeErrorText = null;
                 overlayHighContrastNote = null;
+                overlayEarOverlapAdvisory = null;
+                overlayEarOverlapAdvisoryText = null;
                 lastRenderedOverlay = null;
             }
             return false;
@@ -1046,6 +1072,8 @@ public partial class MainWindow : Window
         overlayThemeErrorBanner = null;
         overlayThemeErrorText = null;
         overlayHighContrastNote = null;
+        overlayEarOverlapAdvisory = null;
+        overlayEarOverlapAdvisoryText = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = ov.Kind switch
@@ -1076,7 +1104,7 @@ public partial class MainWindow : Window
         else
         {
             OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
-            BuildCandidateOverlayBody(ov);
+            BuildCandidateOverlayBody(ov, snap);
         }
 
         return true;
@@ -1328,7 +1356,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BuildCandidateOverlayBody(OverlaySnapshot ov)
+    private void BuildCandidateOverlayBody(OverlaySnapshot ov, AppSnapshot snap)
     {
         if (!string.IsNullOrEmpty(ov.LoadErrorMessage))
             OverlayBodyPanel.Children.Add(CreateOverlayBanner(ov.LoadErrorMessage, isError: true));
@@ -1393,15 +1421,23 @@ public partial class MainWindow : Window
         {
             var vmics = ov.Candidates.Where(c => c.IsVirtualMic).ToList();
             var ears = ov.Candidates.Where(c => c.IsPlaybackDevice).ToList();
+            DestinationSnapshot? reselectTarget = ov.Kind == OverlayKind.ReselectDestination && ov.TargetId is int tid
+                ? snap.Destinations.FirstOrDefault(d => d.Id == tid)
+                : null;
 
-            if (ov.Kind == OverlayKind.AddDestination || vmics.Count > 0 || ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics))
+            bool showVmicSection = ov.Kind == OverlayKind.AddDestination ||
+                vmics.Count > 0 ||
+                ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics) ||
+                reselectTarget?.Kind == DestinationKind.VirtualMic;
+
+            if (showVmicSection)
             {
                 AddOverlaySectionHeader("仮想マイク");
                 if (vmics.Count == 0)
                 {
                     AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics)
-                        ? "仮想マイクの一覧を取得できませんでした。"
-                        : "仮想マイクが見つかりませんでした。");
+                        ? DestinationValidator.VirtualMicQueryFailedMessage
+                        : DestinationValidator.VirtualMicNotFoundMessage);
                 }
                 else
                 {
@@ -1410,9 +1446,19 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (ov.Kind == OverlayKind.AddDestination || ears.Count > 0 || ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices))
+            bool showEarSection = ov.Kind == OverlayKind.AddDestination ||
+                ears.Count > 0 ||
+                ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices) ||
+                reselectTarget?.Kind == DestinationKind.Ear;
+
+            if (showEarSection)
             {
                 AddOverlaySectionHeader("再生機器（自分の耳）");
+                Border advisory = CreateOverlayInfoBanner(DestinationValidator.EarOverlapAdvisoryText, out TextBlock advisoryText);
+                overlayEarOverlapAdvisory = advisory;
+                overlayEarOverlapAdvisoryText = advisoryText;
+                OverlayBodyPanel.Children.Add(advisory);
+
                 if (ears.Count == 0)
                 {
                     AddOverlayEmptyText(ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices)
@@ -1450,6 +1496,78 @@ public partial class MainWindow : Window
         border.SetResourceReference(Border.BackgroundProperty, isError ? "PinkBrush" : "GoldBrush");
         border.SetResourceReference(Border.BorderBrushProperty, isError ? "MuteBrush" : "WarnBrush");
         return border;
+    }
+
+    private static Border CreateOverlayInfoBanner(string message, out TextBlock textBlock)
+    {
+        var text = new TextBlock
+        {
+            Text = message,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        text.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        text.SetResourceReference(TextBlock.ForegroundProperty, "BannerFgBrush");
+        AutomationProperties.SetName(text, message);
+        textBlock = text;
+
+        var border = new Border
+        {
+            Margin = new Thickness(20, 4, 20, 8),
+            Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Child = text
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "BannerBgBrush");
+        border.SetResourceReference(Border.BorderBrushProperty, "BannerEdgeBrush");
+        return border;
+    }
+
+    internal static bool IsHearingAppAudioInEar(AppSnapshot snap)
+    {
+        if (snap.Mode is not (AppMode.Checking or AppMode.Sending))
+            return false;
+
+        DestinationSnapshot? ear = snap.Destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
+        if (ear is null ||
+            !ear.Target.IsAssigned ||
+            ear.RuntimeState is CaptureState.Lost or CaptureState.Failed ||
+            ear.ColumnMuted)
+        {
+            return false;
+        }
+
+        if (snap.Listening.Kind == ListeningKind.Cell)
+        {
+            SourceSnapshot? src = snap.Sources.FirstOrDefault(s => s.Id == snap.Listening.SourceId);
+            return src is not null &&
+                src.Kind == SourceKind.App &&
+                src.Target.IsAssigned &&
+                src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed);
+        }
+
+        int targetDestId = snap.Listening.Kind == ListeningKind.Destination
+            ? snap.Listening.DestinationId
+            : ear.Id;
+        DestinationSnapshot? targetDest = snap.Destinations.FirstOrDefault(d => d.Id == targetDestId);
+        if (targetDest is null || targetDest.ColumnMuted)
+            return false;
+
+        foreach (SourceSnapshot s in snap.Sources)
+        {
+            if (s.Kind != SourceKind.App ||
+                !s.Target.IsAssigned ||
+                s.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            {
+                continue;
+            }
+
+            if (snap.Cells.TryGetValue((s.Id, targetDestId), out CellSnapshot? cell) && !cell.EffectivelyMuted)
+                return true;
+        }
+
+        return false;
     }
 
     private void AddOverlaySectionHeader(string title)
@@ -1587,6 +1705,8 @@ public partial class MainWindow : Window
         overlayThemeErrorBanner = null;
         overlayThemeErrorText = null;
         overlayHighContrastNote = null;
+        overlayEarOverlapAdvisory = null;
+        overlayEarOverlapAdvisoryText = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = "プリセットを別名で保存";
@@ -1723,13 +1843,10 @@ public partial class MainWindow : Window
             }
         }
         if (lossMessages.Count > 0)
-        {
             RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
-            return;
-        }
 
-        // 3. Warnings (self-loopback & parent-child)
-        var warnings = new List<string>();
+        // 3-6. Collect all Polite announcements occurring in this tick so none are dropped.
+        var politeMessages = new List<string>();
         var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
         var dstNames = snap.Destinations.ToDictionary(d => d.Id, d => d.Name);
 
@@ -1740,7 +1857,7 @@ public partial class MainWindow : Window
             {
                 string sName = srcNames.GetValueOrDefault(sid, "音源");
                 string dName = dstNames.GetValueOrDefault(did, "送り先");
-                warnings.Add(dName.EndsWith("へ", StringComparison.Ordinal)
+                politeMessages.Add(dName.EndsWith("へ", StringComparison.Ordinal)
                     ? $"注意：{sName}の音が{dName}戻ります"
                     : $"注意：{sName}の音が{dName}へ戻ります");
             }
@@ -1749,19 +1866,48 @@ public partial class MainWindow : Window
         bool hadParentChild = prev.Sources.Any(s => s.HasParentChildWarning);
         bool hasParentChild = snap.Sources.Any(s => s.HasParentChildWarning);
         if (!hadParentChild && hasParentChild)
-            warnings.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
+            politeMessages.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
 
-        if (warnings.Count > 0)
+        if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice)
+            politeMessages.Add(snap.Notice);
+        else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
+            politeMessages.Add($"{snap.UndoText}。元に戻すことができます。");
+
+        foreach (DestinationSnapshot d in snap.Destinations)
         {
-            RaiseLiveAnnouncement(string.Join("。", warnings), assertive: false);
-            return;
+            if (d.RuntimeState == CaptureState.Starting &&
+                d.WaitReason == OutputWaitReason.WaitingForCapture &&
+                !string.IsNullOrEmpty(d.StatusText))
+            {
+                DestinationSnapshot? old = prev.Destinations.FirstOrDefault(x => x.Id == d.Id);
+                if (old is null || old.RuntimeState != CaptureState.Starting || old.WaitReason != OutputWaitReason.WaitingForCapture)
+                    politeMessages.Add($"{d.Name}：{d.StatusText}");
+            }
         }
 
-        // 4. Notice / Undo
-        if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice)
-            RaiseLiveAnnouncement(snap.Notice, assertive: false);
-        else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
-            RaiseLiveAnnouncement($"{snap.UndoText}。元に戻すことができます。", assertive: false);
+        if (!IsHearingAppAudioInEar(prev) && IsHearingAppAudioInEar(snap) && !earOverlapDismissedForCurrentSession)
+            politeMessages.Add(DestinationValidator.EarOverlapAdvisoryText);
+
+        if (politeMessages.Count > 0)
+            RaiseLiveAnnouncement(JoinJapaneseAnnouncements(politeMessages), assertive: false);
+    }
+
+    private static string JoinJapaneseAnnouncements(List<string> parts)
+    {
+        if (parts.Count == 1)
+            return parts[0];
+
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            string part = parts[i].Trim();
+            if (part.Length == 0)
+                continue;
+            if (sb.Length > 0 && sb[^1] != '。')
+                sb.Append('。');
+            sb.Append(part);
+        }
+        return sb.ToString();
     }
 
     private void RaiseLiveAnnouncement(string text, bool assertive)
@@ -1976,6 +2122,16 @@ public partial class MainWindow : Window
     {
         controller.DismissHeadphoneWarning();
         ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private void OnDismissEarOverlapClick(object sender, RoutedEventArgs e)
+    {
+        bool hadFocus = ReferenceEquals(Keyboard.FocusedElement, DismissEarOverlapButton) || DismissEarOverlapButton.IsKeyboardFocusWithin;
+        earOverlapDismissedForCurrentSession = true;
+        if (lastSnapshot is not null)
+            UpdateBanners(lastSnapshot, lastSnapshot);
+        if (hadFocus && lastSnapshot is not null)
+            FocusTableEntry(lastSnapshot);
     }
 
     internal ContextMenu BuildPresetPickerMenu()
@@ -2494,6 +2650,8 @@ public partial class MainWindow : Window
         }
         if (HeadphoneBanner.Visibility == Visibility.Visible && DismissHeadphoneButton.IsEnabled)
             list.Add(DismissHeadphoneButton);
+        if (EarOverlapBanner.Visibility == Visibility.Visible && DismissEarOverlapButton.IsEnabled)
+            list.Add(DismissEarOverlapButton);
         return list;
     }
 

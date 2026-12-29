@@ -85,9 +85,9 @@ public sealed partial class AppController : IDisposable
         : this(
             () => new MixEngine(),
             new RealCaptureFactory(),
-            new PlaceholderOutputFactory(),
+            new WindowsOutputFactory(),
             new RealSourceCatalog(),
-            new PlaceholderDestinationCatalog(),
+            new WindowsDestinationCatalog(),
             new LocalFilePresetStore(),
             new SystemClock(),
             enableMonitorGapStop: true)

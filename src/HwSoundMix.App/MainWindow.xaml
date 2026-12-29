@@ -204,13 +204,44 @@
                             Content="閉じる"
                             Foreground="{DynamicResource InkBrush}"
                             Margin="12,0,0,0"
-                            Click="OnDismissHeadphoneClick" />
-                    <TextBlock Text="自分のマイクを聴くときは、ハウリングを防ぐためヘッドホンをお使いください。"
+                            Click="OnDismissHeadphoneClick"
+                            a:AutomationProperties.Name="ヘッドホンの注意を閉じる" />
+                    <TextBlock x:Name="HeadphoneBannerText"
+                               Text="自分のマイクを聴くときは、ハウリングを防ぐためヘッドホンをお使いください。"
                                FontSize="{DynamicResource FontBody}"
                                Foreground="{DynamicResource WarnBrush}"
                                FontWeight="SemiBold"
                                TextWrapping="Wrap"
-                               VerticalAlignment="Center" />
+                               VerticalAlignment="Center"
+                               a:AutomationProperties.Name="自分のマイクを聴くときは、ハウリングを防ぐためヘッドホンをお使いください。" />
+                </DockPanel>
+            </Border>
+
+            <Border x:Name="EarOverlapBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource BannerBgBrush}"
+                    BorderBrush="{DynamicResource BannerEdgeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,7,12,7"
+                    Margin="0,0,0,4">
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="DismissEarOverlapButton"
+                            DockPanel.Dock="Right"
+                            Style="{DynamicResource MixButtonStyle}"
+                            Content="閉じる"
+                            Foreground="{DynamicResource InkBrush}"
+                            Margin="12,0,0,0"
+                            Click="OnDismissEarOverlapClick"
+                            a:AutomationProperties.Name="二重再生の案内を閉じる" />
+                    <TextBlock x:Name="EarOverlapBannerText"
+                               Text="同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。"
+                               FontSize="{DynamicResource FontSmall}"
+                               Foreground="{DynamicResource BannerFgBrush}"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               a:AutomationProperties.Name="同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。" />
                 </DockPanel>
             </Border>
 

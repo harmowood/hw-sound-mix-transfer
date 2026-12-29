@@ -1701,4 +1701,353 @@ public sealed class MainWindowTests
             public void Delete(string name) { }
         }
     }
+
+    [TestMethod]
+    public void Cond12_RealModeVsDemoMode_EarOverlapAdvisory_WaitStatesAndAccessibility()
+    {
+        StaTestRunner.Run(() =>
+        {
+            // 1. Real mode (isDemoMode: false, real non-placeholder destinations) vs Demo mode distinction.
+            var earInfo = new OutputDeviceInfo("{0.0.0.00000000}.{ear-real-1}", "ヘッドホン", DestinationKind.Ear, IsPlaceholder: false);
+            var vmicInfo = new OutputDeviceInfo(
+                DestinationValidator.VirtualMicDeviceId,
+                DestinationValidator.VirtualMicDisplayName,
+                DestinationKind.VirtualMic,
+                IsPlaceholder: false);
+
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [earInfo],
+                VirtualMics = [] // Initially missing virtual mic -> verifies exact NotFound message!
+            };
+
+            var enteredPreparing = new ManualResetEventSlim(false);
+            var toWaitCapture = new ManualResetEventSlim(false);
+            var enteredWaitCapture = new ManualResetEventSlim(false);
+            var toRunning = new ManualResetEventSlim(false);
+            var enteredRunning = new ManualResetEventSlim(false);
+
+            var outputFactory = new ScriptedLiveOutputFactory(
+                createEar: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    ctx.MarkRunningAndSignalStart();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }),
+                createVirtualMic: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    enteredPreparing.Set();
+                    toWaitCapture.Wait();
+                    if (!ctx.ShouldContinue()) return StopResult.Success;
+
+                    ctx.SetWaitingForCapture();
+                    enteredWaitCapture.Set();
+                    toRunning.Wait();
+                    if (!ctx.ShouldContinue()) return StopResult.Success;
+
+                    ctx.MarkRunningAndSignalStart();
+                    enteredRunning.Set();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }));
+
+            using var realController = new AppController(
+                new DemoCaptureFactory(autoFeedAudio: false),
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var realWin = new MainWindow(realController, isDemoMode: false, ownsController: false);
+            realWin.StopPollingForTests();
+            realWin.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            try
+            {
+                // Real mode title and info strip MUST NOT show Demo or Placeholder badges!
+                Assert.DoesNotContain("見本モード", realWin.Title);
+                Assert.AreEqual(Visibility.Collapsed, realWin.InfoStripBannerForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, realWin.DemoBadgeTextForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, realWin.PlaceholderBannerTextForTests.Visibility);
+
+                // Compare with Demo mode window: MUST show [見本モード] and both Demo & Placeholder notices.
+                using (var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false))
+                {
+                    var demoWin = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false);
+                    demoWin.StopPollingForTests();
+                    demoWin.ForceApplySnapshotForTests();
+                    Assert.Contains("見本モード", demoWin.Title);
+                    Assert.AreEqual(Visibility.Visible, demoWin.InfoStripBannerForTests.Visibility);
+                    Assert.AreEqual(Visibility.Visible, demoWin.DemoBadgeTextForTests.Visibility);
+                    Assert.AreEqual(DemoRuntime.DemoBannerText, demoWin.DemoBadgeTextForTests.Text);
+                    Assert.AreEqual(Visibility.Visible, demoWin.PlaceholderBannerTextForTests.Visibility);
+                    demoWin.Close();
+                }
+
+                // 2. AddDestination overlay: virtual mic NotFound message + Ear overlap advisory with AutomationProperties!
+                realController.OpenAddDestinationOverlay();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !realController.GetSnapshot().Overlay.IsLoading, 5_000));
+                realWin.ForceApplySnapshotForTests();
+
+                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryForTests);
+                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
+                Assert.AreEqual(Visibility.Visible, realWin.OverlayEarOverlapAdvisoryForTests.Visibility);
+                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.OverlayEarOverlapAdvisoryTextForTests.Text);
+                Assert.AreEqual(
+                    DestinationValidator.EarOverlapAdvisoryText,
+                    AutomationProperties.GetName(realWin.OverlayEarOverlapAdvisoryTextForTests));
+
+                // Check virtual mic empty message text inside OverlayBodyPanel.
+                bool foundNotFoundMsg = FindAllTextBlocks(realWin).Any(tb => tb.Text == DestinationValidator.VirtualMicNotFoundMessage);
+                Assert.IsTrue(foundNotFoundMsg, "AddDestination overlay must show exact VirtualMicNotFoundMessage.");
+                realController.CloseOverlay();
+                realWin.ForceApplySnapshotForTests();
+
+                // Add Mic, App, Ear, and VirtualMic (real IsPlaceholder = false).
+                destCatalog.VirtualMics = [vmicInfo];
+                int micId = realController.AddMicrophoneSource(new Microphone("mic-1", "自分のマイク")).ExistingId!.Value;
+                int appId = realController.AddAppSource(new PlayingApp(DemoSourceCatalog.GameKey, "Game.exe")).ExistingId!.Value;
+                int earId = realController.AddDestination(earInfo).ExistingId!.Value;
+                int vmicId = realController.AddDestination(vmicInfo).ExistingId!.Value;
+                realWin.ForceApplySnapshotForTests();
+
+                // ReselectDestination overlay for Ear also shows the Ear overlap advisory!
+                realController.OpenReselectDestinationOverlay(earId);
+                Assert.IsTrue(SpinWait.SpinUntil(() => !realController.GetSnapshot().Overlay.IsLoading, 5_000));
+                realWin.ForceApplySnapshotForTests();
+                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
+                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.OverlayEarOverlapAdvisoryTextForTests.Text);
+                realController.CloseOverlay();
+                realWin.ForceApplySnapshotForTests();
+
+                // 3. Wait states: StartSend -> Preparing -> WaitingForCapture -> Running -> Stopped.
+                realController.StartSend();
+                Assert.IsTrue(enteredPreparing.Wait(TimeSpan.FromSeconds(5)));
+                realController.Poll();
+                realWin.ForceApplySnapshotForTests();
+
+                DestinationHeaderControl vmicHeader = realWin.GetDestHeaderForTests(vmicId)!;
+                Assert.AreEqual(Visibility.Visible, vmicHeader.StatusTextForTests.Visibility);
+                Assert.AreEqual("開始しています", vmicHeader.StatusTextForTests.Text);
+                Assert.Contains("開始しています", AutomationProperties.GetName(vmicHeader));
+
+                toWaitCapture.Set();
+                Assert.IsTrue(enteredWaitCapture.Wait(TimeSpan.FromSeconds(5)));
+                realController.Poll();
+                realWin.ForceApplySnapshotForTests();
+
+                Assert.AreEqual(Visibility.Visible, vmicHeader.StatusTextForTests.Visibility);
+                Assert.AreEqual("受け手で仮想マイクを選んでください", vmicHeader.StatusTextForTests.Text);
+                Assert.Contains("受け手で仮想マイクを選んでください", AutomationProperties.GetName(vmicHeader));
+                Assert.Contains("受け手で仮想マイクを選んでください", realWin.LastPoliteAnnouncementForTests);
+                StaTestRunner.RenderWindowOffscreen(realWin, 1280, 780);
+
+                toRunning.Set();
+                Assert.IsTrue(enteredRunning.Wait(TimeSpan.FromSeconds(5)));
+                realController.Poll();
+                realWin.ForceApplySnapshotForTests();
+
+                Assert.AreEqual(Visibility.Collapsed, vmicHeader.StatusTextForTests.Visibility);
+                Assert.DoesNotContain("受け手で仮想マイクを選んでください", AutomationProperties.GetName(vmicHeader));
+
+                // 4. Hearing App audio in Ear shows EarOverlapBanner + polite announcement, preserving HeadphoneBanner!
+                Assert.AreEqual(Visibility.Collapsed, realWin.EarOverlapBannerForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, realWin.HeadphoneBannerForTests.Visibility);
+
+                // Unmute App -> Ear cell -> EarOverlapBanner appears with exact spec text and AutomationProperties.Name.
+                realController.SetCellMute(appId, earId, false);
+                realWin.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Visible, realWin.EarOverlapBannerForTests.Visibility);
+                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.EarOverlapBannerTextForTests.Text);
+                Assert.AreEqual(
+                    DestinationValidator.EarOverlapAdvisoryText,
+                    AutomationProperties.GetName(realWin.EarOverlapBannerTextForTests));
+                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.LastPoliteAnnouncementForTests);
+                StaTestRunner.RenderWindowOffscreen(realWin, 1280, 780);
+
+                // Trigger existing microphone howling advisory ([聴] on mic), then switch [聴] to App -> BOTH banners coexist!
+                Assert.IsTrue(realController.ToggleListenCell(micId, vmicId).Succeeded);
+                realWin.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Visible, realWin.HeadphoneBannerForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, realWin.EarOverlapBannerForTests.Visibility,
+                    "Listening only to own mic must hide App overlap banner.");
+
+                Assert.IsTrue(realController.ToggleListenCell(appId, vmicId).Succeeded);
+                realWin.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Visible, realWin.HeadphoneBannerForTests.Visibility,
+                    "Existing headphone howling notice must remain preserved.");
+                Assert.AreEqual(Visibility.Visible, realWin.EarOverlapBannerForTests.Visibility,
+                    "Listening to App cell must show Ear overlap advisory.");
+
+                // Follow advisory: turn off [聴] and mute App's Ear cell -> EarOverlapBanner hides automatically!
+                Assert.IsTrue(realController.ToggleListenCell(appId, vmicId).Succeeded);
+                realController.SetCellMute(appId, earId, true);
+                realWin.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Collapsed, realWin.EarOverlapBannerForTests.Visibility);
+                Assert.AreEqual(Visibility.Visible, realWin.HeadphoneBannerForTests.Visibility);
+            }
+            finally
+            {
+                toWaitCapture.Set();
+                toRunning.Set();
+                realController.StopAll();
+                SpinWait.SpinUntil(() => !realController.GetSnapshot().IsStopping, 5_000);
+                realWin.Close();
+            }
+        });
+    }
+
+    [TestMethod]
+    public void Fix1_Fix2_EarOverlapKeyboardTabDismissAndSimultaneousPoliteAnnouncements()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var earInfo = new OutputDeviceInfo("{0.0.0.00000000}.{ear-real-1}", "ヘッドホン", DestinationKind.Ear, IsPlaceholder: false);
+            var vmicInfo = new OutputDeviceInfo(
+                DestinationValidator.VirtualMicDeviceId,
+                DestinationValidator.VirtualMicDisplayName,
+                DestinationKind.VirtualMic,
+                IsPlaceholder: false);
+
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [earInfo],
+                VirtualMics = [vmicInfo]
+            };
+
+            var toWaitCapture = new ManualResetEventSlim(false);
+            var enteredWaitCapture = new ManualResetEventSlim(false);
+            var outputFactory = new ScriptedLiveOutputFactory(
+                createEar: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    ctx.MarkRunningAndSignalStart();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }),
+                createVirtualMic: () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    toWaitCapture.Wait();
+                    if (!ctx.ShouldContinue()) return StopResult.Success;
+                    ctx.SetWaitingForCapture();
+                    enteredWaitCapture.Set();
+                    ctx.StopWaitHandle.WaitOne();
+                    return StopResult.Success;
+                }));
+
+            using var controller = new AppController(
+                new DemoCaptureFactory(autoFeedAudio: false),
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var window = new MainWindow(controller, isDemoMode: false, ownsController: false)
+            {
+                AllowFocusSyncForTests = true
+            };
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            try
+            {
+                int appId = controller.AddAppSource(new PlayingApp(DemoSourceCatalog.CallAKey, "CallAppA.exe")).ExistingId!.Value;
+                int earId = controller.AddDestination(earInfo).ExistingId!.Value;
+                int vmicId = controller.AddDestination(vmicInfo).ExistingId!.Value;
+                controller.RenameSource(appId, "通話Aの声");
+                controller.SetDestinationTargetApp(vmicId, appId);
+
+                controller.StartSend();
+                Assert.IsTrue(SpinWait.SpinUntil(() => controller.GetSnapshot().Mode == AppMode.Sending, 5_000));
+                controller.Poll();
+                window.ForceApplySnapshotForTests();
+
+                // Fix 2a: Simultaneous self-loopback warning + Ear overlap advisory + WaitingForCapture in ONE update tick!
+                // While listening to VirtualMic column, unmute TargetApp cell AND enter WaitingForCapture before ApplySnapshot.
+                Assert.IsTrue(controller.ToggleListenDestination(vmicId).Succeeded);
+                window.ForceApplySnapshotForTests();
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
+
+                toWaitCapture.Set();
+                Assert.IsTrue(enteredWaitCapture.Wait(TimeSpan.FromSeconds(5)));
+                controller.Poll();
+                controller.SetCellMute(appId, vmicId, false); // triggers self-loopback AND hearing app in Ear!
+                window.ForceApplySnapshotForTests();
+
+                Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                string announced = window.LastPoliteAnnouncementForTests;
+                Assert.Contains("戻ります", announced, "Self-loopback warning must be included.");
+                Assert.Contains("受け手で仮想マイクを選んでください", announced, "WaitingForCapture must not be dropped.");
+                Assert.Contains(DestinationValidator.EarOverlapAdvisoryText, announced, "Ear overlap advisory must not be dropped.");
+
+                // Fix 1: Keyboard Tab / Shift+Tab reaches DismissEarOverlapButton and invoking it closes the banner!
+                AppSnapshot snap = controller.GetSnapshot();
+                TableCellControl cell = window.GetCellForTests(appId, vmicId)!;
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap),
+                    "Shift+Tab from table should move to top bar / DismissEarOverlapButton.");
+                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
+                    "Shift+Tab from table must land on DismissEarOverlapButton when EarOverlapBanner is visible.");
+
+                // Forward Tab from DismissEarOverlapButton moves into the table.
+                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: false, snap));
+                Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
+
+                // Keyboard / UIA Invoke on DismissEarOverlapButton closes the banner (ButtonAutomationPeer.Invoke dispatches Click asynchronously).
+                var peer = UIElementAutomationPeer.CreatePeerForElement(window.DismissEarOverlapButtonForTests)!;
+                var invoke = (IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)!;
+                invoke.Invoke();
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
+            }
+            finally
+            {
+                toWaitCapture.Set();
+                controller.StopAll();
+                SpinWait.SpinUntil(() => !controller.GetSnapshot().IsStopping, 5_000);
+                window.Close();
+            }
+        });
+    }
+
+    private static IEnumerable<TextBlock> FindAllTextBlocks(DependencyObject root)
+    {
+        foreach (object childObj in LogicalTreeHelper.GetChildren(root))
+        {
+            if (childObj is TextBlock tb)
+                yield return tb;
+            if (childObj is DependencyObject childDep)
+            {
+                foreach (TextBlock nested in FindAllTextBlocks(childDep))
+                    yield return nested;
+            }
+        }
+    }
+
+    private sealed class ScriptedDestinationCatalog : IDestinationCatalog
+    {
+        public IReadOnlyList<OutputDeviceInfo> VirtualMics { get; set; } = [];
+        public IReadOnlyList<OutputDeviceInfo> Playbacks { get; set; } = [];
+        public IReadOnlyList<OutputDeviceInfo> GetVirtualMics() => VirtualMics;
+        public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices() => Playbacks;
+    }
+
+    private sealed class ScriptedLiveOutputFactory(
+        Func<IOutputHandle> createEar,
+        Func<IOutputHandle> createVirtualMic) : IOutputFactory
+    {
+        public IOutputHandle CreateEar(string deviceId) => createEar();
+        public IOutputHandle CreateVirtualMic(string deviceId) => createVirtualMic();
+    }
+
+    private sealed class ScriptedTestLiveOutput(Func<LiveOutputContext, StopResult> run) : LiveOutputBase
+    {
+        protected override StopResult RunAfterRegistered(LiveOutputContext context) => run(context);
+    }
+
+    private sealed class InMemoryPresetStoreForUi : IPresetStore
+    {
+        public IReadOnlyList<string> ListNames() => [];
+        public string? ReadJson(string name) => null;
+        public void WriteJsonAtomic(string name, string json) { }
+        public void Delete(string name) { }
+    }
 }

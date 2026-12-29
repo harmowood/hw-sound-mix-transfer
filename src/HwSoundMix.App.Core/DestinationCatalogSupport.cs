@@ -37,6 +37,8 @@ public static class DestinationValidator
     public const string VirtualMicDisplayName = "HW Sound Mix Virtual Microphone";
     public const string VirtualMicNotFoundMessage = "仮想マイクが見つかりません。自分の耳だけで確認できます";
     public const string VirtualMicQueryFailedMessage = "仮想マイクの一覧を取得できませんでした";
+    public const string EarOverlapAdvisoryText =
+        "同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。";
 
     public static bool IsValidDeviceId(string? id) =>
         !string.IsNullOrWhiteSpace(id) && id.IndexOf('\0') < 0;

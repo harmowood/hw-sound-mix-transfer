@@ -7,6 +7,7 @@ using System.Windows.Media;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Input;
 using HwSoundMix.App.Theme;
+using HwSoundMix.Capture;
 
 namespace HwSoundMix.App.Controls;
 
@@ -51,6 +52,7 @@ internal sealed class DestinationHeaderControl : Border
     internal Button ReselectButton => reselectButton;
     internal Button MoreButton => moreButton;
     internal TextBox RenameTextBox => renameBox;
+    internal TextBlock StatusTextForTests => statusText;
     internal Border OuterRingForTests => focusRing;
     internal Border InnerFocusRingForTests => innerFocusRing;
 
@@ -90,6 +92,7 @@ internal sealed class DestinationHeaderControl : Border
         };
 
         var root = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(7) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -165,24 +168,27 @@ internal sealed class DestinationHeaderControl : Border
         };
         rightPanel.Children.Add(tagBadge);
 
-        statusText = new TextBlock
-        {
-            Visibility = Visibility.Collapsed,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(4, 0, 0, 0)
-        };
-        statusText.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
-        statusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnBrush");
-        rightPanel.Children.Add(statusText);
-
         Grid.SetColumn(rightPanel, 3);
         nameRow.Children.Add(rightPanel);
 
         Grid.SetRow(nameRow, 0);
         root.Children.Add(nameRow);
 
-        // Row 2: Meter + dB
+        // Row 1: Wait / loss / unassigned status text (auto-collapsed when empty, wraps cleanly when long)
+        statusText = new TextBlock
+        {
+            Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        statusText.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        statusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnBrush");
+        Grid.SetRow(statusText, 1);
+        root.Children.Add(statusText);
+
+        // Row 3: Meter + dB
         var meterRow = new Grid();
         meterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         meterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
@@ -203,10 +209,10 @@ internal sealed class DestinationHeaderControl : Border
         Grid.SetColumn(dbText, 2);
         meterRow.Children.Add(dbText);
 
-        Grid.SetRow(meterRow, 2);
+        Grid.SetRow(meterRow, 3);
         root.Children.Add(meterRow);
 
-        // Row 4: [Mute] [Listen (VirtualMic only)] [選び直す?] ... […]
+        // Row 5: [Mute] [Listen (VirtualMic only)] [選び直す?] ... […]
         var btnRow = new Grid();
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -291,7 +297,7 @@ internal sealed class DestinationHeaderControl : Border
         Grid.SetColumn(moreButton, 2);
         btnRow.Children.Add(moreButton);
 
-        Grid.SetRow(btnRow, 4);
+        Grid.SetRow(btnRow, 5);
         root.Children.Add(btnRow);
 
         innerFocusRing.Child = root;
@@ -488,6 +494,8 @@ internal sealed class DestinationHeaderControl : Border
         bool structuralChanged = lastSnap is null ||
             lastSnap.Name != snap.Name ||
             lastSnap.ColumnMuted != snap.ColumnMuted ||
+            lastSnap.RuntimeState != snap.RuntimeState ||
+            lastSnap.WaitReason != snap.WaitReason ||
             lastSnap.StatusText != snap.StatusText ||
             lastSnap.NeedsReselect != snap.NeedsReselect ||
             lastSnap.CanListen != snap.CanListen ||
@@ -556,6 +564,10 @@ internal sealed class DestinationHeaderControl : Border
             if (!string.IsNullOrEmpty(snap.StatusText))
             {
                 statusText.Text = snap.StatusText;
+                string statusBrush = snap.RuntimeState == CaptureState.Starting
+                    ? (snap.WaitReason == OutputWaitReason.WaitingForCapture ? "EarBrush" : "SubBrush")
+                    : "WarnBrush";
+                statusText.SetResourceReference(TextBlock.ForegroundProperty, statusBrush);
                 statusText.Visibility = Visibility.Visible;
             }
             else
