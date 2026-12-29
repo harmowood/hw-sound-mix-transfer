@@ -2635,10 +2635,10 @@ public sealed class StopRecoveryTests
         var vmic = Output(h, "v");
 
         ui.CheckMonitorNow();
-        h.Clock.AdvanceMs(999);
+        h.Clock.AdvanceMs(4999);
 
-        // Simulate exact race: monitor reads 999ms; before monitor writes lastMonitorTicks,
-        // clock reaches 1000ms and output TryBegin detects the gap and revokes the permit.
+        // Simulate exact race: monitor reads 4999ms; before monitor writes lastMonitorTicks,
+        // clock reaches 5000ms and output TryBegin detects the gap and revokes the permit.
         bool raced = false;
         h.Clock.InterceptGetTimestamp = current =>
         {
@@ -2647,7 +2647,7 @@ public sealed class StopRecoveryTests
             h.Clock.InterceptGetTimestamp = null;
             h.Clock.AdvanceMs(1);
             Assert.IsFalse(vmic.Permit.TryBegin());
-            return current; // Monitor receives the earlier 999ms timestamp!
+            return current; // Monitor receives the earlier 4999ms timestamp!
         };
 
         ui.CheckMonitorNow();
