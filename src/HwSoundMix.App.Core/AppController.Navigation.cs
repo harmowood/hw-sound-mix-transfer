@@ -1365,7 +1365,14 @@ public sealed partial class AppController
                 ? "受け手で仮想マイクを選んでください"
                 : "開始しています",
             CaptureState.Lost => "機器がありません",
-            CaptureState.Failed => "出力できません",
+            CaptureState.Failed => d.Kind == DestinationKind.VirtualMic
+                ? d.ErrorCode switch
+                {
+                    unchecked((int)0x8007051A) => "仮想マイクのバージョンが対応していません",
+                    unchecked((int)0x8007000D) => "仮想マイクの応答が正しくありません",
+                    _ => "出力できません"
+                }
+                : "出力できません",
             _ => null
         };
     }

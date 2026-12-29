@@ -56,6 +56,10 @@ public sealed class MicSender
         {
             error = "CANCELED";
         }
+        catch (MicLinkException)
+        {
+            error = "PROTOCOL";
+        }
         catch (InvalidDataException)
         {
             error = "PROTOCOL";
@@ -84,7 +88,7 @@ public sealed class MicSender
         private int total;
         private MicStatus baseline;
         private long? stalledSince;
-        private MicStatus previous;
+        private MicStatusTracker tracker;
 
         public int Sent { get; private set; }
         public ulong Silence { get; private set; }
@@ -93,13 +97,14 @@ public sealed class MicSender
         public string? Run(MicProtocol link, MicStatus status, int delay, int wait, int repeat)
         {
             token.ThrowIfCancellationRequested();
+            tracker.Reset(status);
             long deadline = clock.NowMs + wait * 1000;
             while (!status.Capturing)
             {
                 if (clock.NowMs >= deadline)
                     return "WAIT_TIMEOUT";
                 status = Poll(link);
-                ValidateCounters(status);
+                tracker.Validate(status, MicLinkOperation.Status);
             }
 
             generation = status.Generation;
@@ -107,7 +112,7 @@ public sealed class MicSender
             while (clock.NowMs < start)
             {
                 status = Poll(link);
-                ValidateCounters(status);
+                tracker.Validate(status, MicLinkOperation.Status);
                 if (!SameCapture(status))
                     return "INTERRUPTED";
             }
@@ -130,14 +135,14 @@ public sealed class MicSender
                 if (count > 0)
                 {
                     status = link.Write(generation, tone.AsSpan(offset, count));
-                    if (Observe(status) is string failure)
+                    if (Observe(status, MicLinkOperation.Write) is string failure)
                         return failure;
                     if (Sent == total)
                         return Drain(link, status);
                 }
 
                 status = Poll(link);
-                if (Observe(status) is string error)
+                if (Observe(status, MicLinkOperation.Status) is string error)
                     return error;
             }
         }
@@ -151,18 +156,9 @@ public sealed class MicSender
 
         private bool SameCapture(MicStatus status) => status.Capturing && status.Generation == generation;
 
-        private void ValidateCounters(MicStatus status)
+        private string? Observe(MicStatus status, MicLinkOperation operation)
         {
-            if (status.Consumed < previous.Consumed || status.Consumed > (ulong)(Sent + status.Accepted) ||
-                status.Silence < previous.Silence || status.Overrun < previous.Overrun)
-                throw new InvalidDataException("PROTOCOL");
-            previous = status;
-        }
-
-        private string? Observe(MicStatus status)
-        {
-            bool advanced = status.Consumed > previous.Consumed;
-            ValidateCounters(status);
+            bool advanced = tracker.Validate(status, operation);
             bool draining = Sent == total;
             if (Sent == 0 && status.Accepted > 0)
                 baseline = status;
@@ -203,7 +199,7 @@ public sealed class MicSender
                 if (clock.NowMs >= deadline)
                     return "DRAIN_TIMEOUT";
                 status = Poll(link);
-                if (Observe(status) is string error)
+                if (Observe(status, MicLinkOperation.Status) is string error)
                     return error;
             }
             return null;
