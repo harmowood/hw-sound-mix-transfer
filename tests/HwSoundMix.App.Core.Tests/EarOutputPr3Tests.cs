@@ -12,6 +12,97 @@ public sealed class EarOutputPr3Tests
     private const float UnwrittenSentinel = -999.25f;
 
     [TestMethod]
+    [DataRow("Open")]
+    [DataRow("GetState")]
+    [DataRow("GetBufferSize")]
+    [DataRow("InitialPadding")]
+    [DataRow("InitialFill")]
+    [DataRow("Start")]
+    [DataRow("WaitError")]
+    [DataRow("StallTimeout")]
+    [DataRow("GetCurrentPadding")]
+    [DataRow("GetBuffer")]
+    [DataRow("ReleaseBuffer")]
+    [DataRow("StopReset")]
+    [DataRow("StopReset", true)]
+    [DataRow("ReleaseAll")]
+    [DataRow("Exception")]
+    public void Diagnostics_ReportEarFailureOnceAcrossPollAndStop(string stage, bool lost = false)
+    {
+        var clock = new FakeClock();
+        var stream = new FakeRenderStream(clock, 480);
+        int hr = lost ? RenderNative.AudclntDeviceInvalidated : unchecked((int)0x80070005);
+        RenderOpResult failure = lost ? RenderOpResult.Lost(hr) : RenderOpResult.Fail(hr);
+        switch (stage)
+        {
+            case "Open": stream.OpenResult = failure; break;
+            case "GetState": stream.GetStateResult = failure; break;
+            case "GetBufferSize": stream.BufferSizeResult = failure; break;
+            case "InitialPadding": stream.GetCurrentPaddingResultProvider = (_, _) => failure; break;
+            case "InitialFill": stream.GetBufferResultProvider = (_, _) => failure; break;
+            case "Start": stream.StartResult = failure; break;
+            case "GetCurrentPadding":
+                stream.GetCurrentPaddingResultProvider = (_, started) => started ? failure : RenderOpResult.Ok;
+                break;
+            case "GetBuffer":
+                stream.GetBufferResultProvider = (_, started) => started ? failure : RenderOpResult.Ok;
+                break;
+            case "ReleaseBuffer":
+                stream.ReleaseBufferResultProvider = (_, _, started) => started ? failure : RenderOpResult.Ok;
+                break;
+            case "StopReset": stream.ResetResult = failure; break;
+            case "ReleaseAll": stream.ReleaseAllResult = RenderReleaseResult.Incomplete(hr); break;
+            case "StallTimeout": hr = RenderNative.ErrorTimeout; break;
+            case "Exception": stream.PaddingValueProvider = (_, _) => throw new UnauthorizedAccessException(); break;
+        }
+
+        var entries = new ConcurrentQueue<FailureEvent>();
+        var ear = new EarOutput("ear-private", () => stream, clock);
+        var factory = new DelegateOutputFactory(_ => ear, _ => throw new InvalidOperationException());
+        bool stopping = stage is "StopReset" or "ReleaseAll";
+        using (var controller = new AppController(
+            () => new MixEngine(() => new FakeEngineTimer()), new FakeCaptureFactory(), factory,
+            new FakeSourceCatalog(), new FakeDestinationCatalog(), new InMemoryPresetStore(), clock,
+            diagnostics: new DiagnosticLog(write: entries.Enqueue)))
+        {
+            Assert.IsTrue(controller.AddDestination(new OutputDeviceInfo(
+                "ear-private", "Private device", DestinationKind.Ear, false)).Succeeded);
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            if (stopping)
+            {
+                stream.WaitForWaitEntryCount(1);
+                controller.StopAll();
+            }
+            else
+            {
+                if (stage is "WaitError" or "StallTimeout" or "GetCurrentPadding" or "GetBuffer" or "ReleaseBuffer")
+                {
+                    stream.WaitForWaitEntryCount(1);
+                    if (stage == "WaitError") stream.TriggerWaitError(hr);
+                    else if (stage == "StallTimeout")
+                    {
+                        clock.AdvanceMs(1000);
+                        stream.TriggerTimeout();
+                    }
+                    else stream.TriggerRenderEvent();
+                }
+                WaitUntil(() => !ear.HasActiveWorker);
+                controller.Poll();
+                controller.Poll();
+            }
+            controller.WaitForReconcileIdle();
+        }
+
+        FailureEvent entry = entries.Single();
+        Assert.AreEqual(DiagnosticTarget.Ear, entry.Target);
+        Assert.AreEqual(stage, entry.Stage.ToString());
+        Assert.AreEqual(hr, entry.ErrorCode);
+        Assert.AreEqual(lost ? CaptureState.Lost : CaptureState.Failed, entry.State);
+        Assert.AreEqual(stopping ? AppMode.Stopped : AppMode.Checking, entry.Mode);
+    }
+
+    [TestMethod]
     public void Cond04_OpenRequestMatchesWasapiSharedConvertSpecAndRejectsInvalidCapacities()
     {
         // 1. Verify exact WASAPI shared-mode & auto-convert request parameters on a valid stream.
@@ -1933,6 +2024,7 @@ public sealed class EarOutputPr3Tests
         public RenderStreamOpenRequest? LastOpenRequest { get; private set; }
         public RenderOpResult OpenResult { get; set; } = RenderOpResult.Ok;
         public RenderOpResult GetStateResult { get; set; } = RenderOpResult.Ok;
+        public RenderOpResult BufferSizeResult { get; set; } = RenderOpResult.Ok;
         public RenderOpResult StartResult { get; set; } = RenderOpResult.Ok;
         public RenderOpResult StopResult { get; set; } = RenderOpResult.Ok;
         public RenderOpResult ResetResult { get; set; } = RenderOpResult.Ok;
@@ -2063,7 +2155,7 @@ public sealed class EarOutputPr3Tests
         {
             CheckThread();
             frames = bufferFrames;
-            return RenderOpResult.Ok;
+            return BufferSizeResult;
         }
 
         public RenderOpResult GetCurrentPadding(out int paddingFrames)

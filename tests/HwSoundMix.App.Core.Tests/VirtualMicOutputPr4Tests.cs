@@ -1086,6 +1086,7 @@ public sealed class VirtualMicOutputPr4Tests
     [DataRow(true)]  // generation changed during STATUS while StopSend cancels
     public void ReviewFix1_StopSendConcurrentWithCaptureLossRecordsLostAndBlocksReconnectUntilReselect(bool generationChanged)
     {
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<FailureEvent>();
         var clock = new FakeClock();
         var timer = new FakeEngineTimer();
         var waiter = new StepWaiter(clock, pauseEachWait: true);
@@ -1143,7 +1144,7 @@ public sealed class VirtualMicOutputPr4Tests
             new FakeSourceCatalog(),
             new FakeDestinationCatalog(),
             new InMemoryPresetStore(),
-            clock);
+            clock, diagnostics: new DiagnosticLog(write: failures.Enqueue));
 
         int vmicId = controller.AddDestination(vmicInfo).ExistingId!.Value;
 
@@ -1187,6 +1188,12 @@ public sealed class VirtualMicOutputPr4Tests
             controller.StopAll();
             controller.WaitForReconcileIdle();
         }
+        controller.Dispose();
+        FailureEvent failure = failures.Single();
+        Assert.AreEqual(DiagnosticTarget.VirtualMic, failure.Target);
+        Assert.AreEqual(CaptureState.Lost, failure.State);
+        Assert.AreEqual(VirtualMicFailureReason.CaptureLost, failure.MicReason);
+        Assert.AreEqual(VirtualMicOutput.HResultDeviceRemoved, failure.ErrorCode);
     }
 
     [TestMethod]
