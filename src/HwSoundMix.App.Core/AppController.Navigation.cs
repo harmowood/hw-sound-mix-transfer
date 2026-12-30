@@ -1370,6 +1370,9 @@ public sealed partial class AppController
                 {
                     unchecked((int)0x8007051A) => "仮想マイクのバージョンが対応していません",
                     unchecked((int)0x8007000D) => "仮想マイクの応答が正しくありません",
+                    unchecked((int)0x80070020) => "仮想マイクは他のアプリが使用中です",
+                    unchecked((int)0x80070005) => "仮想マイクへのアクセスが拒否されました",
+                    unchecked((int)0x80070032) => "仮想マイクの形式が対応していません",
                     _ => "出力できません"
                 }
                 : "出力できません",
