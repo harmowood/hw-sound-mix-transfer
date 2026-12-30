@@ -56,115 +56,155 @@
                 BorderThickness="0,0,0,1"
                 Padding="18,10,18,10"
                 Panel.ZIndex="10">
-            <DockPanel LastChildFill="True">
-                <!-- Pinned Rightmost: Wide-mode right actions (Settings/Check/Send when wide) + StopSend + | + StopAll -->
-                <StackPanel x:Name="StopAllPinnedPanel"
-                            DockPanel.Dock="Right"
-                            Orientation="Horizontal"
-                            VerticalAlignment="Center"
-                            Margin="8,2,0,2">
-                    <!-- Host for Settings/StartCheck/StartSend when window is wide (matches light.png!) -->
-                    <StackPanel x:Name="RightModeActionsHost"
+            <Grid x:Name="HeaderBarGrid">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <DockPanel x:Name="HeaderTopRowDock"
+                           Grid.Row="0"
+                           LastChildFill="True">
+                    <!-- Pinned Rightmost: Wide-mode right actions (Settings/Check/Send when wide) + StopSend + | + StopAll -->
+                    <StackPanel x:Name="StopAllPinnedPanel"
+                                DockPanel.Dock="Right"
                                 Orientation="Horizontal"
-                                VerticalAlignment="Center">
-                        <Button x:Name="SettingsButton"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Margin="8,2,0,2">
+                        <!-- Host for Settings/StartCheck/StartSend when window is wide (matches light.png!) -->
+                        <StackPanel x:Name="RightModeActionsHost"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center">
+                            <Button x:Name="SettingsButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    Click="OnSettingsClick"
+                                    Margin="0,0,8,0"
+                                    ToolTip="設定を開く"
+                                    a:AutomationProperties.Name="設定" />
+                            <Button x:Name="StartCheckButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    Click="OnStartCheckClick"
+                                    Margin="0,0,8,0"
+                                    ToolTip="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。"
+                                    a:AutomationProperties.Name="自分の耳で確認"
+                                    a:AutomationProperties.HelpText="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。" />
+                            <Button x:Name="StartSendButton"
+                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                    Click="OnStartSendClick"
+                                    Margin="0,0,4,0"
+                                    ToolTip="仮想マイクへの送信を始めます"
+                                    a:AutomationProperties.Name="送信を開始" />
+                        </StackPanel>
+
+                        <Button x:Name="StopSendButton"
                                 Style="{DynamicResource HeaderButtonStyle}"
-                                Click="OnSettingsClick"
-                                Margin="0,0,8,0"
-                                ToolTip="設定を開く"
-                                a:AutomationProperties.Name="設定" />
-                        <Button x:Name="StartCheckButton"
-                                Style="{DynamicResource HeaderButtonStyle}"
-                                Click="OnStartCheckClick"
-                                Margin="0,0,8,0"
-                                ToolTip="取得と自分の耳だけを始めます（相手へは送りません）"
-                                a:AutomationProperties.Name="音を確認" />
-                        <Button x:Name="StartSendButton"
-                                Style="{DynamicResource PrimaryButtonStyle}"
-                                Click="OnStartSendClick"
+                                Click="OnStopSendClick"
+                                Visibility="Collapsed"
                                 Margin="0,0,4,0"
-                                ToolTip="仮想マイクへの送信を始めます"
-                                a:AutomationProperties.Name="送信を開始" />
+                                ToolTip="自分の耳には引き続き聞こえます"
+                                a:AutomationProperties.Name="送信を停止" />
+                        <Border x:Name="StopDivider"
+                                Width="1"
+                                Height="30"
+                                Background="{DynamicResource EdgeBrush}"
+                                Margin="8,0,12,0"
+                                VerticalAlignment="Center" />
+                        <Button x:Name="StopAllButton"
+                                Style="{DynamicResource StopAllButtonStyle}"
+                                Click="OnStopAllClick"
+                                ToolTip="すべての取得と送信を止めます（Ctrl+Shift+S）"
+                                a:AutomationProperties.Name="すべて停止" />
                     </StackPanel>
 
-                    <Button x:Name="StopSendButton"
-                            Style="{DynamicResource HeaderButtonStyle}"
-                            Click="OnStopSendClick"
-                            Visibility="Collapsed"
-                            Margin="0,0,4,0"
-                            ToolTip="自分の耳には引き続き聞こえます"
-                            a:AutomationProperties.Name="送信を停止" />
-                    <Border Width="1"
-                            Height="30"
-                            Background="{DynamicResource EdgeBrush}"
-                            Margin="8,0,12,0"
-                            VerticalAlignment="Center" />
-                    <Button x:Name="StopAllButton"
-                            Style="{DynamicResource StopAllButtonStyle}"
-                            Click="OnStopAllClick"
-                            ToolTip="すべての取得と送信を止めます（Ctrl+Shift+S）"
-                            a:AutomationProperties.Name="すべて停止" />
-                </StackPanel>
+                    <!-- Left/Middle Wrapping Controls -->
+                    <WrapPanel x:Name="HeaderControlsWrap"
+                               Orientation="Horizontal"
+                               VerticalAlignment="Center">
+                        <!-- Status Indicator (never clipped) -->
+                        <StackPanel x:Name="StatusBadgePanel"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Margin="0,3,16,3">
+                            <ContentPresenter x:Name="StatusIconHost"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,8,0" />
+                            <TextBlock x:Name="StatusTextBlock"
+                                       Text="停止中"
+                                       FontSize="{DynamicResource FontStatus}"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource SubBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
 
-                <!-- Left/Middle Wrapping Controls -->
-                <WrapPanel x:Name="HeaderControlsWrap"
-                           Orientation="Horizontal"
-                           VerticalAlignment="Center">
-                    <!-- Status Indicator (never clipped) -->
-                    <StackPanel x:Name="StatusBadgePanel"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Center"
-                                Margin="0,3,16,3">
-                        <ContentPresenter x:Name="StatusIconHost"
-                                          VerticalAlignment="Center"
-                                          Margin="0,0,8,0" />
-                        <TextBlock x:Name="StatusTextBlock"
-                                   Text="停止中"
-                                   FontSize="{DynamicResource FontStatus}"
-                                   FontWeight="Bold"
-                                   Foreground="{DynamicResource SubBrush}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
+                        <Border x:Name="StatusPresetDivider"
+                                Width="1"
+                                Height="28"
+                                Background="{DynamicResource EdgeBrush}"
+                                Margin="0,3,14,3"
+                                VerticalAlignment="Center" />
 
-                    <Border Width="1"
-                            Height="28"
-                            Background="{DynamicResource EdgeBrush}"
-                            Margin="0,3,14,3"
-                            VerticalAlignment="Center" />
+                        <!-- Preset Label + Picker -->
+                        <StackPanel x:Name="PresetPickerGroup"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Margin="0,3,8,3">
+                            <TextBlock Text="プリセット"
+                                       FontSize="{DynamicResource FontBody}"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SubBrush}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,8,0" />
+                            <Button x:Name="PresetPickerButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    MinWidth="148"
+                                    HorizontalContentAlignment="Stretch"
+                                    Click="OnPresetPickerClick"
+                                    ToolTip="保存したプリセットを読み込む"
+                                    a:AutomationProperties.Name="プリセットを選択" />
+                        </StackPanel>
 
-                    <!-- Preset Label + Picker -->
-                    <StackPanel Orientation="Horizontal"
-                                VerticalAlignment="Center"
-                                Margin="0,3,8,3">
-                        <TextBlock Text="プリセット"
-                                   FontSize="{DynamicResource FontBody}"
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource SubBrush}"
-                                   FontWeight="SemiBold"
-                                   Margin="0,0,8,0" />
-                        <Button x:Name="PresetPickerButton"
+                        <!-- Save Menu -->
+                        <Button x:Name="PresetSaveMenuButton"
                                 Style="{DynamicResource HeaderButtonStyle}"
-                                MinWidth="148"
-                                HorizontalContentAlignment="Stretch"
-                                Click="OnPresetPickerClick"
-                                ToolTip="保存したプリセットを読み込む"
-                                a:AutomationProperties.Name="プリセットを選択" />
-                    </StackPanel>
+                                Margin="0,3,10,3"
+                                Click="OnPresetSaveMenuClick"
+                                ToolTip="プリセットの保存・別名で保存・削除"
+                                a:AutomationProperties.Name="プリセットを保存" />
+                    </WrapPanel>
+                </DockPanel>
 
-                    <!-- Save Menu -->
-                    <Button x:Name="PresetSaveMenuButton"
-                            Style="{DynamicResource HeaderButtonStyle}"
-                            Margin="0,3,10,3"
-                            Click="OnPresetSaveMenuClick"
-                            ToolTip="プリセットの保存・別名で保存・削除"
-                            a:AutomationProperties.Name="プリセットを保存" />
-                </WrapPanel>
-            </DockPanel>
+                <!-- Overflow host when narrow/200% text leaves too little width next to StopAll -->
+                <Border x:Name="HeaderOverflowHost"
+                        Grid.Row="1"
+                        Visibility="Collapsed"
+                        Margin="0,6,0,0" />
+            </Grid>
         </Border>
 
-        <!-- ROW 1: Persistent Info Banners (Demo / Placeholder / Headphone Advisory / Error Panel) -->
-        <StackPanel Grid.Row="1" Margin="16,8,16,0">
-            <Border x:Name="InfoStripBanner"
+        <!-- ROW 1: Persistent Status Guidance & Info Banners (independently scrollable) -->
+        <ScrollViewer x:Name="BannerScrollViewer"
+                      Grid.Row="1"
+                      Margin="16,8,16,0"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <StackPanel x:Name="BannerStackPanel">
+                <Border x:Name="StatusGuidanceBanner"
+                        Background="{DynamicResource HeadBrush}"
+                        BorderBrush="{DynamicResource EdgeBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,6,12,6"
+                        Margin="0,0,0,4">
+                    <TextBlock x:Name="StatusGuidanceText"
+                               FontSize="{DynamicResource FontSmall}"
+                               Foreground="{DynamicResource InkBrush}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                </Border>
+
+                <Border x:Name="InfoStripBanner"
                     Visibility="Collapsed"
                     Background="{DynamicResource BannerBgBrush}"
                     BorderBrush="{DynamicResource BannerEdgeBrush}"
@@ -296,7 +336,8 @@
                     </StackPanel>
                 </DockPanel>
             </Border>
-        </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
 
         <!-- ROW 2: Sticky-Header 4-Quadrant Mixer Table with rounded outer frame overlay -->
         <Grid x:Name="TableFrameContainer"
