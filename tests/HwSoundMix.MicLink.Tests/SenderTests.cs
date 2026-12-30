@@ -316,7 +316,7 @@ public sealed class SenderTests
                 stop.Cancel();
         };
         var next = new FakeMic();
-        var sender = new MicSender(() => mic.Closed ? next : mic, next);
+        var sender = new MicSender(MicPort.Mic1, () => mic.Closed ? next : mic, next);
         Assert.AreEqual(new SendResult(1, "CANCELED", 4800), sender.Send(0, token: stop.Token));
         Assert.AreEqual(0L, next.NowMs);
         Assert.IsTrue(mic.Closed);

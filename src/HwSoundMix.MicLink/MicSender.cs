@@ -26,17 +26,21 @@ public sealed class MicSender
     private readonly Func<IMicDevice> open;
     private readonly ISendClock clock;
 
-    public MicSender() : this(() => new MicDevice(), new SendClock()) { }
+    public MicSender(MicPort port) : this(port, () => new MicDevice(port), new SendClock()) { }
 
-    internal MicSender(Func<IMicDevice> open, ISendClock clock)
+    internal MicSender(MicPort port, Func<IMicDevice> open, ISendClock clock)
     {
+        _ = MicDevice.DevicePath(port);
         this.open = open;
         this.clock = clock;
     }
 
+    internal static bool ValidOptions(int delay, int wait, int repeat) =>
+        delay is >= 0 and <= 60 && wait is >= 1 and <= 600 && repeat is >= 1 and <= 100;
+
     public SendResult Send(int delay = 3, int wait = 60, int repeat = 1, CancellationToken token = default)
     {
-        if (delay is < 0 or > 60 || wait is < 1 or > 600 || repeat is < 1 or > 100)
+        if (!ValidOptions(delay, wait, repeat))
             return new(2, "USAGE");
 
         var session = new Session(clock, token);

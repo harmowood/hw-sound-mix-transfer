@@ -23,7 +23,7 @@ internal sealed class FakeMic : IMicDevice, ISendClock
     public delegate int Response(uint command, Span<byte> data);
     public Response? ChangeResponse;
 
-    public MicSender Sender => new(() => this, this);
+    public MicSender Sender => new(MicPort.Mic1, () => this, this);
 
     public void Wait(int milliseconds, CancellationToken token)
     {

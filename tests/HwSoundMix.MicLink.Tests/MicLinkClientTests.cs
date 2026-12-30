@@ -11,7 +11,7 @@ public sealed class MicLinkClientTests
     public void ConnectStatusWriteDisposeFollowProtocolWithoutMicSender()
     {
         var mic = new FakeMic { Generation = 0x12345678 };
-        using (var client = new MicLinkClient(mic))
+        using (var client = new MicLinkClient(MicPort.Mic1, mic))
         {
             MicStatus connectStatus = client.Connect();
             Assert.AreEqual(new MicStatus(true, 0x12345678, 0, 0, 0, 0, 0), connectStatus);
@@ -51,7 +51,7 @@ public sealed class MicLinkClientTests
                 return 56;
             };
 
-            using var client = new MicLinkClient(mic);
+            using var client = new MicLinkClient(MicPort.Mic1, mic);
             MicLinkException ex;
             if (target == FakeMic.Connect)
             {
@@ -115,7 +115,7 @@ public sealed class MicLinkClientTests
                 return 56;
             };
 
-            using var client = new MicLinkClient(mic);
+            using var client = new MicLinkClient(MicPort.Mic1, mic);
             MicLinkException ex = target switch
             {
                 FakeMic.Connect => Assert.ThrowsExactly<MicLinkException>(() => client.Connect()),
@@ -159,7 +159,7 @@ public sealed class MicLinkClientTests
             return 56;
         };
 
-        using var client = new MicLinkClient(mic);
+        using var client = new MicLinkClient(MicPort.Mic1, mic);
         MicLinkException ex = Assert.ThrowsExactly<MicLinkException>(() => client.Connect());
         Assert.AreEqual(MicLinkErrorKind.InvalidResponse, ex.Kind);
         Assert.AreEqual(MicLinkOperation.Connect, ex.Operation);
@@ -183,7 +183,7 @@ public sealed class MicLinkClientTests
             return 56;
         };
 
-        using var client = new MicLinkClient(mic);
+        using var client = new MicLinkClient(MicPort.Mic1, mic);
         _ = client.Connect();
         MicLinkException ex = Assert.ThrowsExactly<MicLinkException>(() => client.Write(7, [1, 2]));
         Assert.AreEqual(MicLinkErrorKind.InvalidResponse, ex.Kind);
@@ -201,7 +201,7 @@ public sealed class MicLinkClientTests
             return 56;
         };
 
-        using (var client = new MicLinkClient(mic))
+        using (var client = new MicLinkClient(MicPort.Mic1, mic))
         {
             _ = client.Connect();
             MicLinkException ex = Assert.ThrowsExactly<MicLinkException>(() => client.Write(mic.Generation, [1]));
@@ -216,7 +216,7 @@ public sealed class MicLinkClientTests
             return 56;
         };
 
-        using var fullClient = new MicLinkClient(fullMic);
+        using var fullClient = new MicLinkClient(MicPort.Mic1, fullMic);
         _ = fullClient.Connect();
         MicStatus status = fullClient.Write(fullMic.Generation, [1]);
         Assert.AreEqual(0, status.Accepted);
@@ -232,7 +232,7 @@ public sealed class MicLinkClientTests
     public void CumulativeCounterValidationAnd64BitOverflowAreEnforced(string mode)
     {
         var mic = new FakeMic();
-        using var client = new MicLinkClient(mic);
+        using var client = new MicLinkClient(MicPort.Mic1, mic);
         _ = client.Connect();
 
         if (mode == "accepted_overflow_64bit")
@@ -274,7 +274,7 @@ public sealed class MicLinkClientTests
     public void Win32ErrorsDistinguishReasonLostFlagMessageAndDetail(
         int win32Code, MicLinkErrorKind expectedKind, bool expectedLost, string expectedMessage)
     {
-        using (var openFail = new MicLinkClient(() => throw new Win32Exception(win32Code)))
+        using (var openFail = new MicLinkClient(MicPort.Mic1, () => throw new Win32Exception(win32Code)))
         {
             MicLinkException ex = Assert.ThrowsExactly<MicLinkException>(() => openFail.Connect());
             Assert.AreEqual(expectedKind, ex.Kind);
@@ -294,7 +294,7 @@ public sealed class MicLinkClientTests
                     throw new Win32Exception(win32Code);
             }
         };
-        using (var connectFail = new MicLinkClient(mic))
+        using (var connectFail = new MicLinkClient(MicPort.Mic1, mic))
         {
             MicLinkException ex = Assert.ThrowsExactly<MicLinkException>(() => connectFail.Connect());
             Assert.AreEqual(expectedKind, ex.Kind);
@@ -309,7 +309,7 @@ public sealed class MicLinkClientTests
     {
         var mic = new FakeMic();
         int checks = 0;
-        using var client = new MicLinkClient(() => mic);
+        using var client = new MicLinkClient(MicPort.Mic1, () => mic);
         bool connected = client.TryConnect(() => ++checks == 1, out _);
 
         Assert.IsFalse(connected);

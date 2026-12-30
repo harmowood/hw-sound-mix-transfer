@@ -18,7 +18,7 @@ internal static class Program
         Console.CancelKeyPress += Cancel;
         try
         {
-            return Run(args, new MicSender(), Console.Out, stop.Token);
+            return Run(args, port => new MicSender(port), Console.Out, stop.Token);
         }
         finally
         {
@@ -38,9 +38,9 @@ internal static class Program
         }
     }
 
-    internal static int Run(string[] args, MicSender sender, TextWriter output, CancellationToken token = default)
+    internal static int Run(string[] args, Func<MicPort, MicSender> createSender, TextWriter output, CancellationToken token = default)
     {
-        var result = Execute(args, sender, token, out bool json);
+        var result = Execute(args, createSender, token, out bool json);
         if (json)
         {
             output.WriteLine(JsonSerializer.Serialize(new
@@ -55,7 +55,7 @@ internal static class Program
         }
         else if (result.ExitCode == 2)
         {
-            output.WriteLine("USAGE: hwmicsend [--delay 0-60] [--wait 1-600] [--repeat 1-100] [--json]");
+            output.WriteLine("USAGE: hwmicsend [--mic 1|2] [--delay 0-60] [--wait 1-600] [--repeat 1-100] [--json]");
         }
         else
         {
@@ -65,10 +65,11 @@ internal static class Program
         return result.ExitCode;
     }
 
-    private static SendResult Execute(string[] args, MicSender sender, CancellationToken token, out bool json)
+    private static SendResult Execute(string[] args, Func<MicPort, MicSender> createSender, CancellationToken token, out bool json)
     {
         var seen = new HashSet<string>();
         bool valid = true;
+        MicPort port = MicPort.Mic1;
         int delay = 3, wait = 60, repeat = 1;
         for (int i = 0; i < args.Length; i++)
         {
@@ -77,6 +78,14 @@ internal static class Program
                 valid = false;
             if (option == "--json")
                 continue;
+            if (option == "--mic")
+            {
+                if (++i == args.Length || args[i] is not ("1" or "2"))
+                    valid = false;
+                else
+                    port = args[i] == "1" ? MicPort.Mic1 : MicPort.Mic2;
+                continue;
+            }
             if (option is not ("--delay" or "--wait" or "--repeat") || ++i == args.Length ||
                 !int.TryParse(args[i], NumberStyles.None, CultureInfo.InvariantCulture, out int value))
             {
@@ -91,6 +100,8 @@ internal static class Program
             }
         }
         json = seen.Contains("--json");
-        return valid ? sender.Send(delay, wait, repeat, token) : new(2, "USAGE");
+        return valid && MicSender.ValidOptions(delay, wait, repeat)
+            ? createSender(port).Send(delay, wait, repeat, token)
+            : new(2, "USAGE");
     }
 }

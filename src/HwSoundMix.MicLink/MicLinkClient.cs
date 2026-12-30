@@ -185,15 +185,16 @@ public sealed class MicLinkClient : IMicLinkClient
     private bool faulted;
     private bool disposed;
 
-    public MicLinkClient() : this(() => new MicDevice()) { }
+    public MicLinkClient(MicPort port) : this(port, () => new MicDevice(port)) { }
 
-    public MicLinkClient(IMicDevice device)
-        : this(() => device ?? throw new ArgumentNullException(nameof(device)))
+    public MicLinkClient(MicPort port, IMicDevice device)
+        : this(port, () => device ?? throw new ArgumentNullException(nameof(device)))
     {
     }
 
-    public MicLinkClient(Func<IMicDevice> openDevice)
+    public MicLinkClient(MicPort port, Func<IMicDevice> openDevice)
     {
+        _ = MicDevice.DevicePath(port);
         this.openDevice = openDevice ?? throw new ArgumentNullException(nameof(openDevice));
     }
 
