@@ -43,6 +43,8 @@ internal sealed class SourceHeaderControl : Border
     internal Button ReselectButton => reselectButton;
     internal Button MoreButton => moreButton;
     internal TextBox RenameTextBox => renameBox;
+    internal TextBlock DbTextForTests => dbText;
+    internal TextBlock StatusTextForTests => statusText;
 
     public SourceHeaderControl(int sourceId)
     {
@@ -415,27 +417,51 @@ internal sealed class SourceHeaderControl : Border
 
     public void Update(SourceSnapshot snap, bool isFocused)
     {
-        bool structuralChanged = lastSnap is null ||
-            lastSnap.Kind != snap.Kind ||
-            lastSnap.Name != snap.Name ||
-            lastSnap.RowMuted != snap.RowMuted ||
-            lastSnap.StatusText != snap.StatusText ||
-            lastSnap.NeedsReselect != snap.NeedsReselect ||
-            lastSnap.HasParentChildWarning != snap.HasParentChildWarning ||
-            lastSnap.LaunchTimeText != snap.LaunchTimeText ||
+        SourceSnapshot? prevSnap = lastSnap;
+        bool structuralChanged = prevSnap is null ||
+            prevSnap.Kind != snap.Kind ||
+            prevSnap.Name != snap.Name ||
+            prevSnap.Target != snap.Target ||
+            prevSnap.RowMuted != snap.RowMuted ||
+            prevSnap.RuntimeState != snap.RuntimeState ||
+            prevSnap.StatusText != snap.StatusText ||
+            prevSnap.NeedsReselect != snap.NeedsReselect ||
+            prevSnap.HasParentChildWarning != snap.HasParentChildWarning ||
+            prevSnap.LaunchTimeText != snap.LaunchTimeText ||
             lastIsFocused != isFocused;
 
-        bool meterChanged = lastSnap is null || lastSnap.Meter != snap.Meter;
+        bool meterChanged = prevSnap is null || prevSnap.Meter != snap.Meter;
 
         if (!structuralChanged && !meterChanged)
             return;
 
-        bool prevMuted = lastSnap?.RowMuted ?? !snap.RowMuted;
-        SourceKind? prevKind = lastSnap?.Kind;
-        bool prevNeedsReselect = lastSnap?.NeedsReselect ?? !snap.NeedsReselect;
+        bool prevMuted = prevSnap?.RowMuted ?? !snap.RowMuted;
+        SourceKind? prevKind = prevSnap?.Kind;
+        bool prevNeedsReselect = prevSnap?.NeedsReselect ?? !snap.NeedsReselect;
 
         lastSnap = snap;
         lastIsFocused = isFocused;
+
+        bool needAccessibleNameUpdate = structuralChanged;
+        if (string.IsNullOrEmpty(snap.Meter.DisplayDb))
+        {
+            if (focusedDbSnapshot is not null)
+            {
+                focusedDbSnapshot = null;
+                needAccessibleNameUpdate = true;
+            }
+        }
+        else if (prevSnap is not null &&
+            (prevSnap.Target != snap.Target ||
+             prevSnap.RuntimeState != snap.RuntimeState ||
+             prevSnap.NeedsReselect != snap.NeedsReselect))
+        {
+            if (IsKeyboardFocused || focusedDbSnapshot is not null)
+            {
+                focusedDbSnapshot = snap.Meter.DisplayDb;
+                needAccessibleNameUpdate = true;
+            }
+        }
 
         if (structuralChanged)
         {
@@ -514,11 +540,11 @@ internal sealed class SourceHeaderControl : Border
             dbText.FontWeight = snap.Meter.DisplayDb == "無音" ? FontWeights.Normal : FontWeights.SemiBold;
         }
 
-        // Update AutomationProperties.Name ONLY on structural changes (never on 0.5s meter ticks!).
-        // Focused dB is snapshotted on GotKeyboardFocus; unfocused peer queries read current dB via GetNameCore.
-        if (structuralChanged)
+        // Update AutomationProperties.Name ONLY on structural changes or when stale focused dB is cleared
+        // (never on steady-state 0.5s meter ticks!).
+        if (needAccessibleNameUpdate)
         {
-            string? db = IsKeyboardFocused ? focusedDbSnapshot : snap.Meter.DisplayDb;
+            string? db = IsKeyboardFocused || focusedDbSnapshot is not null ? focusedDbSnapshot : snap.Meter.DisplayDb;
             AutomationProperties.SetName(this, BuildAccessibleName(snap, db));
         }
     }

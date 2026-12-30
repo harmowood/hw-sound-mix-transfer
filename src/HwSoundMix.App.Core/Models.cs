@@ -5,6 +5,7 @@ namespace HwSoundMix.App.Core;
 public enum AppMode
 {
     Stopped,
+    Preview,
     Checking,
     Sending,
     Error
@@ -263,6 +264,8 @@ public sealed record AppSnapshot(
     IReadOnlyList<string> PresetNames,
     string? Notice,
     OverlaySnapshot Overlay,
-    FocusTarget Focus);
+    FocusTarget Focus,
+    bool CanStartPreview = false,
+    bool HasUnconfirmedInputs = false);
 
 public readonly record struct ActionResult(bool Succeeded, string? Message = null, int? ExistingId = null);

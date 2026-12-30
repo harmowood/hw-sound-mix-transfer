@@ -2221,8 +2221,8 @@ public sealed class MainWindowTests
                 Assert.AreEqual("停止中", realWin.StatusTextBlockForTests.Text);
                 Assert.DoesNotContain("見本・", realWin.StatusTextBlockForTests.Text);
                 Assert.AreEqual(Visibility.Visible, realWin.StatusGuidanceBannerForTests.Visibility);
-                Assert.Contains("相手に送らずに入力と自分の耳を確認できます", realWin.StatusGuidanceTextForTests.Text);
-                Assert.DoesNotContain("入力メーター", realWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください", realWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("［＋音源］で音源を追加するか、行で選び直してください", realWin.StatusGuidanceTextForTests.Text);
 
                 // 2. Polite announcements: only on status change, never on repeated same-state updates, never duplicated with Assertive on Error.
                 int politeBefore = realWin.PoliteAnnouncementCountForTests;
@@ -2337,12 +2337,14 @@ public sealed class MainWindowTests
 
                 Assert.AreEqual("見本・停止中", demoWin.StatusTextBlockForTests.Text);
                 Assert.Contains("合成音の見本です。実際の再生・送信はありません", demoWin.StatusGuidanceTextForTests.Text);
-                Assert.DoesNotContain("入力メーター", demoWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("［入力メーターを開始］", demoWin.StatusGuidanceTextForTests.Text);
                 Assert.DoesNotContain("音を聴けます", demoWin.StatusGuidanceTextForTests.Text);
                 Assert.DoesNotContain("マイクを使用", demoWin.StatusGuidanceTextForTests.Text);
 
                 (AppSnapshot snap, string expectedStatus)[] demoTransitions =
                 [
+                    (demoBase with { Mode = AppMode.Preview, IsStarting = true, StatusText = "入力メーターを開始しています" }, "見本・入力メーターを開始しています"),
+                    (demoBase with { Mode = AppMode.Preview, StatusText = "入力メーター動作中" }, "見本・入力メーター動作中"),
                     (demoBase with { IsStarting = true, StatusText = "開始しています" }, "見本・開始しています"),
                     (demoBase with { Mode = AppMode.Checking, StatusText = "確認中（相手へは送っていません）" }, "見本・確認中（相手へは送っていません）"),
                     (demoBase with { Mode = AppMode.Sending, StatusText = "送信中" }, "見本・送信中"),
@@ -2362,8 +2364,8 @@ public sealed class MainWindowTests
                         demoWin.LastPoliteAnnouncementForTests.StartsWith(expectedStatus, StringComparison.Ordinal),
                         $"Expected polite announcement to start with '{expectedStatus}', actual: '{demoWin.LastPoliteAnnouncementForTests}'.");
                     Assert.Contains("合成音の見本です。実際の再生・送信はありません", demoWin.StatusGuidanceTextForTests.Text);
-                    Assert.DoesNotContain("入力メーター", demoWin.StatusGuidanceTextForTests.Text);
                     Assert.DoesNotContain("音を聴けます", demoWin.StatusGuidanceTextForTests.Text);
+                    Assert.DoesNotContain("マイクを使用", demoWin.StatusGuidanceTextForTests.Text);
                 }
 
                 // Demo Error state (with stopping phase -> Error) matches displayed status text in AssertiveLiveRegion without Polite duplication.
@@ -2497,6 +2499,447 @@ public sealed class MainWindowTests
             finally
             {
                 demoWin.Close();
+            }
+        });
+    }
+
+    [TestMethod]
+    public void Pr2_PreviewButtons_Focus_Shortcuts_Overlay_StaleDb_Permission_Unconfirmed_And_Themes()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
+            };
+            var captureFactory = new ScriptedUiCaptureFactory();
+            var outputFactory = new DemoOutputFactory();
+            using var ctrl = new AppController(
+                captureFactory,
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var win = new MainWindow(ctrl, isDemoMode: false, ownsController: false)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                AllowFocusSyncForTests = true
+            };
+            win.StopPollingForTests();
+            win.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            var applySnap = typeof(MainWindow)
+                .GetMethod("ApplySnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .CreateDelegate<Action<AppSnapshot>>(win);
+
+            static void ClickButton(Button btn) =>
+                btn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, btn));
+            static IInputElement? GetFocused(Window w) =>
+                Keyboard.FocusedElement ?? FocusManager.GetFocusedElement(w);
+
+            try
+            {
+                win.Show();
+                win.ForceApplySnapshotForTests();
+
+                // 0. Empty table: Preview button disabled, guidance prompts adding a source.
+                Assert.IsFalse(win.PreviewMeterButtonForTests.IsEnabled);
+                Assert.AreEqual("入力メーターを開始", AutomationProperties.GetName(win.PreviewMeterButtonForTests));
+                Assert.AreEqual((string)win.PreviewMeterButtonForTests.ToolTip, AutomationProperties.GetHelpText(win.PreviewMeterButtonForTests));
+                Assert.Contains("［＋音源］で音源を追加するか、行で選び直してください", win.StatusGuidanceTextForTests.Text);
+
+                // Add Mic + App + Ear + VirtualMic.
+                int micId = ctrl.AddMicrophoneSource(new Microphone("mic-1", "自分のマイク")).ExistingId!.Value;
+                int appId = ctrl.AddAppSource(new PlayingApp(DemoSourceCatalog.CallAKey, "CallAppA.exe")).ExistingId!.Value;
+                int earId = ctrl.AddDestination(destCatalog.Playbacks[0]).ExistingId!.Value;
+                int vmicId = ctrl.AddDestination(destCatalog.VirtualMics[0]).ExistingId!.Value;
+                win.ForceApplySnapshotForTests();
+
+                // Stopped state: Mic-in-use notice present in normal mode, rows show 未取得 with hidden empty dB!
+                Assert.IsTrue(win.PreviewMeterButtonForTests.IsEnabled);
+                string startTip = (string)win.PreviewMeterButtonForTests.ToolTip;
+                Assert.AreEqual(startTip, AutomationProperties.GetHelpText(win.PreviewMeterButtonForTests));
+                Assert.Contains("マイクを使用します。Windowsに使用中と表示されることがあります", startTip);
+                Assert.Contains("ミュート中の行も対象", startTip);
+                Assert.Contains("マイクを使用します。Windowsに使用中と表示されることがあります", win.StatusGuidanceTextForTests.Text);
+
+                SourceHeaderControl micHeader = win.GetSourceHeaderForTests(micId)!;
+                Assert.AreEqual("未取得", micHeader.StatusTextForTests.Text);
+                Assert.AreEqual("", micHeader.DbTextForTests.Text);
+                Assert.AreEqual(Visibility.Hidden, micHeader.DbTextForTests.Visibility);
+
+                // TopBar Tab ring order includes PreviewMeterButton between Settings and StartCheck, and Shift+Tab reverses!
+                AppSnapshot stoppedSnap = ctrl.GetSnapshot();
+                Assert.IsTrue(win.TryHandleRegionTab(win.PreviewMeterButtonForTests, reverse: false, stoppedSnap));
+                Assert.AreSame(win.StartCheckButtonForTests, win.LastRegionTabTargetForTests);
+                Assert.IsTrue(win.TryHandleRegionTab(win.StartCheckButtonForTests, reverse: true, stoppedSnap));
+                Assert.AreSame(win.PreviewMeterButtonForTests, win.LastRegionTabTargetForTests);
+
+                // 1. Click [入力メーターを開始] -> enters Preview, 0 outputs, focus STAYS on PreviewMeterButton (now [入力メーターを停止])!
+                win.PreviewMeterButtonForTests.Focus();
+                StaTestRunner.PumpDispatcher();
+                ClickButton(win.PreviewMeterButtonForTests);
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+
+                Assert.IsEmpty(outputFactory.Created, "Preview must create 0 outputs.");
+                Assert.AreEqual("入力メーター動作中", win.StatusTextBlockForTests.Text);
+                Assert.AreEqual("入力メーターを停止", AutomationProperties.GetName(win.PreviewMeterButtonForTests));
+                Assert.AreEqual("入力メーターを停止", string.Concat(FindAllTextBlocks(win.PreviewMeterButtonForTests).Select(tb => tb.Text)));
+                Assert.AreEqual("音の取り込みを止めます", (string)win.PreviewMeterButtonForTests.ToolTip);
+                Assert.AreEqual("音の取り込みを止めます", AutomationProperties.GetHelpText(win.PreviewMeterButtonForTests));
+                Assert.Contains("音量だけを表示しています。自分の耳にも相手にも送りません", win.StatusGuidanceTextForTests.Text);
+                Assert.AreSame(win.PreviewMeterButtonForTests, GetFocused(win),
+                    "Starting preview must keep focus on the same button position ([入力メーターを停止]).");
+
+                // Preview disables L / Shift+L with exact guidance!
+                TableCellControl cell = win.GetCellForTests(micId, vmicId)!;
+                Assert.IsFalse(ctrl.GetSnapshot().Cells[(micId, vmicId)].CanListen);
+                Assert.AreEqual("聴くには［自分の耳で確認］を押してください", ctrl.GetSnapshot().Cells[(micId, vmicId)].ListenDisabledReason);
+                Assert.IsTrue(win.DispatchKeyDown(Key.L, ctrl: false, shift: false, cell));
+                Assert.AreEqual(ListeningTarget.None, ctrl.GetSnapshot().Listening);
+                Assert.IsTrue(win.DispatchKeyDown(Key.L, ctrl: false, shift: true, cell));
+                Assert.AreEqual(ListeningTarget.None, ctrl.GetSnapshot().Listening);
+
+                // Overlay open during Preview: shows candidate notice banner, disables Preview/Check/Send, Ctrl+Shift+S stops all!
+                ctrl.OpenAddSourceOverlay();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !ctrl.GetSnapshot().Overlay.IsLoading, 5_000));
+                win.ForceApplySnapshotForTests();
+                Assert.IsNotNull(win.OverlayPreviewNoticeBannerForTests);
+                Assert.AreEqual("選ぶと入力メーターで音を取り込みます。", win.OverlayPreviewNoticeTextForTests!.Text);
+                Assert.IsFalse(win.PreviewMeterButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartCheckButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartSendButtonForTests.IsEnabled);
+                Assert.IsTrue(win.StopAllButtonForTests.IsEnabled);
+
+                Assert.IsTrue(win.DispatchKeyDown(Key.S, ctrl: true, shift: true, win.OverlayPreviewNoticeBannerForTests));
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Stopped && !ctrl.GetSnapshot().IsStopping, 5_000));
+                ctrl.CloseOverlay();
+                win.ForceApplySnapshotForTests();
+
+                // 2. Click [入力メーターを開始], then click [入力メーターを停止] -> focus explicitly moves to [すべて停止]!
+                win.PreviewMeterButtonForTests.Focus();
+                ClickButton(win.PreviewMeterButtonForTests);
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                win.ForceApplySnapshotForTests();
+                ClickButton(win.PreviewMeterButtonForTests);
+                StaTestRunner.PumpDispatcher();
+                Assert.AreSame(win.StopAllButtonForTests, GetFocused(win),
+                    "Stopping preview via [入力メーターを停止] must move focus to [すべて停止].");
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Stopped && !ctrl.GetSnapshot().IsStopping, 5_000));
+                win.ForceApplySnapshotForTests();
+
+                // 3. Click [自分の耳で確認] from Preview -> focus moves to [すべて停止] (NEVER StartSendButton)!
+                ClickButton(win.PreviewMeterButtonForTests);
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                win.ForceApplySnapshotForTests();
+                win.StartCheckButtonForTests.Focus();
+                ClickButton(win.StartCheckButtonForTests);
+                StaTestRunner.PumpDispatcher();
+                Assert.AreSame(win.StopAllButtonForTests, GetFocused(win),
+                    "Clicking [自分の耳で確認] must move focus to [すべて停止], never to StartSendButton.");
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Checking && !ctrl.GetSnapshot().IsStarting, 5_000));
+                win.ForceApplySnapshotForTests();
+
+                // Click [送信を開始] -> focus moves to [すべて停止]!
+                win.StartSendButtonForTests.Focus();
+                ClickButton(win.StartSendButtonForTests);
+                StaTestRunner.PumpDispatcher();
+                Assert.AreSame(win.StopAllButtonForTests, GetFocused(win),
+                    "Clicking [送信を開始] must move focus to [すべて停止].");
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Sending && !ctrl.GetSnapshot().IsStarting, 5_000));
+                ctrl.StopAll();
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Stopped && !ctrl.GetSnapshot().IsStopping, 5_000));
+                win.ForceApplySnapshotForTests();
+
+                // 4. Stale focused dB clearing on SourceHeaderControl (Stop, Loss, Re-registration) + Starting empty dB vs Running 無音!
+                AppSnapshot baseSnap = ctrl.GetSnapshot();
+                SourceSnapshot runningMicWithDb = baseSnap.Sources.Single(s => s.Id == micId) with
+                {
+                    RuntimeState = CaptureState.Running,
+                    StatusText = null,
+                    NeedsReselect = false,
+                    Meter = new MeterSnapshot(-12f, "−12 dB", false, false)
+                };
+                SourceSnapshot startingApp = baseSnap.Sources.Single(s => s.Id == appId) with
+                {
+                    RuntimeState = CaptureState.Starting,
+                    StatusText = "開始しています",
+                    NeedsReselect = false,
+                    Meter = MeterSnapshot.Empty
+                };
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [runningMicWithDb, startingApp] });
+
+                SourceHeaderControl appHeader = win.GetSourceHeaderForTests(appId)!;
+                Assert.AreEqual("開始しています", appHeader.StatusTextForTests.Text);
+                Assert.AreEqual("", appHeader.DbTextForTests.Text);
+                Assert.AreEqual(Visibility.Hidden, appHeader.DbTextForTests.Visibility);
+
+                // Focus micHeader while showing -12 dB; verify accessible name reads -12 dB.
+                micHeader.Focus();
+                micHeader.SimulateFocusSnapshotForTests("−12 dB");
+                Assert.Contains("−12 dB", AutomationProperties.GetName(micHeader));
+
+                // Stop clears focused dB immediately even while micHeader stays focused!
+                SourceSnapshot stoppedMic = runningMicWithDb with
+                {
+                    RuntimeState = CaptureState.Stopped,
+                    StatusText = "未取得",
+                    Meter = MeterSnapshot.Empty
+                };
+                applySnap(baseSnap with { Mode = AppMode.Stopped, StatusText = "停止中", Sources = [stoppedMic, startingApp] });
+                Assert.DoesNotContain("−12 dB", AutomationProperties.GetName(micHeader),
+                    "Stop must clear stale focused dB from SourceHeaderControl accessible name.");
+
+                // Re-apply -12 dB, then simulate Loss -> clears stale focused dB!
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [runningMicWithDb, startingApp] });
+                micHeader.SimulateFocusSnapshotForTests("−12 dB");
+                SourceSnapshot lostMic = runningMicWithDb with
+                {
+                    RuntimeState = CaptureState.Lost,
+                    StatusText = "機器がありません",
+                    NeedsReselect = true,
+                    Meter = MeterSnapshot.Empty
+                };
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [lostMic, startingApp] });
+                Assert.DoesNotContain("−12 dB", AutomationProperties.GetName(micHeader),
+                    "Loss must clear stale focused dB.");
+
+                // Re-registration with new target / Running silence -> reads 無音, never old -12 dB!
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [runningMicWithDb, startingApp] });
+                micHeader.SimulateFocusSnapshotForTests("−12 dB");
+                SourceSnapshot reregisteredMic = runningMicWithDb with
+                {
+                    Target = SourceTarget.ForMicrophone("mic-2"),
+                    Meter = new MeterSnapshot(-60f, "無音", false, false)
+                };
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [reregisteredMic, startingApp] });
+                Assert.DoesNotContain("−12 dB", AutomationProperties.GetName(micHeader),
+                    "Re-registration must clear stale focused dB.");
+                Assert.Contains("無音", AutomationProperties.GetName(micHeader));
+
+                // 5. Permission denied texts (Microphone vs App) & Unconfirmed Input warning persisting even after row delete!
+                SourceSnapshot micDenied = runningMicWithDb with
+                {
+                    RuntimeState = CaptureState.Failed,
+                    ErrorCode = unchecked((int)0x80070005),
+                    StatusText = "マイクの使用許可を確認してから選び直してください",
+                    NeedsReselect = true,
+                    Meter = MeterSnapshot.Empty
+                };
+                SourceSnapshot appDenied = startingApp with
+                {
+                    RuntimeState = CaptureState.Failed,
+                    ErrorCode = unchecked((int)0x80070005),
+                    StatusText = "アプリの音を取得できません。選び直してください",
+                    NeedsReselect = true,
+                    Meter = MeterSnapshot.Empty
+                };
+                applySnap(baseSnap with { Mode = AppMode.Stopped, StatusText = "停止中", Sources = [micDenied, appDenied] });
+                Assert.AreEqual("マイクの使用許可を確認してから選び直してください", micHeader.StatusTextForTests.Text);
+                Assert.AreEqual("アプリの音を取得できません。選び直してください", appHeader.StatusTextForTests.Text);
+
+                int assertiveBefore = win.AssertiveAnnouncementCountForTests;
+                int politeBefore = win.PoliteAnnouncementCountForTests;
+                applySnap(baseSnap with { Mode = AppMode.Stopped, StatusText = "停止中", Sources = [], HasUnconfirmedInputs = true });
+                Assert.AreEqual(assertiveBefore + 1, win.AssertiveAnnouncementCountForTests,
+                    "Unconfirmed input transition must announce via AssertiveLiveRegion.");
+                Assert.AreEqual(politeBefore, win.PoliteAnnouncementCountForTests,
+                    "Unconfirmed input transition must not duplicate to PoliteLiveRegion.");
+                Assert.Contains("入力の終了を確認できません。解消しない場合はこのミキサーを終了してください", win.StatusGuidanceTextForTests.Text);
+                Assert.DoesNotContain("音は取り込んでいません", win.StatusGuidanceTextForTests.Text,
+                    "Must not claim no audio is captured while unconfirmed inputs exist, even after row deletion.");
+
+                // 6. Responsive layout in Preview across widths 540 & 1280, text 100% & 200%, 3 themes:
+                // StopAll unclipped, StatusIconHost uses PreviewBrush (HC matches InkBrush), sticky headers positive, BannerScrollViewer scrollable!
+                applySnap(baseSnap with { Mode = AppMode.Preview, StatusText = "入力メーター動作中", Sources = [runningMicWithDb] });
+                foreach (AppThemeMode theme in new[] { AppThemeMode.Light, AppThemeMode.Dark, AppThemeMode.HighContrast })
+                {
+                    foreach (double scale in new[] { 1.0, 2.0 })
+                    {
+                        win.ApplyTheme(theme, scale);
+                        if (theme == AppThemeMode.HighContrast)
+                        {
+                            var previewBrush = (SolidColorBrush)win.Resources["PreviewBrush"];
+                            var inkBrush = (SolidColorBrush)win.Resources["InkBrush"];
+                            Assert.AreEqual(inkBrush.Color, previewBrush.Color, "HighContrast PreviewBrush must match system/ink text color.");
+                        }
+                        foreach ((double w, double h) in new[] { (540.0, 420.0), (1280.0, 780.0) })
+                        {
+                            win.Width = w;
+                            win.Height = h;
+                            win.UpdateResponsiveHeaderPlacement(w);
+                            win.UpdateBannerScrollMaxHeight();
+                            StaTestRunner.RenderWindowOffscreen(win, (int)w, (int)h);
+
+                            Visual root = (Visual)win.Content;
+                            Button stopAll = win.StopAllButtonForTests;
+                            Point stopPos = stopAll.TransformToAncestor(root).Transform(new Point(0, 0));
+                            Assert.IsGreaterThan(0.0, stopAll.ActualWidth);
+                            Assert.IsGreaterThanOrEqualTo(0.0, stopPos.X);
+                            Assert.IsLessThanOrEqualTo(w + 1.0, stopPos.X + stopAll.ActualWidth);
+                            Assert.IsNotNull(win.StatusIconHostForTests.Content);
+                            Assert.IsGreaterThan(0.0, win.DestHeaderScrollViewerForTests.ActualHeight);
+                            Assert.IsGreaterThan(0.0, win.BannerScrollViewerForTests.MaxHeight);
+                            win.BannerScrollViewerForTests.ScrollToBottom();
+                            Assert.IsGreaterThan(0.0, win.StatusGuidanceTextForTests.ActualHeight);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ctrl.StopAll();
+                SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000);
+                win.Close();
+            }
+
+            // 7. DemoRuntime startup creates 0 captures & 0 outputs; Preview creates captures and 0 outputs!
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            Assert.IsEmpty(demo.Captures.Created, "DemoRuntime initialization must not start capture timers.");
+            Assert.IsEmpty(demo.Outputs.Created, "DemoRuntime initialization must not create outputs.");
+            demo.Controller.StartPreview();
+            Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Preview && !demo.Controller.GetSnapshot().IsStarting, 5_000));
+            Assert.IsNotEmpty(demo.Captures.Created);
+            Assert.IsEmpty(demo.Outputs.Created, "Demo Preview must never create DemoOutputHandle.");
+            demo.Controller.StopAll();
+            Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Stopped && !demo.Controller.GetSnapshot().IsStopping, 5_000));
+        });
+    }
+
+    private sealed class ScriptedUiCaptureFactory : ICaptureFactory
+    {
+        public Action<DemoCaptureHandle>? Configure { get; set; }
+        public ICaptureHandle CreateForMicrophone(string deviceId)
+        {
+            var h = new DemoCaptureHandle($"mic:{deviceId}", 0f, 440f, autoFeedAudio: false);
+            Configure?.Invoke(h);
+            return h;
+        }
+        public ICaptureHandle CreateForApp(ProcessKey appKey)
+        {
+            var h = new DemoCaptureHandle($"app:{appKey.ProcessId}", 0f, 440f, autoFeedAudio: false);
+            Configure?.Invoke(h);
+            return h;
+        }
+    }
+
+    private sealed class BlockingStopUiCaptureHandle : ICaptureHandle
+    {
+        public HwSoundMix.Mixing.AudioQueue Queue { get; } = new();
+        public ManualResetEventSlim StopEntered { get; } = new(false);
+        public ManualResetEventSlim ReleaseStop { get; } = new(false);
+        private CaptureState state = CaptureState.Stopped;
+        public CaptureStatus Status => new(state, 0, 0, 0);
+        public void Start() { Queue.Start(); state = CaptureState.Running; }
+        public void Stop()
+        {
+            StopEntered.Set();
+            ReleaseStop.Wait();
+            Queue.Stop();
+            state = CaptureState.Stopped;
+        }
+        public void Dispose() { Queue.Stop(); state = CaptureState.Stopped; }
+    }
+
+    private sealed class BlockingStopUiCaptureFactory : ICaptureFactory
+    {
+        public BlockingStopUiCaptureHandle? LastCreated { get; private set; }
+        public ICaptureHandle CreateForMicrophone(string deviceId) => LastCreated = new BlockingStopUiCaptureHandle();
+        public ICaptureHandle CreateForApp(ProcessKey appKey) => LastCreated = new BlockingStopUiCaptureHandle();
+    }
+
+    [TestMethod]
+    public void Pr2_SaveAsOverlayCancelsPreviewSwitchAndBlocksStartEvenAfterClosing()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
+            };
+            var captureFactory = new BlockingStopUiCaptureFactory();
+            var outputFactory = new DemoOutputFactory();
+            using var ctrl = new AppController(
+                captureFactory,
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var win = new MainWindow(ctrl, isDemoMode: false, ownsController: false);
+            win.StopPollingForTests();
+
+            try
+            {
+                ctrl.AddMicrophoneSource(new Microphone("mic-1", "自分のマイク"));
+                ctrl.AddDestination(destCatalog.Playbacks[0]);
+                ctrl.AddDestination(destCatalog.VirtualMics[0]);
+
+                // Case 1: Open SaveAs while preview->send switch is waiting on input stop; complete stop while SaveAs is STILL open.
+                ctrl.StartPreview();
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                BlockingStopUiCaptureHandle cap1 = captureFactory.LastCreated!;
+                ctrl.StartSend();
+                Assert.IsTrue(cap1.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+                win.OpenSaveAsOverlay("my-preset");
+                Assert.IsTrue(win.IsSaveAsOverlayOpen);
+                AppSnapshot whileOpen = ctrl.GetSnapshot();
+                Assert.IsFalse(whileOpen.CanStartPreview);
+                Assert.IsFalse(whileOpen.CanStartCheck);
+                Assert.IsFalse(whileOpen.CanStartSend);
+                Assert.IsFalse(win.PreviewMeterButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartCheckButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartSendButtonForTests.IsEnabled);
+
+                // Complete input stop while SaveAs is open -> must stay Stopped (never start Sending!).
+                cap1.ReleaseStop.Set();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000));
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+                Assert.IsEmpty(outputFactory.Created);
+
+                // Direct start calls while SaveAs is open must also be rejected!
+                ctrl.StartPreview();
+                ctrl.StartCheck();
+                ctrl.StartSend();
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+
+                // Close SaveAs via Escape -> now manual start works again.
+                Assert.IsTrue(win.DispatchKeyDown(Key.Escape, ctrl: false, shift: false, win.SaveAsInputBoxForTests));
+                Assert.IsFalse(win.IsSaveAsOverlayOpen);
+                Assert.IsTrue(ctrl.GetSnapshot().CanStartPreview);
+
+                // Case 2: Open SaveAs AND close it BEFORE input stop completes -> reservation must NOT revive!
+                ctrl.StartPreview();
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                BlockingStopUiCaptureHandle cap2 = captureFactory.LastCreated!;
+                ctrl.StartSend();
+                Assert.IsTrue(cap2.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+                win.OpenSaveAsOverlay("my-preset-2");
+                Assert.IsTrue(win.IsSaveAsOverlayOpen);
+                Assert.IsTrue(win.DispatchKeyDown(Key.Escape, ctrl: false, shift: false, win.SaveAsInputBoxForTests));
+                Assert.IsFalse(win.IsSaveAsOverlayOpen);
+
+                cap2.ReleaseStop.Set();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000));
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+                Assert.IsEmpty(outputFactory.Created, "Closing SaveAs must not revive the cancelled switch reservation.");
+            }
+            finally
+            {
+                captureFactory.LastCreated?.ReleaseStop.Set();
+                ctrl.StopAll();
+                SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000);
+                win.Close();
             }
         });
     }

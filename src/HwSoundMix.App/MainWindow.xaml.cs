@@ -45,7 +45,10 @@ public partial class MainWindow : Window
     private TextBlock? overlayHighContrastNote;
     private Border? overlayEarOverlapAdvisory;
     private TextBlock? overlayEarOverlapAdvisoryText;
+    private Border? overlayPreviewNoticeBanner;
+    private TextBlock? overlayPreviewNoticeText;
     private bool earOverlapDismissedForCurrentSession;
+    private bool? lastPreviewButtonIsStop;
 
     private ThemePreference currentThemePreference;
     private AppThemeMode currentEffectiveTheme;
@@ -90,10 +93,14 @@ public partial class MainWindow : Window
     internal ScrollViewer BannerScrollViewerForTests => BannerScrollViewer;
     internal Border StatusGuidanceBannerForTests => StatusGuidanceBanner;
     internal TextBlock StatusGuidanceTextForTests => StatusGuidanceText;
+    internal Button PreviewMeterButtonForTests => PreviewMeterButton;
     internal Button StartCheckButtonForTests => StartCheckButton;
+    internal Button StartSendButtonForTests => StartSendButton;
     internal Button StopSendButtonForTests => StopSendButton;
     internal Button StopAllButtonForTests => StopAllButton;
     internal TextBlock StatusTextBlockForTests => StatusTextBlock;
+    internal ContentPresenter StatusIconHostForTests => StatusIconHost;
+    internal ScrollViewer HeaderOverflowScrollViewerForTests => HeaderOverflowScrollViewer;
     internal ScrollViewer DestHeaderScrollViewerForTests => DestHeaderScrollViewer;
     internal Border HeadphoneBannerForTests => HeadphoneBanner;
     internal Border EarOverlapBannerForTests => EarOverlapBanner;
@@ -101,6 +108,8 @@ public partial class MainWindow : Window
     internal Button DismissEarOverlapButtonForTests => DismissEarOverlapButton;
     internal Border? OverlayEarOverlapAdvisoryForTests => overlayEarOverlapAdvisory;
     internal TextBlock? OverlayEarOverlapAdvisoryTextForTests => overlayEarOverlapAdvisoryText;
+    internal Border? OverlayPreviewNoticeBannerForTests => overlayPreviewNoticeBanner;
+    internal TextBlock? OverlayPreviewNoticeTextForTests => overlayPreviewNoticeText;
     internal ThemePreference CurrentThemePreference => currentThemePreference;
     internal AppThemeMode CurrentEffectiveTheme => currentEffectiveTheme;
     internal string? ThemeSaveErrorNoticeForTests => themeSaveErrorNotice;
@@ -356,7 +365,19 @@ public partial class MainWindow : Window
         StopAllButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.StopAllButton));
         OverlayRefreshButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayRefreshButton));
         OverlayCloseButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.OverlayCloseButton));
-        ErrorReturnToStoppedButton.GotKeyboardFocus += (_, _) => controller.SetFocus(new FocusTarget(FocusArea.ReturnToStoppedButton));
+        ErrorReturnToStoppedButton.GotKeyboardFocus += (_, _) =>
+        {
+            controller.SetFocus(new FocusTarget(FocusArea.ReturnToStoppedButton));
+            ErrorReturnToStoppedButton.BringIntoView();
+        };
+        DismissHeadphoneButton.GotKeyboardFocus += (_, _) => DismissHeadphoneButton.BringIntoView();
+        DismissEarOverlapButton.GotKeyboardFocus += (_, _) => DismissEarOverlapButton.BringIntoView();
+        PresetPickerButton.GotKeyboardFocus += (_, _) => PresetPickerButton.BringIntoView();
+        PresetSaveMenuButton.GotKeyboardFocus += (_, _) => PresetSaveMenuButton.BringIntoView();
+        SettingsButton.GotKeyboardFocus += (_, _) => SettingsButton.BringIntoView();
+        PreviewMeterButton.GotKeyboardFocus += (_, _) => PreviewMeterButton.BringIntoView();
+        StartCheckButton.GotKeyboardFocus += (_, _) => StartCheckButton.BringIntoView();
+        StartSendButton.GotKeyboardFocus += (_, _) => StartSendButton.BringIntoView();
     }
 
     private void InitializeStaticButtonVisuals()
@@ -366,6 +387,9 @@ public partial class MainWindow : Window
         SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
         SetIconButtonContent(StartCheckButton, Icons.Headphones, "自分の耳で確認", filled: false);
         AutomationProperties.SetName(StartCheckButton, "自分の耳で確認");
+        SetIconButtonContent(PreviewMeterButton, Icons.StatusPreview, "入力メーターを開始", filled: false);
+        AutomationProperties.SetName(PreviewMeterButton, "入力メーターを開始");
+        lastPreviewButtonIsStop = false;
         SetIconButtonContent(SettingsButton, Icons.SettingsSliders, "設定", filled: false);
         SetIconButtonContent(AddSourceButton, Icons.Plus, "音源", filled: false);
         SetIconButtonContent(AddDestinationButton, Icons.Plus, "送り先", filled: false);
@@ -468,6 +492,7 @@ public partial class MainWindow : Window
 
         double modeActionsWidth =
             MeasureWidth(SettingsButton) +
+            MeasureWidth(PreviewMeterButton) +
             MeasureWidth(StartCheckButton) +
             MeasureWidth(StartSendButton);
 
@@ -478,7 +503,7 @@ public partial class MainWindow : Window
             StopAllPinnedPanel.Margin.Left +
             StopAllPinnedPanel.Margin.Right;
 
-        // Keep Settings/Check/Send on the right side when everything fits on one row with comfortable breathing room.
+        // Keep Settings/Preview/Check/Send on the right side when everything fits on one row with comfortable breathing room.
         const double safetyGap = 16.0;
         double singleRowRequired = leftNaturalWidth + modeActionsWidth + stopOnlyWidth + safetyGap;
         bool shouldWrap = singleRowRequired > usableWidth;
@@ -486,7 +511,7 @@ public partial class MainWindow : Window
         if (shouldWrap != modeActionsInWrapPanel)
         {
             modeActionsInWrapPanel = shouldWrap;
-            Button[] buttons = [SettingsButton, StartCheckButton, StartSendButton];
+            Button[] buttons = [SettingsButton, PreviewMeterButton, StartCheckButton, StartSendButton];
 
             if (shouldWrap)
             {
@@ -511,8 +536,8 @@ public partial class MainWindow : Window
         // If the remaining space to the left of the pinned Stop controls cannot fit the widest control or status badge cleanly,
         // pin the Stop controls on Row 0 right and move the rest to Row 1 full width.
         double minButtonWidth = Math.Max(
-            Math.Max(MeasureWidth(SettingsButton), MeasureWidth(StartCheckButton)),
-            Math.Max(MeasureWidth(StartSendButton), 160.0 * textScale));
+            Math.Max(MeasureWidth(SettingsButton), MeasureWidth(PreviewMeterButton)),
+            Math.Max(Math.Max(MeasureWidth(StartCheckButton), MeasureWidth(StartSendButton)), 160.0 * textScale));
         double minSingleControlWidth = Math.Max(minButtonWidth, Math.Min(statusWidth, usableWidth));
 
         double remainingLeftWidth = usableWidth - stopOnlyWidth - safetyGap;
@@ -525,19 +550,19 @@ public partial class MainWindow : Window
             {
                 HeaderTopRowDock.Children.Remove(HeaderControlsWrap);
                 HeaderOverflowHost.Child = HeaderControlsWrap;
-                HeaderOverflowHost.Visibility = Visibility.Visible;
+                HeaderOverflowScrollViewer.Visibility = Visibility.Visible;
             }
             else
             {
                 HeaderOverflowHost.Child = null;
-                HeaderOverflowHost.Visibility = Visibility.Collapsed;
+                HeaderOverflowScrollViewer.Visibility = Visibility.Collapsed;
                 HeaderTopRowDock.Children.Add(HeaderControlsWrap);
             }
         }
 
         // Constrain StatusBadgePanel to the actual available WrapPanel width so long status text wraps instead of clipping.
         double availableWrapWidth = headerControlsInOverflowRow
-            ? usableWidth
+            ? Math.Max(120.0, usableWidth - SystemParameters.VerticalScrollBarWidth)
             : Math.Max(120.0, usableWidth - stopOnlyWidth - safetyGap);
         double badgeHorizontalMargin = StatusBadgePanel.Margin.Left + StatusBadgePanel.Margin.Right;
         StatusBadgePanel.MaxWidth = Math.Max(120.0, availableWrapWidth - badgeHorizontalMargin);
@@ -550,6 +575,11 @@ public partial class MainWindow : Window
         double totalH = ActualHeight > 0 ? ActualHeight : Height;
         if (totalH <= 0 || double.IsNaN(totalH))
             return;
+
+        if (headerControlsInOverflowRow)
+            HeaderOverflowScrollViewer.MaxHeight = Math.Max(56.0, totalH * 0.30);
+        else
+            HeaderOverflowScrollViewer.MaxHeight = double.PositiveInfinity;
 
         double headerH = HeaderBar.ActualHeight > 0 ? HeaderBar.ActualHeight : HeaderBar.DesiredSize.Height;
         double footerH = FooterBar.ActualHeight > 0 ? FooterBar.ActualHeight : FooterBar.DesiredSize.Height;
@@ -677,6 +707,35 @@ public partial class MainWindow : Window
     internal string FormatDisplayStatusText(string statusText) =>
         isDemoMode ? $"見本・{statusText}" : statusText;
 
+    private string BuildPreviewButtonDescription(AppSnapshot snap)
+    {
+        if (snap.Mode == AppMode.Preview)
+        {
+            return isDemoMode
+                ? "見本の音量表示を止めます。実際の再生・送信はありません。"
+                : "音の取り込みを止めます";
+        }
+
+        bool hasCapturableSource = snap.Sources.Any(s => s.Target.IsAssigned && !s.NeedsReselect);
+        if (isDemoMode)
+        {
+            const string demoBase = "選んだ見本音源の音量だけを表示します。ミュート中の行も対象です。実際の再生・送信はありません。";
+            return hasCapturableSource
+                ? demoBase
+                : $"{demoBase}［＋音源］で音源を追加するか、行で選び直してください。";
+        }
+
+        const string baseText = "選んだマイクとアプリの音量だけを表示します。再生も送信もしません。ミュート中の行も対象です。";
+        if (!hasCapturableSource)
+            return $"{baseText}［＋音源］で音源を追加するか、行で選び直してください。";
+
+        bool hasCapturableMic = snap.Sources.Any(s =>
+            s.Kind == SourceKind.Microphone && s.Target.IsAssigned && !s.NeedsReselect);
+        return hasCapturableMic
+            ? $"{baseText}マイクを使用します。Windowsに使用中と表示されることがあります。"
+            : baseText;
+    }
+
     private string BuildStartCheckDescription(AppSnapshot snap)
     {
         if (isDemoMode)
@@ -693,13 +752,25 @@ public partial class MainWindow : Window
         return baseText;
     }
 
+    private string BuildStartSendDescription() =>
+        isDemoMode
+            ? "送信中の表示を試せます。実際の送信はありません。"
+            : "仮想マイクへの送信を始めます";
+
     private string BuildStopSendDescription() =>
         isDemoMode
             ? "確認中の表示に戻ります。実際の音は出ません。"
             : "自分の耳には引き続き聞こえます";
 
+    private const string UnconfirmedInputsGuidance =
+        "入力の終了を確認できません。解消しない場合はこのミキサーを終了してください";
+
     private string BuildStatusGuidanceText(AppSnapshot snap)
     {
+        bool hasCapturableSource = snap.Sources.Any(s => s.Target.IsAssigned && !s.NeedsReselect);
+        bool hasCapturableMic = snap.Sources.Any(s =>
+            s.Kind == SourceKind.Microphone && s.Target.IsAssigned && !s.NeedsReselect);
+
         string guidance;
         if (isDemoMode)
         {
@@ -709,14 +780,24 @@ public partial class MainWindow : Window
                 : snap.IsStoppingSend
                     ? $"{demoPrefix}送信を停止しています。"
                     : snap.IsStarting
-                        ? $"{demoPrefix}開始しています。"
+                        ? (snap.Mode == AppMode.Preview
+                            ? $"{demoPrefix}入力メーターを開始しています。"
+                            : $"{demoPrefix}開始しています。")
                         : snap.Mode switch
                         {
                             AppMode.Error => $"{demoPrefix}エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
+                            AppMode.Preview => $"{demoPrefix}音量だけを表示しています。自分の耳にも相手にも送りません。",
                             AppMode.Checking => $"{demoPrefix}確認中の表示を試しています（相手へは送っていません）。",
                             AppMode.Sending => $"{demoPrefix}仮想マイクごとの状態を列で確認してください。送信を止めても確認中の表示は続きます。",
-                            _ => $"{demoPrefix}確認中や送信中の表示を試せます。"
+                            _ => snap.HasUnconfirmedInputs
+                                ? $"{demoPrefix}{UnconfirmedInputsGuidance}。"
+                                : hasCapturableSource
+                                    ? $"{demoPrefix}［入力メーターを開始］で音量表示を、［自分の耳で確認］や［送信を開始］で各状態の表示を試せます。"
+                                    : $"{demoPrefix}［入力メーターを開始］、［自分の耳で確認］、［送信を開始］の表示を試せます。［＋音源］で音源を追加するか、行で選び直してください。"
                         };
+
+            if (snap.HasUnconfirmedInputs && !guidance.Contains(UnconfirmedInputsGuidance, StringComparison.Ordinal))
+                guidance += $" {UnconfirmedInputsGuidance}。";
         }
         else
         {
@@ -725,14 +806,37 @@ public partial class MainWindow : Window
                 : snap.IsStoppingSend
                     ? "送信を停止しています。仮想マイクを外し終えるまでお待ちください。"
                     : snap.IsStarting
-                        ? "開始しています。完了するまでお待ちください。"
+                        ? (snap.Mode == AppMode.Preview
+                            ? "入力メーターを開始しています。完了するまでお待ちください。"
+                            : "開始しています。完了するまでお待ちください。")
                         : snap.Mode switch
                         {
                             AppMode.Error => "エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
+                            AppMode.Preview => "音量だけを表示しています。自分の耳にも相手にも送りません。",
                             AppMode.Checking => "入力の音量と『自分の耳』に流す音を確認できます。相手へは送っていません。",
                             AppMode.Sending => "仮想マイクごとの状態を列で確認してください。送信を止めても入力と自分の耳は続きます。",
-                            _ => "相手に送らずに入力と自分の耳を確認できます。"
+                            _ => snap.HasUnconfirmedInputs
+                                ? $"{UnconfirmedInputsGuidance}。"
+                                : hasCapturableSource
+                                    ? (hasCapturableMic
+                                        ? "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。マイクを使用します。Windowsに使用中と表示されることがあります。"
+                                        : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。")
+                                    : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。［＋音源］で音源を追加するか、行で選び直してください。"
                         };
+
+            if (snap.HasUnconfirmedInputs && !guidance.Contains(UnconfirmedInputsGuidance, StringComparison.Ordinal))
+                guidance += $" {UnconfirmedInputsGuidance}。";
+        }
+
+        if (snap.Mode == AppMode.Error && snap.HasUnconfirmedInputs && !string.IsNullOrEmpty(snap.ErrorMessage))
+        {
+            if (snap.NeedsAudioCheckWarning && !guidance.Contains("相手へ音が届いていないか", StringComparison.Ordinal))
+                guidance += " 相手へ音が届いていないか確かめてください。";
+            if (snap.ErrorMessage.Contains("録音の終了と保存結果", StringComparison.Ordinal) &&
+                !guidance.Contains("録音の終了と保存結果", StringComparison.Ordinal))
+            {
+                guidance += " 録音の終了と保存結果を確認できません。";
+            }
         }
 
         if (controller.IsPowerNotificationRegistrationFailed && snap.Mode != AppMode.Error)
@@ -759,6 +863,7 @@ public partial class MainWindow : Window
             {
                 AppMode.Sending when !snap.IsStopping && !snap.IsStoppingSend => (Icons.StatusSending, "OnBrush"),
                 AppMode.Checking when !snap.IsStopping => (Icons.StatusChecking, "EarBrush"),
+                AppMode.Preview when !snap.IsStopping => (Icons.StatusPreview, "PreviewBrush"),
                 AppMode.Error => (Icons.StatusError, "MuteBrush"),
                 _ => (Icons.StatusStopped, "SubBrush")
             };
@@ -775,14 +880,37 @@ public partial class MainWindow : Window
         PresetSaveMenuButton.IsEnabled = snap.CanUsePresetControls && !isSaveAsOverlayOpen;
         SettingsButton.IsEnabled = snap.CanOpenSettings && !isSaveAsOverlayOpen;
 
-        StartCheckButton.Visibility = snap.Mode == AppMode.Stopped ? Visibility.Visible : Visibility.Collapsed;
+        bool isPreviewStopButton = snap.Mode == AppMode.Preview;
+        PreviewMeterButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Preview ? Visibility.Visible : Visibility.Collapsed;
+        PreviewMeterButton.IsEnabled = isPreviewStopButton
+            ? !snap.IsStopping && !overlayBlocking
+            : snap.CanStartPreview && !overlayBlocking;
+        if (lastPreviewButtonIsStop != isPreviewStopButton)
+        {
+            lastPreviewButtonIsStop = isPreviewStopButton;
+            string previewLabel = isPreviewStopButton ? "入力メーターを停止" : "入力メーターを開始";
+            SetIconButtonContent(
+                PreviewMeterButton,
+                isPreviewStopButton ? Icons.StopSquare : Icons.StatusPreview,
+                previewLabel,
+                filled: isPreviewStopButton);
+            AutomationProperties.SetName(PreviewMeterButton, previewLabel);
+        }
+        string previewDescription = BuildPreviewButtonDescription(snap);
+        PreviewMeterButton.ToolTip = previewDescription;
+        AutomationProperties.SetHelpText(PreviewMeterButton, previewDescription);
+
+        StartCheckButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Preview ? Visibility.Visible : Visibility.Collapsed;
         StartCheckButton.IsEnabled = snap.CanStartCheck && !overlayBlocking;
         string checkDescription = BuildStartCheckDescription(snap);
         StartCheckButton.ToolTip = checkDescription;
         AutomationProperties.SetHelpText(StartCheckButton, checkDescription);
 
-        StartSendButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Checking ? Visibility.Visible : Visibility.Collapsed;
+        StartSendButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Preview or AppMode.Checking ? Visibility.Visible : Visibility.Collapsed;
         StartSendButton.IsEnabled = snap.CanStartSend && !overlayBlocking;
+        string sendDescription = BuildStartSendDescription();
+        StartSendButton.ToolTip = sendDescription;
+        AutomationProperties.SetHelpText(StartSendButton, sendDescription);
 
         StopSendButton.Visibility = snap.Mode == AppMode.Sending ? Visibility.Visible : Visibility.Collapsed;
         StopSendButton.IsEnabled = snap.CanStopSend;
@@ -801,6 +929,8 @@ public partial class MainWindow : Window
         string guidance = BuildStatusGuidanceText(snap);
         StatusGuidanceText.Text = guidance;
         AutomationProperties.SetName(StatusGuidanceText, guidance);
+        if (prev is not null && !prev.HasUnconfirmedInputs && snap.HasUnconfirmedInputs)
+            StatusGuidanceBanner.BringIntoView();
 
         bool showDemo = isDemoMode;
         bool showPlaceholder = snap.UsingPlaceholderOutputs && !string.IsNullOrEmpty(snap.PlaceholderNotice);
@@ -1241,6 +1371,8 @@ public partial class MainWindow : Window
                 overlayHighContrastNote = null;
                 overlayEarOverlapAdvisory = null;
                 overlayEarOverlapAdvisoryText = null;
+                overlayPreviewNoticeBanner = null;
+                overlayPreviewNoticeText = null;
                 lastRenderedOverlay = null;
             }
             return false;
@@ -1255,7 +1387,8 @@ public partial class MainWindow : Window
             lastRenderedOverlay.LimitMessage != ov.LimitMessage ||
             lastRenderedOverlay.AppsSupported != ov.AppsSupported ||
             !lastRenderedOverlay.Candidates.SequenceEqual(ov.Candidates) ||
-            (ov.Kind == OverlayKind.Settings && prev?.AutoReduce != snap.AutoReduce);
+            (ov.Kind == OverlayKind.Settings && prev?.AutoReduce != snap.AutoReduce) ||
+            (ov.Kind is OverlayKind.AddSource or OverlayKind.ReselectSource && (prev?.Mode == AppMode.Preview) != (snap.Mode == AppMode.Preview));
 
         if (!overlayChanged)
             return false;
@@ -1269,6 +1402,8 @@ public partial class MainWindow : Window
         overlayHighContrastNote = null;
         overlayEarOverlapAdvisory = null;
         overlayEarOverlapAdvisoryText = null;
+        overlayPreviewNoticeBanner = null;
+        overlayPreviewNoticeText = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = ov.Kind switch
@@ -1577,6 +1712,16 @@ public partial class MainWindow : Window
 
         if (ov.Kind is OverlayKind.AddSource or OverlayKind.ReselectSource)
         {
+            if (snap.Mode == AppMode.Preview)
+            {
+                Border previewBanner = CreateOverlayInfoBanner(
+                    "選ぶと入力メーターで音を取り込みます。",
+                    out TextBlock previewText);
+                overlayPreviewNoticeBanner = previewBanner;
+                overlayPreviewNoticeText = previewText;
+                OverlayBodyPanel.Children.Add(previewBanner);
+            }
+
             AddOverlaySectionHeader("マイク");
             var mics = ov.Candidates.Where(c => c.IsMicrophone).ToList();
             if (mics.Count == 0)
@@ -1893,6 +2038,7 @@ public partial class MainWindow : Window
 
         preSaveAsFocus = snap.Focus;
         isSaveAsOverlayOpen = true;
+        controller.SetExternalOverlayOpen(true);
         lastRenderedOverlay = null;
         overlayCandidateButtons.Clear();
         overlayAutoReduceButton = null;
@@ -1902,6 +2048,8 @@ public partial class MainWindow : Window
         overlayHighContrastNote = null;
         overlayEarOverlapAdvisory = null;
         overlayEarOverlapAdvisoryText = null;
+        overlayPreviewNoticeBanner = null;
+        overlayPreviewNoticeText = null;
         OverlayBodyPanel.Children.Clear();
 
         OverlayTitleText.Text = "プリセットを別名で保存";
@@ -1988,6 +2136,7 @@ public partial class MainWindow : Window
             return;
 
         isSaveAsOverlayOpen = false;
+        controller.SetExternalOverlayOpen(false);
         saveAsInputBox = null;
         saveAsConfirmButton = null;
         OverlayBodyPanel.Children.Clear();
@@ -2016,11 +2165,13 @@ public partial class MainWindow : Window
             string msg = detail.StartsWith(errorStatus, StringComparison.Ordinal)
                 ? detail
                 : $"{errorStatus}。{detail}";
+            if (snap.HasUnconfirmedInputs && !msg.Contains(UnconfirmedInputsGuidance, StringComparison.Ordinal))
+                msg = JoinJapaneseAnnouncements([msg, UnconfirmedInputsGuidance]);
             RaiseLiveAnnouncement(msg, assertive: true);
             return;
         }
 
-        // 2. Combine all newly lost/failed sources and destinations so none are dropped.
+        // 2. Combine all newly lost/failed sources and destinations and unconfirmed input warnings so none are dropped.
         var lossMessages = new List<string>();
         foreach (SourceSnapshot s in snap.Sources)
         {
@@ -2042,8 +2193,10 @@ public partial class MainWindow : Window
                 lossMessages.Add($"{d.Name}は{d.StatusText ?? "利用できなくなりました"}");
             }
         }
+        if (!prev.HasUnconfirmedInputs && snap.HasUnconfirmedInputs)
+            lossMessages.Add(UnconfirmedInputsGuidance);
         if (lossMessages.Count > 0)
-            RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
+            RaiseLiveAnnouncement(JoinJapaneseAnnouncements(lossMessages), assertive: true);
 
         // 3-7. Collect all Polite announcements occurring in this tick so none are dropped.
         // Skip status-text transitions while remaining in Error (e.g. Error+IsStopping -> Error) to avoid double-announcing with Assertive.
@@ -2245,16 +2398,71 @@ public partial class MainWindow : Window
     }
 
     // --- Header & Overlay Button Handlers ---
+    private void MoveFocusToStopAllIfAllowed(AppSnapshot snap)
+    {
+        if (snap.Mode == AppMode.Error ||
+            StopAllButton.Visibility != Visibility.Visible ||
+            !StopAllButton.IsEnabled)
+        {
+            return;
+        }
+
+        controller.SetFocus(new FocusTarget(FocusArea.StopAllButton));
+        if (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests)
+        {
+            StopAllButton.Focus();
+            StopAllButton.BringIntoView();
+        }
+    }
+
+    private void OnPreviewMeterClick(object sender, RoutedEventArgs e)
+    {
+        AppSnapshot before = controller.GetSnapshot();
+        if (before.Mode == AppMode.Preview)
+        {
+            controller.StopAll();
+            AppSnapshot after = controller.GetSnapshot();
+            ApplySnapshot(after);
+            if (after.Mode != AppMode.Error)
+                MoveFocusToStopAllIfAllowed(after);
+            return;
+        }
+
+        controller.StartPreview();
+        AppSnapshot started = controller.GetSnapshot();
+        ApplySnapshot(started);
+        if (started.Mode == AppMode.Preview &&
+            PreviewMeterButton.Visibility == Visibility.Visible &&
+            PreviewMeterButton.IsEnabled &&
+            (IsActive || IsKeyboardFocusWithin || AllowFocusSyncForTests))
+        {
+            PreviewMeterButton.Focus();
+            PreviewMeterButton.BringIntoView();
+        }
+    }
+
     private void OnStartCheckClick(object sender, RoutedEventArgs e)
     {
         controller.StartCheck();
-        ApplySnapshot(controller.GetSnapshot());
+        AppSnapshot after = controller.GetSnapshot();
+        ApplySnapshot(after);
+        if (after.Mode != AppMode.Error &&
+            (StartCheckButton.Visibility != Visibility.Visible || !StartCheckButton.IsEnabled))
+        {
+            MoveFocusToStopAllIfAllowed(after);
+        }
     }
 
     private void OnStartSendClick(object sender, RoutedEventArgs e)
     {
         controller.StartSend();
-        ApplySnapshot(controller.GetSnapshot());
+        AppSnapshot after = controller.GetSnapshot();
+        ApplySnapshot(after);
+        if (after.Mode != AppMode.Error &&
+            (StartSendButton.Visibility != Visibility.Visible || !StartSendButton.IsEnabled))
+        {
+            MoveFocusToStopAllIfAllowed(after);
+        }
     }
 
     private void OnStopSendClick(object sender, RoutedEventArgs e)
@@ -2850,6 +3058,7 @@ public partial class MainWindow : Window
             PresetPickerButton,
             PresetSaveMenuButton,
             SettingsButton,
+            PreviewMeterButton,
             StartCheckButton,
             StartSendButton,
             StopSendButton,

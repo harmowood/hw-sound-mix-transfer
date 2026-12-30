@@ -82,6 +82,13 @@
                                     Margin="0,0,8,0"
                                     ToolTip="設定を開く"
                                     a:AutomationProperties.Name="設定" />
+                            <Button x:Name="PreviewMeterButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    Click="OnPreviewMeterClick"
+                                    Margin="0,0,8,0"
+                                    ToolTip="選んだマイクとアプリの音量だけを表示します。再生も送信もしません。"
+                                    a:AutomationProperties.Name="入力メーターを開始"
+                                    a:AutomationProperties.HelpText="選んだマイクとアプリの音量だけを表示します。再生も送信もしません。" />
                             <Button x:Name="StartCheckButton"
                                     Style="{DynamicResource HeaderButtonStyle}"
                                     Click="OnStartCheckClick"
@@ -182,10 +189,15 @@
                 </DockPanel>
 
                 <!-- Overflow host when narrow/200% text leaves too little width next to StopAll -->
-                <Border x:Name="HeaderOverflowHost"
-                        Grid.Row="1"
-                        Visibility="Collapsed"
-                        Margin="0,6,0,0" />
+                <ScrollViewer x:Name="HeaderOverflowScrollViewer"
+                              Grid.Row="1"
+                              Visibility="Collapsed"
+                              Margin="0,6,0,0"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              Focusable="False">
+                    <Border x:Name="HeaderOverflowHost" />
+                </ScrollViewer>
             </Grid>
         </Border>
 

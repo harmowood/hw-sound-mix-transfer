@@ -192,6 +192,7 @@ public sealed class RecoveryStopTests
             foreach (var h in holds) h.Release();
         }).WaitAsync(Watchdog);
         r.Idle();
+        Until(() => r.Parts.All(p => p.Disposals == 1));
         foreach (var p in targets)
             Assert.AreEqual(expire ? StopOutcome.Unconfirmed : StopOutcome.Succeeded, r.Result(p));
     }
@@ -326,6 +327,156 @@ public sealed class RecoveryStopTests
         {
             r.Tick(0, 0);
             Level(r["e1"].Read(), 0);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PreviewAllSeventeenEnterBeforeAnyReturns(bool expire)
+    {
+        using var r = new RecoveryRig();
+        for (int i = 1; i <= 16; i++) Ok(r.Ui.AddMicrophoneSource(Mic(i)));
+        Ok(r.Ui.AddDestination(Virtual(1)));
+        Ok(r.Ui.AddDestination(Ear(1)));
+        foreach (var s in r.S.Sources)
+            foreach (var d in r.S.Destinations)
+                r.Ui.SetCellMute(s.Id, d.Id, false);
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(16, r.Parts.Count);
+        Assert.IsTrue(r.Parts.All(p => p.Input));
+        Assert.AreEqual(0, r.Registrations);
+        r.Tick(.25f, -.125f);
+        r.Ui.Poll();
+        Assert.IsTrue(r.S.Sources.Any(s => s.Meter.DisplayDb != ""));
+
+        IDisposable[] targets = [r.Engine, .. r.Parts];
+        Assert.AreEqual(17, targets.Length);
+        var holds = r.Parts.Select(p => r.Hold("stop:" + p.Id)).Append(r.Hold("stop:engine")).ToArray();
+        await Run(() =>
+        {
+            r.Ui.StopAll();
+            Assert.IsTrue(r.S.Sources.All(s => s.Meter == MeterSnapshot.Empty));
+            foreach (var h in holds) h.Wait();
+            r.Advance(4999);
+            r.Ui.StopAll();
+            Assert.IsTrue(targets.All(p => r.Result(p) == null));
+            if (expire)
+            {
+                r.Advance(1);
+                Until(() => targets.All(p => r.Result(p) != null));
+                foreach (var p in targets) Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(p));
+            }
+            foreach (var h in holds) h.Release();
+        }).WaitAsync(Watchdog);
+        r.Idle();
+        Until(() => r.Parts.All(p => p.Disposals == 1));
+        foreach (var p in targets)
+            Assert.AreEqual(expire ? StopOutcome.Unconfirmed : StopOutcome.Succeeded, r.Result(p));
+        foreach (var p in r.Parts)
+        {
+            Assert.AreEqual(1, p.Stops);
+            Assert.AreEqual(1, p.Disposals);
+        }
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+    }
+
+    [TestMethod]
+    [DataRow("create:m3")]
+    [DataRow("start:m3")]
+    [DataRow("stop:m2")]
+    [DataRow("switch-restop")]
+    [DataRow("shutdown")]
+    public async Task PreviewLifecycleStopRepeatedSwitchAndShutdown(string stage)
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        r.Tick(.25f, -.125f);
+        r.Ui.Poll();
+        Assert.IsTrue(r.S.Sources[0].Meter.BarDb > -60f);
+
+        Pause hold;
+        if (stage is "create:m3" or "start:m3")
+        {
+            hold = r.Hold(stage);
+            Ok(r.Ui.AddMicrophoneSource(Mic(3)));
+            hold.Wait();
+            await Run(() => { r.Ui.StopAll(); r.Ui.StopAll(); }).WaitAsync(Watchdog);
+        }
+        else if (stage == "stop:m2")
+        {
+            hold = r.Hold(stage);
+            r.Ui.RemoveSource(r.B);
+            hold.Wait();
+            await Run(r.Ui.StopAll).WaitAsync(Watchdog);
+        }
+        else if (stage == "switch-restop")
+        {
+            hold = r.Hold("stop:m1");
+            r.Ui.StartCheck();
+            hold.Wait();
+            Assert.IsTrue(r.S.IsStopping);
+            Assert.IsFalse(r.S.CanStartPreview);
+            Assert.IsFalse(r.S.CanStartCheck);
+            Assert.IsFalse(r.S.CanStartSend);
+            r.Ui.StopAll();
+            r.Ui.StopAll();
+        }
+        else
+        {
+            hold = r.Hold("stop:m1");
+            r.Ui.BeginShutdown();
+            r.Ui.StopAll();
+            hold.Wait();
+        }
+
+        Assert.IsTrue(r.S.Sources.All(s => s.Meter == MeterSnapshot.Empty));
+        var old = r.Parts.ToArray();
+        hold.Release();
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        foreach (var p in old)
+        {
+            Assert.AreEqual(1, p.Stops);
+            Assert.AreEqual(1, p.Disposals);
+        }
+    }
+
+    [TestMethod]
+    public void PreviewTimeoutWithQueueStoppedBlocksReacquisitionAndReservation()
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Start(AppMode.Preview);
+        var m1 = r["m1"];
+        var hold = r.Hold("stop:m1");
+        try
+        {
+            r.Ui.StartSend();
+            hold.Wait();
+            Until(() => r.Ui.IsQueueStopComplete(m1));
+            r.Advance(5000);
+            Until(() => !r.S.IsStopping);
+
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+            Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(m1));
+            Assert.IsTrue(r.S.HasUnconfirmedInputs);
+            Assert.AreEqual(0, r.Parts.Count(p => !p.Input), "Switch reservation must not execute after timeout.");
+            Assert.AreEqual(1, r.Creates("m1"), "Unconfirmed input must not be re-acquired.");
+            Assert.AreEqual(CaptureState.Failed, r.S.Sources[0].RuntimeState);
+
+            // Re-starting preview still never re-acquires m1!
+            r.Ui.StartPreview();
+            r.Idle();
+            Assert.AreEqual(1, r.Creates("m1"));
+        }
+        finally
+        {
+            hold.Release();
+            Until(() => m1.Disposals == 1);
         }
     }
 }

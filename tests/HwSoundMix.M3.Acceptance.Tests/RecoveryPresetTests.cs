@@ -153,4 +153,45 @@ public sealed class RecoveryPresetTests
         Assert.AreEqual(data, r.Files["test"]);
         Assert.AreEqual(AppMode.Sending, r.S.Mode);
     }
+
+    [TestMethod]
+    public async Task PreviewNotPersistedInPresetAndFailedSaveOrStaleLoadKeepsPreview()
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        // Stopped reselect creates 0 parts.
+        Ok(r.Ui.ReselectSourceToMicrophone(r.A, Mic(3)));
+        r.Idle();
+        Assert.AreEqual(0, r.Parts.Count);
+
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        var oldM3 = r["m3"];
+
+        // Save during Preview, then fail a save and run a stale load -> Preview stays active!
+        await r.Ui.SavePresetAsync("pv").WaitAsync(Watchdog);
+        Assert.AreEqual(AppMode.Preview, r.S.Mode);
+
+        r.WriteError = true;
+        await r.Ui.SavePresetAsync("pv-fail").WaitAsync(Watchdog);
+        r.WriteError = false;
+        Assert.AreEqual(AppMode.Preview, r.S.Mode);
+        Assert.AreEqual(0, oldM3.Stops);
+
+        var hold = r.Hold("read");
+        var stale = r.Ui.LoadPresetAsync("pv");
+        hold.Wait();
+        r.Ui.SetCellVolume(r.A, r.V, 55);
+        hold.Release();
+        await stale.WaitAsync(Watchdog);
+        Assert.AreEqual(AppMode.Preview, r.S.Mode);
+        Assert.AreEqual(0, oldM3.Stops);
+
+        // Current valid reload closes old inputs and stays Stopped (never restores Preview ON).
+        await r.Ui.LoadPresetAsync("pv").WaitAsync(Watchdog);
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(1, oldM3.Stops);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+    }
 }
