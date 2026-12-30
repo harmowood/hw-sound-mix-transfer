@@ -173,6 +173,8 @@ public sealed partial class AppController
                 // Preserve Lost/Failed state if already set until reselect.
                 if (src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
                 {
+                    if (st.State is CaptureState.Lost or CaptureState.Failed)
+                        RecordTerminalLocked(currentRt.Owner, st);
                     src.RuntimeState = st.State;
                     src.ErrorCode = st.ErrorCode;
                 }
@@ -218,6 +220,8 @@ public sealed partial class AppController
 
                 if (dest.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
                 {
+                    if (st.State is CaptureState.Lost or CaptureState.Failed)
+                        RecordTerminalLocked(currentRt.Owner, st);
                     dest.RuntimeState = st.State;
                     dest.ErrorCode = st.ErrorCode;
                     dest.WaitReason = normalizedReason;
@@ -606,6 +610,7 @@ public sealed partial class AppController
                 if (p.Cancelled) return false;
                 if (status.State is CaptureState.Lost or CaptureState.Failed)
                 {
+                    RecordTerminalLocked(p, status);
                     ApplyCaptureTerminalStateLocked(ds.Id, ds.InstanceVersion, status);
                     RequestLocked(p, clock.GetTimestamp());
                     if (!CheckPreviewEmptyAndStopLocked(clearNotice: false))
@@ -625,7 +630,7 @@ public sealed partial class AppController
                 if (plan.Engine == engine) registeredEngineSources.Add(id);
                 if (!p.Cancelled && IsSourceStillDesired(plan.StartEpoch, ds))
                 {
-                    runtimeCaptures[ds.Id] = new RuntimeCapture(handle, id, ds.InstanceVersion);
+                    runtimeCaptures[ds.Id] = new RuntimeCapture(handle, id, p);
                     sources.First(x => x.Id == ds.Id).RuntimeState = status.State;
                     published = true;
                 }

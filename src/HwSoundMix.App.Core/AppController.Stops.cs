@@ -35,6 +35,7 @@ public sealed partial class AppController
         public Exception? StartError;
         public volatile Completion? Finished;
         public CaptureStatus? FinalStatus;
+        public bool TerminalRecorded;
         public bool QueueCheckedAfterStop;
         public Exception? QueueError;
     }
@@ -504,6 +505,11 @@ public sealed partial class AppController
 
         if (p.FinalStatus is { State: CaptureState.Lost or CaptureState.Failed } terminal)
         {
+            // AudioCapture.Stop publishes ERROR_TIMEOUT and throws if its worker cannot exit.
+            bool captureStopTimeout = p.Kind == PartKind.Capture &&
+                finished?.Result.Outcome == StopOutcome.Unconfirmed &&
+                terminal.ErrorCode == StopResult.Timeout.ErrorCode;
+            RecordTerminalLocked(p, terminal, captureStopTimeout ? FailureStage.Stop : null);
             if (p.Kind == PartKind.Capture)
                 ApplyCaptureTerminalStateLocked(p.Id, p.Version, terminal);
             else if (p.Kind == PartKind.Output)
@@ -519,6 +525,12 @@ public sealed partial class AppController
             }
 
             int code = result.ErrorCode ?? unchecked((int)0x80004005);
+            if (p.Kind is PartKind.Capture or PartKind.Output)
+            {
+                FailureStage stage = p.Handle is EarOutput ear && result.Outcome == StopOutcome.Failed && p.UnregisterError is null
+                    ? ear.CleanupFailureStage : FailureStage.Stop;
+                RecordTerminalLocked(p, new CaptureStatus(CaptureState.Failed, code, 0, 0), stage);
+            }
             bool outputConfirmed = p.Finished?.Result.Outcome == StopOutcome.Succeeded && !p.UnregisterPending;
             if (p.Kind is PartKind.Output or PartKind.Recording && !outputConfirmed)
             {
@@ -742,6 +754,9 @@ public sealed partial class AppController
         {
             if (p.Cancelled) return false;
             if (p.StartError is null) return true;
+            if (p.Kind is PartKind.Capture or PartKind.Output)
+                RecordTerminalLocked(p, new CaptureStatus(CaptureState.Failed, p.StartError.HResult, 0, 0),
+                    p.Handle is null ? FailureStage.Open : FailureStage.Start);
             RequestLocked(p, clock.GetTimestamp());
             switch (p.Kind)
             {
@@ -1004,6 +1019,7 @@ public sealed partial class AppController
                     {
                         lock (stateLock)
                         {
+                            RecordTerminalLocked(p, preStatus.Status);
                             ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, preStatus.Status, handle);
                             if (!p.Cancelled) RequestLocked(p, clock.GetTimestamp());
                             else p.RegistrationSignal?.CloseReservations();
@@ -1022,7 +1038,7 @@ public sealed partial class AppController
                         {
                             p.Output = id;
                             registeredEngineOutputs.Add(id);
-                            runtimeOutputs[dest.Id] = new RuntimeOutput(handle, id, dest.InstanceVersion);
+                            runtimeOutputs[dest.Id] = new RuntimeOutput(handle, id, p);
                             var destEntry = destinations.First(x => x.Id == dest.Id);
                             destEntry.RuntimeState = status.Status.State;
                             destEntry.WaitReason = status.Status.State == CaptureState.Starting
@@ -1035,7 +1051,10 @@ public sealed partial class AppController
                         {
                             p.RegistrationSignal?.CloseReservations();
                             if (statusTerminal)
+                            {
+                                RecordTerminalLocked(p, status.Status);
                                 ApplyOutputTerminalStateLocked(dest.Id, dest.InstanceVersion, status.Status, handle);
+                            }
                         }
                     }
                     if (published)
@@ -1061,6 +1080,32 @@ public sealed partial class AppController
             });
         }
         return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+
+    // Registration, Poll and stop collection can all observe the same terminal state.
+    // Deduplicate by handle lifetime, even if the row was removed or reselected.
+    private void RecordTerminalLocked(Part p, CaptureStatus status, FailureStage? stage = null)
+    {
+        if (diagnostics is null || p.TerminalRecorded) return;
+        p.TerminalRecorded = true;
+        DiagnosticTarget target;
+        VirtualMicFailureReason reason = VirtualMicFailureReason.None;
+        if (p.SourceTarget is { } source)
+        {
+            target = source.Kind == SourceKind.App ? DiagnosticTarget.App : DiagnosticTarget.Microphone;
+            // CaptureStatus exposes frame progress, not the internal WASAPI call that failed.
+            stage ??= status.CapturedFrames > 0 ? FailureStage.Capture : FailureStage.BeforeFirstFrame;
+        }
+        else
+        {
+            target = p.Target?.Kind == DestinationKind.Ear ? DiagnosticTarget.Ear : DiagnosticTarget.VirtualMic;
+            if (stage is null && p.Handle is VirtualMicOutput mic)
+                reason = mic.FailureReason;
+            stage ??= p.Handle is LiveOutputBase live ? live.TerminalStage : FailureStage.Output;
+        }
+
+        diagnostics.TryRecord(new FailureEvent(DateTime.UtcNow, target, status.State, stage.Value,
+            status.ErrorCode, mode, reason));
     }
 
     private static LiveOutputStatus ReadOutputStatus(IOutputHandle handle)

@@ -18,6 +18,7 @@ public sealed partial class AppController : IDisposable
     private readonly IDestinationCatalog destinationCatalog;
     private readonly IPresetStore presetStore;
     private readonly IClock clock;
+    private readonly DiagnosticLog? diagnostics;
 
     private readonly Action? onBeforeReconcileStep;
     private readonly Action? onBeforeRemoveVirtualMic;
@@ -98,7 +99,8 @@ public sealed partial class AppController : IDisposable
             new WindowsDestinationCatalog(),
             new LocalFilePresetStore(),
             new SystemClock(),
-            enableMonitorGapStop: true)
+            enableMonitorGapStop: true,
+            diagnostics: new DiagnosticLog())
     {
     }
 
@@ -131,7 +133,8 @@ public sealed partial class AppController : IDisposable
         IClock clock,
         Action? onBeforeReconcileStep = null,
         Action? onBeforeRemoveVirtualMic = null,
-        bool enableMonitorGapStop = false)
+        bool enableMonitorGapStop = false,
+        DiagnosticLog? diagnostics = null)
     {
         this.engineFactory = engineFactory;
         this.captureFactory = captureFactory;
@@ -140,6 +143,7 @@ public sealed partial class AppController : IDisposable
         this.destinationCatalog = destinationCatalog;
         this.presetStore = presetStore;
         this.clock = clock;
+        this.diagnostics = diagnostics;
         this.onBeforeReconcileStep = onBeforeReconcileStep;
         this.onBeforeRemoveVirtualMic = onBeforeRemoveVirtualMic;
         this.enableMonitorGapStop = enableMonitorGapStop;
@@ -1603,6 +1607,7 @@ public sealed partial class AppController : IDisposable
         }
         if (reconcilerThread.Join(TimeSpan.FromSeconds(5))) reconcileSignal.Dispose();
         monitorThread.Join();
+        diagnostics?.Dispose();
         if (pending.IsCompleted && GetStopResult(engine)?.Outcome != StopOutcome.Unconfirmed)
         {
             try { engine.Dispose(); } catch { }
@@ -1654,18 +1659,20 @@ public sealed partial class AppController : IDisposable
         public int InstanceVersion { get; set; } = 1;
     }
 
-    private sealed class RuntimeCapture(ICaptureHandle handle, SourceId engineSourceId, int instanceVersion)
+    private sealed class RuntimeCapture(ICaptureHandle handle, SourceId engineSourceId, Part owner)
     {
         public ICaptureHandle Handle { get; } = handle;
         public SourceId EngineSourceId { get; set; } = engineSourceId;
-        public int InstanceVersion { get; } = instanceVersion;
+        public Part Owner { get; } = owner;
+        public int InstanceVersion => Owner.Version;
     }
 
-    private sealed class RuntimeOutput(IOutputHandle handle, OutputId? engineOutputId, int instanceVersion)
+    private sealed class RuntimeOutput(IOutputHandle handle, OutputId? engineOutputId, Part owner)
     {
         public IOutputHandle Handle { get; } = handle;
         public OutputId? EngineOutputId { get; set; } = engineOutputId;
-        public int InstanceVersion { get; } = instanceVersion;
+        public Part Owner { get; } = owner;
+        public int InstanceVersion => Owner.Version;
     }
 
     private sealed class UndoRecord
