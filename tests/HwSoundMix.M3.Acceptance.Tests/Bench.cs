@@ -37,6 +37,7 @@ internal sealed class BlockTimer : IEngineTimer
     public bool IgnoreStop;
     public int Stops;
     public bool Crash;
+    public int DelayMs;
     public long Frequency => 1000;
     public long GetTimestamp() => now;
     public bool TryOpen(out int errorCode)
@@ -53,7 +54,7 @@ internal sealed class BlockTimer : IEngineTimer
         advance.WaitOne();
         if (Crash) throw new InvalidOperationException("synthetic worker failure");
         errorCode = 0;
-        now = targetTicks;
+        now = targetTicks + Interlocked.Exchange(ref DelayMs, 0);
         return stopping ? TimerWaitResult.StopRequested : TimerWaitResult.Ready;
     }
 
