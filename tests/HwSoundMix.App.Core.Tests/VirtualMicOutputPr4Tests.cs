@@ -1318,6 +1318,165 @@ public sealed class VirtualMicOutputPr4Tests
         Assert.AreEqual(StopOutcome.Succeeded, output.Stop().Outcome);
     }
 
+    private sealed class PairQuery(DosDeviceQueryResult first, DosDeviceQueryResult second) : IDosDeviceQuery
+    {
+        public List<string> Calls { get; } = [];
+
+        public DosDeviceQueryResult Query(string name)
+        {
+            Calls.Add(name);
+            return name switch
+            {
+                "HwSoundMixMic1" => first,
+                "HwSoundMixMic2" => second,
+                _ => throw new AssertFailedException(name)
+            };
+        }
+    }
+
+    private static readonly DosDeviceQueryResult One = new(DosDeviceQueryStatus.Found, @"\Device\HwSoundMixMic1");
+    private static readonly DosDeviceQueryResult Two = new(DosDeviceQueryStatus.Found, @"\Device\HwSoundMixMic2");
+    private static readonly DosDeviceQueryResult Failed = new(DosDeviceQueryStatus.Failed, ErrorCode: 5);
+
+    [TestMethod]
+    public void InvalidOrUnavailableTargetNeverCreatesClientOrTriesPeer()
+    {
+        int clients = 0;
+        foreach (var (id, target, reason) in new[]
+        {
+            ("unknown", Two, VirtualMicFailureReason.InvalidTarget),
+            ("HwSoundMixMic2", One, VirtualMicFailureReason.InvalidTarget),
+            ("HwSoundMixMic2", Failed, VirtualMicFailureReason.CatalogFailed),
+            ("HwSoundMixMic2", default, VirtualMicFailureReason.NoDevice)
+        })
+        {
+            var query = new PairQuery(One, target);
+            var output = VirtualMicOutput.WithClient(id, query, _ =>
+            {
+                clients++;
+                throw new AssertFailedException();
+            });
+            RunToExit(output, out var status, out var actual);
+            Assert.AreEqual(reason, actual);
+            Assert.AreEqual(reason == VirtualMicFailureReason.NoDevice ? CaptureState.Lost : CaptureState.Failed, status.State);
+            CollectionAssert.AreEqual(id == "unknown" ? Array.Empty<string>() : new[] { id }, query.Calls);
+        }
+        Assert.AreEqual(0, clients);
+    }
+
+    [TestMethod]
+    public void CatalogChecksBothMappingsIndependently()
+    {
+        foreach (var first in new[] { default, One, Two, Failed })
+        foreach (var second in new[] { default, One, Two, Failed })
+        {
+            var query = new PairQuery(first, second);
+            var catalog = new LiveDestinationCatalog(() => [], query);
+            var expected = new List<string>();
+            if (first == One) expected.Add("HwSoundMixMic1/HW Mix Mic 1");
+            if (second == Two) expected.Add("HwSoundMixMic2/HW Mix Mic 2");
+            if (expected.Count == 0 && (first != default || second != default))
+                Assert.ThrowsExactly<DestinationCatalogException>(() => catalog.GetVirtualMics());
+            else
+                CollectionAssert.AreEqual(expected, catalog.GetVirtualMics().Select(x => $"{x.Id}/{x.Name}").ToArray());
+            CollectionAssert.AreEqual(new[] { "HwSoundMixMic1", "HwSoundMixMic2" }, query.Calls);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("failed")]
+    [DataRow("lost")]
+    [DataRow("stop")]
+    [DataRow("blocked")]
+    public void IndependentMicColumnsKeepAudioAndPermission(string action)
+    {
+        var clock = new FakeClock();
+        var first = new ScriptedMicDevice();
+        var second = new ScriptedMicDevice();
+        var wait1 = new StepWaiter(clock, true);
+        var wait2 = new StepWaiter(clock, true);
+        var root = new TransferPermit();
+        var permit1 = new TransferPermit(root);
+        var permit2 = new TransferPermit(root);
+        Assert.IsTrue(root.TryActivate() && permit1.TryActivate() && permit2.TryActivate());
+        var query1 = new PairQuery(One, Two);
+        var query2 = new PairQuery(One, Two);
+        IMicLinkClient Create(MicPort port) => new MicLinkClient(port, port == MicPort.Mic1 ? first : second);
+        using var a = VirtualMicOutput.WithClient("HwSoundMixMic1", query1, Create, clock, wait1);
+        using var b = VirtualMicOutput.WithClient("hwsoundmixmic2", query2, Create, clock, wait2);
+        var timeout = TimeSpan.FromSeconds(5);
+        a.Start(permit1);
+        b.Start(permit2);
+        Assert.IsTrue(wait1.WaitUntilBlocked(1, timeout) && wait2.WaitUntilBlocked(1, timeout));
+        CollectionAssert.AreEqual(new[] { "HwSoundMixMic1" }, query1.Calls);
+        CollectionAssert.AreEqual(new[] { "HwSoundMixMic2" }, query2.Calls);
+        int sa = a.Queue.Start(), sb = b.Queue.Start();
+        static void Pump(VirtualMicOutput output, int session, ScriptedMicDevice mic, StepWaiter waiter, short value)
+        {
+            int before = mic.Received.Count;
+            output.Queue.Write(session, Enumerable.Repeat(value / 32767f, 960).ToArray());
+            mic.Consume(960);
+            waiter.StepAndWaitBlocked();
+            CollectionAssert.AreEqual(Enumerable.Repeat(value, 960).ToArray(), mic.Received.Skip(before).ToArray());
+        }
+        Pump(a, sa, first, wait1, 2000);
+        Pump(b, sb, second, wait2, -3000);
+        using var entered = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        try
+        {
+            if (action == "stop")
+            {
+                permit1.Revoke();
+                Assert.AreEqual(StopOutcome.Succeeded, a.Stop().Outcome);
+            }
+            else
+            {
+                first.BeforeControl = _ =>
+                {
+                    if (action != "blocked") throw new Win32Exception(action == "lost" ? 1617 : 5);
+                    entered.Set();
+                    resume.Wait(timeout);
+                };
+                wait1.ReleaseOne();
+                if (action == "blocked")
+                    Assert.IsTrue(entered.Wait(timeout));
+                else
+                {
+                    Assert.IsTrue(SpinWait.SpinUntil(() => !a.HasActiveWorker, timeout));
+                    Assert.AreEqual(action == "lost" ? CaptureState.Lost : CaptureState.Failed, a.Status.State);
+                }
+            }
+            Pump(b, sb, second, wait2, -4000);
+            Assert.IsTrue(permit2.IsEnabled());
+            Assert.AreEqual(CaptureState.Running, b.Status.State);
+            Assert.IsFalse(second.Closed);
+        }
+        finally
+        {
+            resume.Set();
+            a.Stop();
+            b.Stop();
+        }
+    }
+
+    [TestMethod]
+    public async Task PresetKeepsFirstIdAndLeavesMissingSecondUnassigned()
+    {
+        var store = new InMemoryPresetStore();
+        var preset = new PresetData("pair", true, [],
+            [new PresetDestinationData("Old", DestinationKind.VirtualMic, false, "HwSoundMixMic1", null),
+             new PresetDestinationData("Second", DestinationKind.VirtualMic, false, "HwSoundMixMic2", null)], []);
+        store.WriteJsonAtomic("pair", PresetSerializer.Serialize(preset));
+        using var controller = new AppController(() => new MixEngine(() => new FakeEngineTimer()),
+            new FakeCaptureFactory(), new FakeOutputFactory(), new FakeSourceCatalog(),
+            new LiveDestinationCatalog(() => [], new PairQuery(One, default)), store, new FakeClock());
+        await controller.LoadPresetAsync("pair");
+        var columns = controller.GetSnapshot().Destinations;
+        Assert.AreEqual("HwSoundMixMic1", columns[0].Target.DeviceId);
+        Assert.IsFalse(columns[1].Target.IsAssigned);
+    }
+
     private static void RunToExit(VirtualMicOutput output, out CaptureStatus status, out VirtualMicFailureReason reason)
     {
         using (output)

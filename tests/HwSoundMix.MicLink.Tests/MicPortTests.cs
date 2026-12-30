@@ -12,6 +12,27 @@ public sealed class MicPortTests
         Assert.AreEqual(expected, MicDevice.DevicePath(port));
 
     [TestMethod]
+    [DataRow(MicPort.Mic1, @"\\.\HwSoundMixMic1")]
+    [DataRow(MicPort.Mic2, @"\\.\HwSoundMixMic2")]
+    public void SenderAndClientOpenOnlySelectedPath(MicPort port, string expected)
+    {
+        var paths = new List<string>();
+        Microsoft.Win32.SafeHandles.SafeFileHandle Observe(string path)
+        {
+            paths.Add(path);
+            throw new System.ComponentModel.Win32Exception(2);
+        }
+
+        var sender = new MicSender(port) { OpenFile = Observe };
+        Assert.AreEqual(3, sender.Send().ExitCode);
+        CollectionAssert.AreEqual(new[] { expected }, paths);
+        paths.Clear();
+        using var client = new MicLinkClient(port) { OpenFile = Observe };
+        Assert.ThrowsExactly<MicLinkException>(() => client.Connect());
+        CollectionAssert.AreEqual(new[] { expected }, paths);
+    }
+
+    [TestMethod]
     [DataRow(0)]
     [DataRow(-1)]
     [DataRow(3)]

@@ -1,3 +1,5 @@
+using HwSoundMix.MicLink;
+
 namespace HwSoundMix.App.Core;
 
 public enum DosDeviceQueryStatus
@@ -34,7 +36,19 @@ public static class DestinationValidator
 {
     public const string VirtualMicDeviceId = "HwSoundMixMic1";
     public const string VirtualMicDosTarget = @"\Device\HwSoundMixMic1";
-    public const string VirtualMicDisplayName = "HW Sound Mix Virtual Microphone";
+    public const string VirtualMicDisplayName = "HW Mix Mic 1";
+
+    internal sealed record VirtualMic(string Id, string Target, string Name, MicPort Port);
+
+    internal static readonly IReadOnlyList<VirtualMic> VirtualMics =
+    [
+        new(VirtualMicDeviceId, VirtualMicDosTarget, VirtualMicDisplayName, MicPort.Mic1),
+        new("HwSoundMixMic2", @"\Device\HwSoundMixMic2", "HW Mix Mic 2", MicPort.Mic2)
+    ];
+
+    internal static VirtualMic? ResolveVirtualMic(string? id) =>
+        VirtualMics.FirstOrDefault(mic => string.Equals(mic.Id, id, StringComparison.OrdinalIgnoreCase));
+
     public const string VirtualMicNotFoundMessage = "仮想マイクが見つかりません。モニター出力だけで確認できます";
     public const string VirtualMicQueryFailedMessage = "仮想マイクの一覧を取得できませんでした";
     public const string EarOverlapAdvisoryPrefix =
@@ -48,7 +62,7 @@ public static class DestinationValidator
         !string.IsNullOrWhiteSpace(id) && id.IndexOf('\0') < 0;
 
     public static bool IsValidVirtualMicId(string? id) =>
-        IsValidDeviceId(id) && string.Equals(id, VirtualMicDeviceId, StringComparison.OrdinalIgnoreCase);
+        ResolveVirtualMic(id) is not null;
 
     public static bool IsLegacyOrDemoDestinationId(string? id)
     {
@@ -156,35 +170,27 @@ public static class DestinationCatalogBuilder
         return result;
     }
 
-    public static IReadOnlyList<OutputDeviceInfo> BuildVirtualMics(DosDeviceQueryResult queryResult)
+    public static IReadOnlyList<OutputDeviceInfo> BuildVirtualMics(DosDeviceQueryResult queryResult) =>
+        BuildVirtualMics(id => id == DestinationValidator.VirtualMicDeviceId ? queryResult : default);
+
+    internal static IReadOnlyList<OutputDeviceInfo> BuildVirtualMics(Func<string, DosDeviceQueryResult> query)
     {
-        switch (queryResult.Status)
+        var devices = new List<OutputDeviceInfo>();
+        int? error = null;
+        foreach (var mic in DestinationValidator.VirtualMics)
         {
-            case DosDeviceQueryStatus.NotFound:
-                return [];
-
-            case DosDeviceQueryStatus.Found:
-                if (string.Equals(queryResult.FirstTarget, DestinationValidator.VirtualMicDosTarget, StringComparison.Ordinal))
-                {
-                    return
-                    [
-                        new OutputDeviceInfo(
-                            DestinationValidator.VirtualMicDeviceId,
-                            DestinationValidator.VirtualMicDisplayName,
-                            DestinationKind.VirtualMic,
-                            IsPlaceholder: false)
-                    ];
-                }
-
-                throw new DestinationCatalogException(
-                    DestinationValidator.VirtualMicQueryFailedMessage,
-                    queryResult.ErrorCode);
-
-            default:
-                throw new DestinationCatalogException(
-                    DestinationValidator.VirtualMicQueryFailedMessage,
-                    queryResult.ErrorCode);
+            DosDeviceQueryResult result = query(mic.Id);
+            if (result.Status == DosDeviceQueryStatus.NotFound)
+                continue;
+            if (result.Status == DosDeviceQueryStatus.Found && result.FirstTarget == mic.Target)
+                devices.Add(new OutputDeviceInfo(mic.Id, mic.Name, DestinationKind.VirtualMic, IsPlaceholder: false));
+            else
+                error ??= result.ErrorCode;
         }
+
+        if (devices.Count == 0 && error.HasValue)
+            throw new DestinationCatalogException(DestinationValidator.VirtualMicQueryFailedMessage, error.Value);
+        return devices;
     }
 }
 
@@ -202,10 +208,7 @@ public sealed class LiveDestinationCatalog : IDestinationCatalog
     }
 
     public IReadOnlyList<OutputDeviceInfo> GetVirtualMics()
-    {
-        DosDeviceQueryResult result = dosQuery.Query(DestinationValidator.VirtualMicDeviceId);
-        return DestinationCatalogBuilder.BuildVirtualMics(result);
-    }
+        => DestinationCatalogBuilder.BuildVirtualMics(dosQuery.Query);
 
     public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices()
     {

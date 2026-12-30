@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
 using System.Diagnostics;
 using HwSoundMix.TestTone;
@@ -26,7 +27,14 @@ public sealed class MicSender
     private readonly Func<IMicDevice> open;
     private readonly ISendClock clock;
 
-    public MicSender(MicPort port) : this(port, () => new MicDevice(port), new SendClock()) { }
+    internal Func<string, SafeFileHandle>? OpenFile { private get; init; }
+
+    public MicSender(MicPort port)
+    {
+        _ = MicDevice.DevicePath(port);
+        open = () => new MicDevice(port, OpenFile);
+        clock = new SendClock();
+    }
 
     internal MicSender(MicPort port, Func<IMicDevice> open, ISendClock clock)
     {

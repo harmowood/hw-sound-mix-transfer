@@ -52,7 +52,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     private readonly DestinationKind targetKind;
     private readonly string? deviceId;
     private readonly IDosDeviceQuery dosQuery;
-    private readonly Func<IMicLinkClient> clientFactory;
+    private readonly Func<MicPort, IMicLinkClient> clientFactory;
     private readonly IOutputWaiter waiter;
     private readonly int targetQueuedFrames;
 
@@ -82,7 +82,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         : this(
             deviceId,
             dosQuery,
-            openDevice is null ? () => new MicLinkClient(MicPort.Mic1) : () => new MicLinkClient(MicPort.Mic1, openDevice),
+            port => openDevice is null ? new MicLinkClient(port) : new MicLinkClient(port, openDevice),
             clock,
             waiter,
             targetQueuedFrames,
@@ -94,7 +94,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     internal static VirtualMicOutput WithClient(
         string? deviceId,
         IDosDeviceQuery? dosQuery,
-        Func<IMicLinkClient> clientFactory,
+        Func<MicPort, IMicLinkClient> clientFactory,
         IClock? clock = null,
         IOutputWaiter? waiter = null,
         int targetQueuedFrames = DefaultTargetQueuedFrames,
@@ -104,7 +104,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     private VirtualMicOutput(
         string? deviceId,
         IDosDeviceQuery? dosQuery,
-        Func<IMicLinkClient> clientFactory,
+        Func<MicPort, IMicLinkClient> clientFactory,
         IClock? clock,
         IOutputWaiter? waiter,
         int targetQueuedFrames,
@@ -234,13 +234,13 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         if (!context.ShouldContinue())
             return StopResult.Success;
 
-        if (!ValidateOpenTarget(context))
+        if (!ValidateOpenTarget(context, out MicPort port))
             return StopResult.Success;
 
         if (!context.ShouldContinue())
             return StopResult.Success;
 
-        IMicLinkClient client = clientFactory();
+        IMicLinkClient client = clientFactory(port);
         StopResult closeResult = StopResult.Success;
         try
         {
@@ -263,9 +263,10 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         return closeResult;
     }
 
-    private bool ValidateOpenTarget(LiveOutputContext context)
+    private bool ValidateOpenTarget(LiveOutputContext context, out MicPort port)
     {
-        if (targetKind != DestinationKind.VirtualMic || !DestinationValidator.IsValidVirtualMicId(deviceId))
+        port = default;
+        if (targetKind != DestinationKind.VirtualMic || DestinationValidator.ResolveVirtualMic(deviceId) is not { } mic)
         {
             RecordFailure(VirtualMicFailureReason.InvalidTarget, MicLinkError.None, 87);
             context.MarkFailed(HResultInvalidArg);
@@ -273,13 +274,14 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         }
 
         // Always query the fixed DOS device name, never concatenating user/preset input.
-        DosDeviceQueryResult query = dosQuery.Query(DestinationValidator.VirtualMicDeviceId);
+        DosDeviceQueryResult query = dosQuery.Query(mic.Id);
         switch (query.Status)
         {
             case DosDeviceQueryStatus.Found when string.Equals(
                 query.FirstTarget,
-                DestinationValidator.VirtualMicDosTarget,
+                mic.Target,
                 StringComparison.Ordinal):
+                port = mic.Port;
                 return true;
 
             case DosDeviceQueryStatus.NotFound:

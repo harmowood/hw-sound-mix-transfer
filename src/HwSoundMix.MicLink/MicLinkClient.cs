@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
 
 namespace HwSoundMix.MicLink;
@@ -185,7 +186,13 @@ public sealed class MicLinkClient : IMicLinkClient
     private bool faulted;
     private bool disposed;
 
-    public MicLinkClient(MicPort port) : this(port, () => new MicDevice(port)) { }
+    internal Func<string, SafeFileHandle>? OpenFile { private get; init; }
+
+    public MicLinkClient(MicPort port)
+    {
+        _ = MicDevice.DevicePath(port);
+        openDevice = () => new MicDevice(port, OpenFile);
+    }
 
     public MicLinkClient(MicPort port, IMicDevice device)
         : this(port, () => device ?? throw new ArgumentNullException(nameof(device)))
