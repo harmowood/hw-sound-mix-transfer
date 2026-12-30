@@ -72,22 +72,20 @@ public static class DestinationValidator
         for (int i = 0; i < candidates.Count; i++)
         {
             OutputDeviceInfo candidate = candidates[i];
-            if (candidate.Kind != kind ||
-                candidate.IsPlaceholder ||
-                !IsValidDeviceId(candidate.Id) ||
-                IsLegacyOrDemoDestinationId(candidate.Id))
-            {
+            if (candidate.Kind != kind || !IsValidDeviceId(candidate.Id))
                 continue;
-            }
 
             if (!string.Equals(candidate.Id, savedDeviceId, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (matched is not null)
-                return null; // Multiple matches -> do not open.
+                return null; // Multiple matches (including mixed real and placeholder) -> do not open.
 
             matched = candidate;
         }
+
+        if (matched is null || matched.IsPlaceholder || IsLegacyOrDemoDestinationId(matched.Id))
+            return null;
 
         return matched;
     }

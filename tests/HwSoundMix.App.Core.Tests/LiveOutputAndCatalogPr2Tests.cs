@@ -217,15 +217,34 @@ public sealed class LiveOutputAndCatalogPr2Tests
             new("real-placeholder-flag-vmic", "PlaceholderFlag VMic", DestinationKind.VirtualMic, IsPlaceholder: true),
         };
 
-        // Direct validator rejects placeholder-* and demo-* (case-insensitive) and IsPlaceholder=true candidates for both kinds.
+        // Direct validator rejects placeholder-* and demo-* (case-insensitive, including surrounding whitespace) and IsPlaceholder=true candidates for both kinds.
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "placeholder-ear-1", playbackCandidates));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "PLACEHOLDER-EAR-1", playbackCandidates));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "Demo-Ear-1", playbackCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "  placeholder-ear-1  ",
+            [new OutputDeviceInfo("  placeholder-ear-1  ", "Spaced Legacy Ear", DestinationKind.Ear, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, " demo-ear-1 ",
+            [new OutputDeviceInfo(" demo-ear-1 ", "Spaced Demo Ear", DestinationKind.Ear, IsPlaceholder: false)]));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "real-placeholder-flag-ear", playbackCandidates));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "placeholder-vmic-1", vmicCandidates));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "Placeholder-VMic-1", vmicCandidates));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "DEMO-VMIC-A", vmicCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "  PLACEHOLDER-VMIC-1 ",
+            [new OutputDeviceInfo("  PLACEHOLDER-VMIC-1 ", "Spaced Legacy VMic", DestinationKind.VirtualMic, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "\tdemo-vmic-a\t",
+            [new OutputDeviceInfo("\tdemo-vmic-a\t", "Spaced Demo VMic", DestinationKind.VirtualMic, IsPlaceholder: false)]));
         Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "real-placeholder-flag-vmic", vmicCandidates));
+
+        // Duplicate check runs BEFORE IsPlaceholder filtering: mixed real + placeholder candidates with the same ID must return null in BOTH orders!
+        var realEar = new OutputDeviceInfo("ear-1", "Real Headphones", DestinationKind.Ear, IsPlaceholder: false);
+        var placeholderEar = new OutputDeviceInfo("EAR-1", "Placeholder Headphones", DestinationKind.Ear, IsPlaceholder: true);
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "ear-1", [realEar, placeholderEar]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "ear-1", [placeholderEar, realEar]));
+
+        var realVmic = new OutputDeviceInfo("HwSoundMixMic1", "Real Virtual Mic", DestinationKind.VirtualMic, IsPlaceholder: false);
+        var placeholderVmic = new OutputDeviceInfo("hwsoundmixmic1", "Placeholder Virtual Mic", DestinationKind.VirtualMic, IsPlaceholder: true);
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "HwSoundMixMic1", [realVmic, placeholderVmic]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "HwSoundMixMic1", [placeholderVmic, realVmic]));
 
         // End-to-end v1 preset restore for both Ear and VirtualMic (mixed-case placeholder-* and demo-* IDs).
         var cases = new (string Name, DestinationKind Kind, string SavedId, bool ColMuted, int Volume, bool CellMuted, bool Locked)[]
