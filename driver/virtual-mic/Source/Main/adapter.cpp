@@ -257,12 +257,36 @@ Return Value:
 } // AddDevice
 
 #pragma code_seg("PAGE")
+static NTSTATUS ResolveMicSlot(PDEVICE_OBJECT audio, hwmic::MicSlot** slot)
+{
+    PAGED_CODE();
+    PDEVICE_OBJECT pdo = nullptr;
+    if (!NT_SUCCESS(PcGetPhysicalDeviceObject(audio, &pdo)) || !pdo)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+
+    ULONG bytes = 0;
+    if (IoGetDeviceProperty(pdo, DevicePropertyHardwareID, 0, nullptr, &bytes) != STATUS_BUFFER_TOO_SMALL ||
+        !bytes || bytes % sizeof(WCHAR))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+
+    auto ids = ExAllocatePool2(POOL_FLAG_PAGED, bytes, MINADAPTER_POOLTAG);
+    if (!ids) return STATUS_INSUFFICIENT_RESOURCES;
+    ULONG returned = 0;
+    NTSTATUS status = IoGetDeviceProperty(pdo, DevicePropertyHardwareID, bytes, ids, &returned);
+    status = NT_SUCCESS(status) && returned <= bytes
+        ? hwmic::SelectSlot(audio, ids, returned, slot) : STATUS_DEVICE_CONFIGURATION_ERROR;
+    ExFreePoolWithTag(ids, MINADAPTER_POOLTAG);
+    return status;
+}
+
+#pragma code_seg("PAGE")
 NTSTATUS
 InstallEndpointCaptureFilters(
     _In_ PDEVICE_OBJECT     _pDeviceObject,
     _In_ PIRP               _pIrp,
     _In_ PADAPTERCOMMON     _pAdapterCommon,
-    _In_ PENDPOINT_MINIPAIR _pAeMiniports
+    _In_ PENDPOINT_MINIPAIR _pAeMiniports,
+    _In_ hwmic::MicSlot* slot
 )
 {
     NTSTATUS    ntStatus = STATUS_SUCCESS;
@@ -274,7 +298,7 @@ InstallEndpointCaptureFilters(
     ntStatus = _pAdapterCommon->InstallEndpointFilters(
         _pIrp,
         _pAeMiniports,
-        NULL,
+        slot,
         NULL,
         NULL,
         NULL, NULL);
@@ -287,7 +311,8 @@ NTSTATUS
 InstallAllCaptureFilters(
     _In_ PDEVICE_OBJECT _pDeviceObject,
     _In_ PIRP           _pIrp,
-    _In_ PADAPTERCOMMON _pAdapterCommon
+    _In_ PADAPTERCOMMON _pAdapterCommon,
+    _In_ hwmic::MicSlot* slot
 )
 {
     NTSTATUS            ntStatus;
@@ -297,7 +322,7 @@ InstallAllCaptureFilters(
 
     for (ULONG i = 0; i < g_cCaptureEndpoints; ++i, ++ppAeMiniports)
     {
-        ntStatus = InstallEndpointCaptureFilters(_pDeviceObject, _pIrp, _pAdapterCommon, *ppAeMiniports);
+        ntStatus = InstallEndpointCaptureFilters(_pDeviceObject, _pIrp, _pAdapterCommon, *ppAeMiniports, slot);
         IF_FAILED_JUMP(ntStatus, Exit);
     }
 
@@ -358,6 +383,10 @@ Return Value:
     if (DeviceObject->DeviceType == hwmic::DeviceType)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
+    hwmic::MicSlot* slot = nullptr;
+    ntStatus = ResolveMicSlot(DeviceObject, &slot);
+    if (!NT_SUCCESS(ntStatus)) return ntStatus;
+
     //
     // create a new adapter common object
     //
@@ -365,7 +394,8 @@ Return Value:
                                 &pUnknownCommon,
                                 IID_IAdapterCommon,
                                 NULL,
-                                POOL_FLAG_NON_PAGED 
+                                POOL_FLAG_NON_PAGED,
+                                slot
                                 );
     IF_FAILED_JUMP(ntStatus, Exit);
 
@@ -383,10 +413,10 @@ Return Value:
     //
     // Install wave+topology filters for capture devices
     //
-    ntStatus = InstallAllCaptureFilters(DeviceObject, Irp, pAdapterCommon);
+    ntStatus = InstallAllCaptureFilters(DeviceObject, Irp, pAdapterCommon, slot);
     IF_FAILED_JUMP(ntStatus, Exit);
 
-    ntStatus = hwmic::StartControl(DeviceObject);
+    ntStatus = hwmic::StartControl(DeviceObject, slot);
 
 Exit:
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MS-PL
 #include "../core/Microphone.h"
+#include "../core/HardwareId.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -576,9 +577,96 @@ static void longDelay()
     f.expectSilence(0, 4);
 }
 
+static void hardwareIds()
+{
+    constexpr char16_t first[] = u"ROOT\\HwSoundMixVirtualMic";
+    constexpr char16_t second[] = u"ROOT\\HwSoundMixVirtualMic2";
+    constexpr char16_t multi[] = u"root\\hwsoundmixvirtualmic2\0ROOT\\HwSoundMixVirtualMic\0";
+    constexpr char16_t mixed[] = u"Root\\HWSoundMixVirtualMIC";
+    constexpr char16_t third[] = u"ROOT\\HwSoundMixVirtualMic3";
+    constexpr char16_t extra[] = u"ROOT\\HwSoundMixVirtualMic22";
+    constexpr char16_t cut[] = u"ROOT\\HwSoundMixVirtualMi";
+    CHECK(slotIndex(first, sizeof(first)) == 0);
+    CHECK(slotIndex(second, sizeof(second)) == 1);
+    CHECK(slotIndex(multi, sizeof(multi)) == 1);
+    CHECK(slotIndex(mixed, sizeof(mixed)) == 0);
+    CHECK(slotIndex(third, sizeof(third)) == -1);
+    CHECK(slotIndex(extra, sizeof(extra)) == -1);
+    CHECK(slotIndex(cut, sizeof(cut)) == -1);
+    CHECK(slotIndex(nullptr, sizeof(first)) == -1);
+    CHECK(slotIndex(u"", 2) == -1);
+    CHECK(slotIndex(first, 0) == -1);
+    CHECK(slotIndex(multi, sizeof(multi) - 1) == -1);
+    CHECK(slotIndex(first, sizeof(first) - 2) == -1); // NUL outside span
+    CHECK(slotIndex(second, sizeof(first) - 2) == -1); // '2' outside span
+    CHECK(slotIndex(second, sizeof(second) - 2) == -1);
+}
+
+static void independentQueues()
+{
+    Fixture a(9596), b(9596);
+    a.start();
+    b.start();
+    CHECK(a.file.epoch == b.file.epoch);
+    a.send(4800, 1);
+    b.send(4800, -20000);
+    CHECK(a.send(4798, 4801).queuedFrames == 9598);
+    CHECK(b.send(4800, -15200).queuedFrames == Capacity);
+    CHECK(b.send(1, 1).acceptedFrames == 0);
+    a.stream.update(a.mic, ticks(9596));
+    CHECK(b.status().queuedFrames == Capacity && b.status().consumedFrames == 0);
+    b.stream.update(b.mic, ticks(9596));
+    a.expectSamples(0, 9596, 1);
+    b.expectSamples(0, 9596, -20000);
+    CHECK(a.send(7, 9599).queuedFrames == 9);
+    CHECK(b.send(6, -10400).queuedFrames == 10);
+    b.stream.update(b.mic, ticks(9606));
+    a.stream.update(a.mic, ticks(9607));
+    a.expectSamples(0, 9, 9597);
+    a.expectSilence(9, 2);
+    b.expectSamples(0, 10, -10404);
+    CHECK(a.status().silenceFrames == 2 && b.status().silenceFrames == 0);
+    CHECK(a.status().queuedFrames == 0 && b.status().queuedFrames == 0);
+}
+
+static void independentLifecycle()
+{
+    Fixture a, b;
+    a.start();
+    b.start();
+    a.send(8, 1);
+    b.send(8, -100);
+    b.stream.update(b.mic, ticks(3));
+    const auto unchanged = [&b]() {
+        const Status s = b.status();
+        CHECK(s.capturing && s.captureGeneration == 1 && s.queuedFrames == 5);
+        CHECK(s.consumedFrames == 3 && !s.silenceFrames && !s.overrunFrames);
+        CHECK(b.mic.activeEpoch() == b.file.epoch);
+    };
+    CHECK(a.file.epoch == b.file.epoch);
+    a.mic.cleanup(a.file);
+    unchanged();
+    a.stream.stop(a.mic, ticks(1));
+    unchanged();
+    a.mic.removeDevice();
+    unchanged();
+    a.mic.startDevice();
+    CHECK(a.mic.open(a.file, false, 3, 0) == Result::Success);
+    CHECK(a.stream.bind(a.mic, a.ring, bufferLayout(sizeof(a.ring), false, 0)));
+    a.start();
+    CHECK(a.status().queuedFrames == 0);
+    unchanged();
+    b.stream.update(b.mic, ticks(8));
+    b.expectSamples(0, 8, -100);
+    CHECK(b.send(1, -92).acceptedFrames == 1);
+}
+
 int main()
 {
 #define RUN(test) do { test(); puts("PASS " #test); } while (false)
+    RUN(hardwareIds);
+    RUN(independentQueues);
+    RUN(independentLifecycle);
     RUN(wireLayout);
     RUN(openAndRemoval);
     RUN(commandValidation);

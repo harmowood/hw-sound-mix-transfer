@@ -177,6 +177,17 @@ public sealed class CliTests
         Assert.Contains("gap 1007 ms", output);
     }
 
+    [TestMethod]
+    [DataRow(1, "SEGMENTS")]
+    [DataRow(10, "NOISE")]
+    public void RejectsSecondMicrophoneMixedOneSecondLater(int divisor, string expectedCode)
+    {
+        WriteRecording(bits: 16, delayedDivisor: divisor);
+        var result = Run("analyze", WavePath, "--min-tail", "2.5", "--json");
+        Assert.AreEqual(1, result.ExitCode);
+        Assert.Contains(expectedCode, result.Output);
+    }
+
     private void AssertInputError(string code)
     {
         var result = Run("analyze", WavePath, "--json");
@@ -197,10 +208,10 @@ public sealed class CliTests
     }
 
     private void WriteRecording(int bits, int rate = 48_000, int channelCount = 1, bool muteRight = false,
-        bool floatingPoint = false, bool extensible = false, int? validBits = null)
+        bool floatingPoint = false, bool extensible = false, int? validBits = null, int delayedDivisor = 0)
     {
         const int lead = 48_000;
-        const int frames = 7 * 48_000;
+        int frames = (delayedDivisor > 0 ? 8 : 7) * 48_000;
         int align = bits / 8 * channelCount;
         int fmtSize = extensible ? 40 : 16;
         int dataSize = frames * align;
@@ -233,6 +244,8 @@ public sealed class CliTests
         for (int frame = 0; frame < frames; frame++)
         {
             short sample = frame >= lead && frame < lead + tone.Length ? tone[frame - lead] : (short)0;
+            if (delayedDivisor > 0 && frame >= 2 * lead && frame < 2 * lead + tone.Length)
+                sample += (short)(tone[frame - 2 * lead] / delayedDivisor);
             for (int channel = 0; channel < channelCount; channel++)
                 WriteSample(writer, muteRight && channel == 1 ? (short)0 : sample, bits, floatingPoint);
         }

@@ -17,6 +17,7 @@ Abstract:
 #include "definitions.h"
 #include "hw.h"
 #include "endpoints.h"
+#include "Control.h"
 
 //=============================================================================
 // Classes
@@ -40,7 +41,7 @@ class CAdapterCommon :
         PCSimpleAudioSampleHW   m_pHW;                  // Virtual Simple Audio Sample HW object
         PPORTCLSETWHELPER       m_pPortClsEtwHelper;
 
-        static LONG             m_AdapterInstances;     // # of adapter objects.
+        hwmic::MicSlot*         m_Slot;
 
         DWORD                   m_dwIdleRequests;
 
@@ -230,7 +231,8 @@ class CAdapterCommon :
             _Out_       PUNKNOWN *              Unknown,
             _In_        REFCLSID,
             _In_opt_    PUNKNOWN                UnknownOuter,
-            _In_        POOL_FLAGS              PoolFlags
+            _In_        POOL_FLAGS              PoolFlags,
+            _In_        hwmic::MicSlot*         slot
         );
 
     private:
@@ -285,11 +287,6 @@ typedef struct _MINIPAIR_UNKNOWN
 
 #define MAX_DEVICE_REG_KEY_LENGTH 0x100
 
-//
-// Used to implement the singleton pattern.
-//
-LONG  CAdapterCommon::m_AdapterInstances = 0;
-
 
 
 //-----------------------------------------------------------------------------
@@ -340,7 +337,8 @@ NewAdapterCommon
     _Out_       PUNKNOWN *              Unknown,
     _In_        REFCLSID,
     _In_opt_    PUNKNOWN                UnknownOuter,
-    _In_        POOL_FLAGS               PoolFlags
+    _In_        POOL_FLAGS               PoolFlags,
+    _In_        hwmic::MicSlot*          slot
 )
 /*++
 
@@ -369,13 +367,13 @@ Return Value:
     NTSTATUS ntStatus;
 
     //
-    // This sample supports only one instance of this object.
+    // Reserve only this hardware ID. A failed reservation owns nothing.
     //
-    if (InterlockedCompareExchange(&CAdapterCommon::m_AdapterInstances, 1, 0) != 0)
+    if (InterlockedCompareExchange(&slot->adapterInstances, 1, 0) != 0)
     {
         ntStatus = STATUS_DEVICE_BUSY;
-        DPF(D_ERROR, ("NewAdapterCommon failed, only one instance is allowed"));
-        goto Done;
+        DPF(D_ERROR, ("NewAdapterCommon failed, slot already reserved"));
+        return ntStatus;
     }
     
     //
@@ -384,7 +382,7 @@ Return Value:
     CAdapterCommon *p = new(PoolFlags, MINADAPTER_POOLTAG) CAdapterCommon(UnknownOuter);
     if (p == NULL)
     {
-        InterlockedDecrement(&CAdapterCommon::m_AdapterInstances);
+        InterlockedDecrement(&slot->adapterInstances);
         ntStatus = STATUS_INSUFFICIENT_RESOURCES;
         DPF(D_ERROR, ("NewAdapterCommon failed, 0x%x", ntStatus));
         goto Done;
@@ -393,6 +391,7 @@ Return Value:
     // 
     // Success.
     //
+    p->m_Slot = slot;
     *Unknown = PUNKNOWN((PADAPTERCOMMON)(p));
     (*Unknown)->AddRef(); 
     ntStatus = STATUS_SUCCESS; 
@@ -439,8 +438,9 @@ Return Value:
         m_WdfDevice = NULL;
     }
 
-    InterlockedDecrement(&CAdapterCommon::m_AdapterInstances);
-    ASSERT(CAdapterCommon::m_AdapterInstances == 0);
+    const LONG remaining = InterlockedDecrement(&m_Slot->adapterInstances);
+    ASSERT(remaining == 0);
+    UNREFERENCED_PARAMETER(remaining);
 } // ~CAdapterCommon  
 
 //=============================================================================
