@@ -2725,6 +2725,16 @@ public partial class MainWindow : Window
     private void SyncWpfKeyboardFocusToSnapshot()
     {
         AppSnapshot snap = controller.GetSnapshot();
+        IInputElement? currentFocused = Keyboard.FocusedElement
+            ?? (AllowFocusSyncForTests ? FocusManager.GetFocusedElement(this) : null);
+        if (snap.Focus.Area == FocusArea.OverlayThemeGroup &&
+            currentFocused is RadioButton focusedThemeButton &&
+            focusedThemeButton is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
+            overlayThemeButtons.ContainsValue(focusedThemeButton))
+        {
+            return;
+        }
+
         UIElement? target = ResolveFocusElementForSnapshot(snap);
         if (target is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
             !ReferenceEquals(Keyboard.FocusedElement, target))

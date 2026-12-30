@@ -2008,6 +2008,134 @@ public sealed class MainWindowTests
         });
     }
 
+    [TestMethod]
+    public void SettingsThemeRadioFocusNotPulledBackBySnapshotPollingAndSwitchesOnFirstClick()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var fakeSystem = new FakeSystemThemeReader
+            {
+                IsAppsUseDarkTheme = false,
+                IsHighContrast = false,
+                TextScaleFactor = 1.0
+            };
+
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+
+            var win = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                powerNotificationRegistrar: null,
+                settingsStore: null,
+                initialThemePreference: ThemePreference.System,
+                systemThemeReader: fakeSystem)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false
+            };
+            win.StopPollingForTests();
+            win.AllowFocusSyncForTests = true;
+
+            try
+            {
+                win.Show();
+                win.ForceApplySnapshotForTests();
+                demo.Controller.OpenSettingsOverlay();
+                win.ForceApplySnapshotForTests();
+                win.UpdateLayout();
+                win.OverlayAutoReduceButtonForTests!.Focus();
+                StaTestRunner.PumpDispatcher();
+
+                static IInputElement? GetFocusedElement(Window w) =>
+                    Keyboard.FocusedElement ?? FocusManager.GetFocusedElement(w);
+
+                Assert.AreEqual(FocusArea.OverlayAutoReduceToggle, demo.Controller.GetSnapshot().Focus.Area);
+                Assert.AreEqual(ThemePreference.System, win.CurrentThemePreference);
+                Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+                Assert.AreSame(win.OverlayAutoReduceButtonForTests, GetFocusedElement(win));
+
+                RadioButton rbLight = win.OverlayThemeButtonsForTests[ThemePreference.Light];
+                RadioButton rbDark = win.OverlayThemeButtonsForTests[ThemePreference.Dark];
+
+                // 1. Focus unselected Dark button (simulating mouse down before release) and run 50ms poll snapshot sync.
+                rbDark.Focus();
+                StaTestRunner.PumpDispatcher();
+                if (demo.Controller.GetSnapshot().Focus.Area != FocusArea.OverlayThemeGroup)
+                    demo.Controller.SetFocus(new FocusTarget(FocusArea.OverlayThemeGroup));
+
+                Assert.AreSame(rbDark, GetFocusedElement(win));
+                Assert.AreEqual(FocusArea.OverlayThemeGroup, demo.Controller.GetSnapshot().Focus.Area);
+
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+
+                Assert.AreSame(
+                    rbDark,
+                    GetFocusedElement(win),
+                    "Snapshot sync must not pull focus from Dark back to the currently selected System radio button.");
+
+                // First Click on Dark immediately switches theme.
+                rbDark.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, rbDark));
+                StaTestRunner.PumpDispatcher();
+
+                Assert.AreEqual(ThemePreference.Dark, win.CurrentThemePreference);
+                Assert.AreEqual(AppThemeMode.Dark, win.CurrentEffectiveTheme);
+                Assert.IsTrue(rbDark.IsChecked == true);
+                Assert.AreSame(rbDark, GetFocusedElement(win));
+
+                // 2. Return focus to OverlayAutoReduceToggle, then focus unselected Light button and run snapshot sync.
+                demo.Controller.SetFocus(new FocusTarget(FocusArea.OverlayAutoReduceToggle));
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+                Assert.AreSame(win.OverlayAutoReduceButtonForTests, GetFocusedElement(win));
+
+                rbLight.Focus();
+                StaTestRunner.PumpDispatcher();
+                if (demo.Controller.GetSnapshot().Focus.Area != FocusArea.OverlayThemeGroup)
+                    demo.Controller.SetFocus(new FocusTarget(FocusArea.OverlayThemeGroup));
+
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+
+                Assert.AreSame(
+                    rbLight,
+                    GetFocusedElement(win),
+                    "Snapshot sync must not pull focus from Light back to the currently selected Dark radio button.");
+
+                rbLight.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, rbLight));
+                StaTestRunner.PumpDispatcher();
+
+                Assert.AreEqual(ThemePreference.Light, win.CurrentThemePreference);
+                Assert.AreEqual(AppThemeMode.Light, win.CurrentEffectiveTheme);
+                Assert.IsTrue(rbLight.IsChecked == true);
+
+                // 3. Entering OverlayThemeGroup from another area (OverlayAutoReduceToggle via Tab/snapshot) still focuses the currently selected radio button (Light).
+                demo.Controller.SetFocus(new FocusTarget(FocusArea.OverlayAutoReduceToggle));
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+                Assert.AreSame(win.OverlayAutoReduceButtonForTests, GetFocusedElement(win));
+
+                demo.Controller.MoveOverlayTab(reverse: false);
+                Assert.AreEqual(FocusArea.OverlayThemeGroup, demo.Controller.GetSnapshot().Focus.Area);
+                win.ForceApplySnapshotForTests();
+                StaTestRunner.PumpDispatcher();
+
+                Assert.AreSame(
+                    rbLight,
+                    GetFocusedElement(win),
+                    "Entering OverlayThemeGroup from another control via snapshot must focus the currently selected theme radio button.");
+            }
+            finally
+            {
+                win.Close();
+            }
+        });
+    }
+
     private static IEnumerable<TextBlock> FindAllTextBlocks(DependencyObject root)
     {
         foreach (object childObj in LogicalTreeHelper.GetChildren(root))
