@@ -237,10 +237,79 @@ public sealed class RecoveryLossTests
             Assert.AreEqual(1, r.Creates("m2"));
             Assert.AreEqual(CaptureState.Running, r["m2"].State);
             Assert.AreEqual(AppMode.Preview, r.S.Mode);
+
+            // Directly verify event ordering: old input Dispose completed strictly before new input Create!
+            string[] events = r.Events.ToArray();
+            int disposeM1 = Array.IndexOf(events, "dispose:m1");
+            int createM2 = Array.IndexOf(events, "create:m2");
+            Assert.IsGreaterThanOrEqualTo(0, disposeM1);
+            Assert.IsGreaterThanOrEqualTo(0, createM2);
+            Assert.IsLessThan(createM2, disposeM1, "Old input must finish disposing before new input is created.");
         }
         finally
         {
             startHold.Release();
+            stopHold.Release();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ReselectOldInputUnconfirmedTimeoutCancelsPendingNewVersionAndStaysZeroAfterLateSuccess(bool whileStarting)
+    {
+        using var r = new RecoveryRig();
+        var addA = r.Ui.AddMicrophoneSource(Mic(1));
+        Ok(addA);
+        int rowId = addA.ExistingId!.Value;
+
+        Pause? startHold = whileStarting ? r.Hold("start:m1") : null;
+        var stopHold = r.Hold("stop:m1");
+        try
+        {
+            if (whileStarting)
+            {
+                r.Ui.StartPreview();
+                startHold!.Wait();
+            }
+            else
+            {
+                r.Start(AppMode.Preview);
+            }
+
+            var oldM1 = r["m1"];
+
+            // Reselect the same row from Mic(1) to Mic(2) while Mic(1) cannot confirm Stop().
+            Ok(r.Ui.ReselectSourceToMicrophone(rowId, Mic(2)));
+            startHold?.Release();
+            stopHold.Wait();
+            Until(() => r.Ui.IsQueueStopComplete(oldM1));
+            Assert.AreEqual(0, r.Creates("m2"), "New input must not start while old input Stop() is pending.");
+
+            // Expire the 5-second stop deadline -> Mic(1) becomes Unconfirmed; Mic(2) must NOT start!
+            r.Advance(5000);
+            r.Idle();
+
+            Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(oldM1));
+            Assert.IsTrue(r.S.HasUnconfirmedInputs);
+            Assert.AreEqual(0, r.Creates("m2"), "New version (Mic 2) must not auto-start after old version timed out Unconfirmed.");
+            var rowAfterTimeout = r.S.Sources.Single(s => s.Id == rowId);
+            Assert.AreEqual(CaptureState.Failed, rowAfterTimeout.RuntimeState);
+            Assert.AreEqual("取得できません。選び直してください", rowAfterTimeout.StatusText);
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode, "Preview with 0 remaining eligible sources must auto-stop.");
+
+            // Late normal completion of Mic(1): still must NOT auto-start Mic(2) until explicit reselect!
+            stopHold.Release();
+            Until(() => oldM1.Disposals == 1 && !r.S.HasUnconfirmedInputs);
+            r.Idle();
+
+            Assert.AreEqual(0, r.Creates("m2"), "Late normal completion must not auto-start Mic(2).");
+            Assert.AreEqual(CaptureState.Failed, r.S.Sources.Single(s => s.Id == rowId).RuntimeState);
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        }
+        finally
+        {
+            startHold?.Release();
             stopHold.Release();
         }
     }

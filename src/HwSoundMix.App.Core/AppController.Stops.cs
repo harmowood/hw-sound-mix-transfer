@@ -529,6 +529,9 @@ public sealed partial class AppController
             {
                 unavailable.Add(p);
                 MarkUnavailableLocked();
+                SourceEntry? reselectedRow = sources.FirstOrDefault(s => s.Id == p.Id && s.InstanceVersion > p.Version);
+                if (reselectedRow is not null)
+                    MarkSourceRowFailed(reselectedRow.Id, reselectedRow.InstanceVersion, code);
             }
             if (p.Kind == PartKind.Capture && p.QueueStopped && !p.UnregisterPending && p.UnregisterError is null)
                 MarkSourceRowFailed(p.Id, p.Version, code);

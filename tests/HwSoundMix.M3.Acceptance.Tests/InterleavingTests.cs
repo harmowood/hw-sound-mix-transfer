@@ -309,7 +309,7 @@ public sealed class InterleavingTests
     [DataRow(AppMode.Sending, true)]
     public void PreviewSwitchZeroPartsAndDeadlineBoundary(AppMode target, bool expire)
     {
-        // Zero-part synchronous switch guaranteed by holding onBeforeReconcileStep before StartPreview.
+        // Zero-part synchronous switch: park reconciler at "reconcile" while Stopped FIRST, then StartPreview -> switch!
         if (!expire)
         {
             using var r0 = new RecoveryRig();
@@ -317,9 +317,13 @@ public sealed class InterleavingTests
             var reconcileHold = r0.Hold("reconcile");
             try
             {
-                r0.Ui.StartPreview();
+                // Request a reconcile pass while Stopped and confirm the reconciler thread is parked on the gate.
+                r0.Ui.ToggleRowMute(r0.A);
                 reconcileHold.Wait();
-                Assert.IsEmpty(r0.Parts, "Reconciler must not have reserved any parts before zero-part switch.");
+                r0.Ui.ToggleRowMute(r0.A);
+
+                r0.Ui.StartPreview();
+                Assert.IsEmpty(r0.Parts, "Reconciler is parked before ReconcileOnce so 0 parts are guaranteed.");
 
                 if (target == AppMode.Checking) r0.Ui.StartCheck();
                 else r0.Ui.StartSend();
