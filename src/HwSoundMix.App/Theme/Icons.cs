@@ -15,6 +15,7 @@ internal static class Icons
 {
     public static readonly Geometry StatusSending = Freeze("M4,11 L4,13 M9,7 L9,17 M14,4 L14,20 M19,8 L19,16");
     public static readonly Geometry StatusChecking = Freeze("M6,12 A6,6 0 1 1 18,12 A6,6 0 1 1 6,12 M10,12 A2,2 0 1 1 14,12 A2,2 0 1 1 10,12");
+    public static readonly Geometry StatusPreview = Freeze("M4,17 A8,8 0 0 1 20,17 M4,17 L20,17 M12,17 L16.5,10.5 M12,17 A1.2,1.2 0 1 1 12,16.99");
     public static readonly Geometry StatusStopped = Freeze("M6,6 L18,6 L18,18 L6,18 Z");
     public static readonly Geometry StatusError = Freeze("M12,4 L21,19 L3,19 Z M12,10 L12,14 M12,16.5 L12,17.2");
 

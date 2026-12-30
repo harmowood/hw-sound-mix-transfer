@@ -769,8 +769,9 @@ public sealed class StopRecoveryTests
         Assert.AreEqual(AppMode.Stopped, snap.Mode);
         Assert.AreEqual(CaptureState.Failed, snap.Sources.Single(s => s.Id == m1Id).RuntimeState);
         Assert.AreEqual(CaptureState.Failed, snap.Sources.Single(s => s.Id == m2Id).RuntimeState);
-        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(c1)?.Outcome);
-        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(c2)?.Outcome);
+        Assert.AreEqual(StopOutcome.Unconfirmed, ui.GetStopResult(c1)?.Outcome);
+        Assert.AreEqual(StopOutcome.Unconfirmed, ui.GetStopResult(c2)?.Outcome);
+        Assert.IsTrue(snap.HasUnconfirmedInputs);
         Assert.AreEqual(StopResult.Success, ui.GetStopResult(vmic));
         Assert.AreEqual(StopResult.Success, ui.GetStopResult(ear));
         Assert.AreEqual(StopResult.Success, ui.GetStopResult(h.CurrentEngine));
@@ -793,7 +794,8 @@ public sealed class StopRecoveryTests
         Until(() => !ui.GetSnapshot().IsStopping);
 
         Assert.AreEqual(AppMode.Error, ui.GetSnapshot().Mode);
-        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(cap)?.Outcome);
+        Assert.AreEqual(StopOutcome.Unconfirmed, ui.GetStopResult(cap)?.Outcome);
+        Assert.IsTrue(ui.GetSnapshot().HasUnconfirmedInputs);
         Assert.AreEqual(StopResult.Success, ui.GetStopResult(vmic));
         Assert.AreEqual(1, vmic.StopCalls);
     }
@@ -1383,8 +1385,9 @@ public sealed class StopRecoveryTests
         Assert.AreEqual(AppMode.Error, snap.Mode);
         Assert.IsTrue(snap.NeedsAudioCheckWarning);
         Assert.AreEqual(CaptureState.Failed, snap.Sources.Single(s => s.Id == srcId).RuntimeState);
-        Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(cap)?.Outcome);
+        Assert.AreEqual(StopOutcome.Unconfirmed, ui.GetStopResult(cap)?.Outcome);
         Assert.AreEqual(StopOutcome.Failed, ui.GetStopResult(vmic)?.Outcome);
+        Assert.IsTrue(snap.HasUnconfirmedInputs);
         Assert.AreEqual(StopResult.Success, ui.GetStopResult(ear));
         StringAssert.Contains(snap.ErrorMessage, "相手へ音が届いていないか確かめてください");
     }
@@ -2665,5 +2668,105 @@ public sealed class StopRecoveryTests
         var newVmic = Output(h, "v");
         Assert.IsTrue(newVmic.Permit.TryBegin());
         newVmic.Permit.End();
+    }
+
+    [TestMethod]
+    public void Preview_ZeroOutputs_StatusTexts_OverlayStop_And_BitExactSwitch()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+
+        // Empty table: CanStartPreview is false and StartPreview is ignored.
+        Assert.IsFalse(ui.GetSnapshot().CanStartPreview);
+        ui.StartPreview();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+
+        int micId = ui.AddMicrophoneSource(new("m", "m")).ExistingId!.Value;
+        int peerId = ui.AddDestination(Mic("v")).ExistingId!.Value;
+        int earId = ui.AddDestination(new("ear", "ear", DestinationKind.Ear, false)).ExistingId!.Value;
+        ui.SetCellMute(micId, peerId, false);
+        ui.SetCellMute(micId, earId, false);
+        ui.SetAutoReduce(false);
+
+        var stoppedSnap = ui.GetSnapshot();
+        Assert.IsTrue(stoppedSnap.CanStartPreview);
+        Assert.AreEqual("未取得", stoppedSnap.Sources[0].StatusText);
+        Assert.AreEqual("", stoppedSnap.Sources[0].Meter.DisplayDb);
+
+        // Open overlay -> CanStartPreview becomes false; close -> true again.
+        ui.OpenSettingsOverlay();
+        Assert.IsFalse(ui.GetSnapshot().CanStartPreview);
+        ui.StartPreview();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        ui.CloseOverlay();
+        Assert.IsTrue(ui.GetSnapshot().CanStartPreview);
+
+        // StartPreview: 0 outputs created, double StartPreview is ignored.
+        ui.StartPreview();
+        ui.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+        Assert.AreEqual(AppMode.Preview, ui.GetSnapshot().Mode);
+        Assert.AreEqual("入力メーター動作中", ui.GetSnapshot().StatusText);
+        Assert.IsFalse(ui.GetSnapshot().CanStartPreview);
+        Assert.IsTrue(ui.GetSnapshot().CanStartCheck);
+        Assert.IsTrue(ui.GetSnapshot().CanStartSend);
+        Assert.IsEmpty(h.Outputs.Created);
+        ui.StartPreview();
+        Assert.AreEqual(1, h.Captures.Created.Count);
+
+        // Feed +0.25 in Preview -> meter reads -12 dB, outputs still 0.
+        for (int i = 0; i < 4; i++) Tick(h, .25f);
+        ui.Poll();
+        Assert.AreEqual("−12 dB", ui.GetSnapshot().Sources[0].Meter.DisplayDb);
+        Assert.IsNull(ui.GetSnapshot().Sources[0].StatusText);
+        Assert.IsEmpty(h.Outputs.Created);
+
+        // Overlay open during Preview: StopAll works immediately and closes nothing unexpectedly.
+        ui.OpenAddSourceOverlay();
+        Assert.IsTrue(ui.GetSnapshot().Overlay.IsOpen);
+        Assert.IsFalse(ui.GetSnapshot().CanStartCheck);
+        Assert.IsFalse(ui.GetSnapshot().CanStartSend);
+        Assert.IsTrue(ui.GetSnapshot().CanStopAll);
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Stopped, ui.GetSnapshot().Mode);
+        Assert.AreEqual("未取得", ui.GetSnapshot().Sources[0].StatusText);
+        Assert.AreEqual("", ui.GetSnapshot().Sources[0].Meter.DisplayDb);
+        ui.CloseOverlay();
+
+        // Switch Preview -> Sending and verify bit-exact equality with a fresh control fed only +0.0625!
+        ui.StartPreview();
+        ui.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+        for (int i = 0; i < 4; i++) Tick(h, .25f);
+        ui.Poll();
+        Assert.AreEqual("−12 dB", ui.GetSnapshot().Sources[0].Meter.DisplayDb);
+
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        h.CurrentTimer.WaitForWorkerWaiting(1);
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        foreach (var o in h.Outputs.Created) o.Queue.Flush();
+
+        var switchedPeer = new List<float[]>();
+        var switchedEar = new List<float[]>();
+        for (int i = 0; i < 7; i++)
+        {
+            Tick(h, .0625f);
+            switchedPeer.Add(Read(Output(h, "v")));
+            switchedEar.Add(Read(Output(h, "ear")));
+        }
+
+        using var control = new TestHarness();
+        var (cs, cp, ce) = Start(control);
+        control.Controller.SetAutoReduce(false);
+        control.Controller.WaitForReconcileIdle();
+        for (int i = 0; i < 7; i++)
+        {
+            Tick(control, .0625f);
+            TestHarness.AssertBitEqual(Read(Output(control, "v")), switchedPeer[i]);
+            TestHarness.AssertBitEqual(Read(Output(control, "ear")), switchedEar[i]);
+        }
     }
 }

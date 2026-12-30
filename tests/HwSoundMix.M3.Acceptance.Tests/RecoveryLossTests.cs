@@ -149,4 +149,52 @@ public sealed class RecoveryLossTests
         r.Sound(output, .25f);
         Assert.AreEqual(1, r.Creates(column ? "v3" : "m3"));
     }
+
+    [TestMethod]
+    public void PreviewUndoExcludesRestoredRowAndEmptyTargetsAutoStopPreservingUndoAndNotice()
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Ui.SetRowMute(r.A, true);
+        r.Ui.SetCellVolume(r.A, r.V, 140);
+        r.Ui.ToggleCellLock(r.A, r.V);
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(1, r.Creates("m1"));
+        Assert.AreEqual(1, r.Creates("m2"));
+
+        // Delete row A and Undo during Preview -> restored row has all cells muted, row mute/vol/lock kept, NOT captured!
+        r.Ui.RemoveSource(r.A);
+        r.Idle();
+        Assert.AreEqual(AppMode.Preview, r.S.Mode);
+        Ok(r.Ui.Undo());
+        r.Idle();
+
+        var restored = r.S.Sources.Single(s => s.Target.MicrophoneId == "m1");
+        Assert.IsTrue(restored.RowMuted);
+        var cellAV = r.S.Cells[(restored.Id, r.V)];
+        Assert.IsTrue(cellAV.CellMuted);
+        Assert.AreEqual(140, cellAV.VolumePercent);
+        Assert.IsTrue(cellAV.Locked);
+        Assert.AreEqual(CaptureState.Stopped, restored.RuntimeState);
+        Assert.AreEqual("未取得", restored.StatusText);
+        Assert.AreEqual(1, r.Creates("m1"), "Undo-restored row must not be re-captured during the same Preview.");
+
+        // Remove the ONLY remaining eligible row (B) -> Preview auto-stops to Stopped, preserving undoRecord!
+        r.Ui.RemoveSource(r.B);
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.IsTrue(r.S.CanUndo, "Auto-stop on deleting last preview source must preserve undoRecord.");
+
+        // Next explicit StartPreview clears preview exclusion so restored row A is now captured!
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(2, r.Creates("m1"));
+
+        // Lose the last eligible row (A) -> Preview auto-stops to Stopped, keeping Lost state and notice!
+        r["m1"].State = CaptureState.Lost;
+        r.Ui.Poll();
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(CaptureState.Lost, r.S.Sources.Single(s => s.Id == restored.Id).RuntimeState);
+        Assert.IsFalse(r.S.CanStartPreview);
+    }
 }

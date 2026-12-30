@@ -21,6 +21,7 @@ public sealed partial class AppController
         public readonly TaskCompletionSource Prepared = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IDisposable? Handle;
+        public SourceTarget? SourceTarget;
         public DestinationTarget? Target;
         public OutputId? Output;
         public RegistrationSignal? RegistrationSignal;
@@ -116,6 +117,12 @@ public sealed partial class AppController
         lock (stateLock) return results.TryGetValue(part, out var box) ? box.Value : null;
     }
 
+    internal bool IsQueueStopComplete(IDisposable part)
+    {
+        lock (stateLock)
+            return parts.FirstOrDefault(p => ReferenceEquals(p.Handle, part)) is not { } entry || entry.QueueDone.IsSet;
+    }
+
     private void BeginSessionLocked()
     {
         long session = Interlocked.Increment(ref monitorSessionId);
@@ -181,6 +188,7 @@ public sealed partial class AppController
 
     private void TriggerWatchdogGapStopLocked()
     {
+        previewSwitchTarget = null;
         all.Revoke();
         monitorHeartbeatActive = false;
         if (disposed || mode == AppMode.Error) return;
@@ -231,6 +239,7 @@ public sealed partial class AppController
     {
         lock (stateLock)
         {
+            previewSwitchTarget = null;
             isShuttingDown = true;
             powerNotificationBlocked = true;
         }
@@ -241,6 +250,7 @@ public sealed partial class AppController
         lock (stateLock)
         {
             if (disposed) return;
+            previewSwitchTarget = null;
             bool alreadySuspended = powerSuspended;
             powerSuspended = true;
             resumeAutomaticSeen = false;
@@ -276,6 +286,7 @@ public sealed partial class AppController
 
             if (powerSuspended)
             {
+                previewSwitchTarget = null;
                 powerSuspended = false;
                 if (kind == PowerResumeKind.Automatic) resumeAutomaticSeen = true;
                 else resumeSuspendSeen = true;
@@ -308,6 +319,7 @@ public sealed partial class AppController
             }
 
             // New resume without prior suspend (either first ever, or already-seen kind repeating after manual start).
+            previewSwitchTarget = null;
             resumeAutomaticSeen = kind == PowerResumeKind.Automatic;
             resumeSuspendSeen = kind == PowerResumeKind.Suspend;
             startedSinceResume = false;
@@ -385,14 +397,23 @@ public sealed partial class AppController
                     break;
                 case ICaptureHandle input when p.Kind == PartKind.Capture:
                     try { input.Stop(); }
-                    catch (Exception e) { result = StopResult.Failure(e); }
+                    catch (Exception e) { result = new StopResult(StopOutcome.Unconfirmed, e.HResult); }
                     finally { p.StopReturned.Set(); }
                     p.QueueDone.Wait();
                     if (!p.QueueCheckedAfterStop && result.Outcome != StopOutcome.Succeeded)
                     {
                         p.QueueStopped = false;
-                        input.StopQueue();
-                        p.QueueStopped = true;
+                        try
+                        {
+                            input.StopQueue();
+                            p.QueueStopped = true;
+                        }
+                        catch (Exception qe)
+                        {
+                            p.QueueError = qe;
+                            if (result.Outcome == StopOutcome.Succeeded)
+                                result = StopResult.Failure(qe);
+                        }
                     }
                     else if (p.QueueError != null && result.Outcome == StopOutcome.Succeeded)
                         result = StopResult.Failure(p.QueueError);
@@ -407,14 +428,26 @@ public sealed partial class AppController
                     break;
             }
         }
-        catch (Exception ex) { result = StopResult.Failure(ex); }
+        catch (Exception ex)
+        {
+            if (result.Outcome != StopOutcome.Unconfirmed)
+                result = StopResult.Failure(ex);
+        }
 
         // A transfer already admitted before revocation still owns its handle.
         p.Permit.WaitForTransfers();
         if (p.Kind != PartKind.Engine)
         {
             try { p.Handle?.Dispose(); }
-            catch (Exception ex) { result = StopResult.Failure(ex); }
+            catch (Exception ex)
+            {
+                if (result.Outcome != StopOutcome.Unconfirmed)
+                {
+                    result = p.Kind == PartKind.Capture
+                        ? new StopResult(StopOutcome.Unconfirmed, ex.HResult)
+                        : StopResult.Failure(ex);
+                }
+            }
         }
         if (p.RegistrationSignal is { } sig && (p.Handle is not ILiveOutput liveOut || !liveOut.HasActiveWorker))
             sig.MarkOutputFinishedOrNeverStarted();
@@ -479,9 +512,20 @@ public sealed partial class AppController
 
         if (result.Outcome != StopOutcome.Succeeded)
         {
+            if (previewStopActive)
+            {
+                previewStopHadFailure = true;
+                previewSwitchTarget = null;
+            }
+
             int code = result.ErrorCode ?? unchecked((int)0x80004005);
             bool outputConfirmed = p.Finished?.Result.Outcome == StopOutcome.Succeeded && !p.UnregisterPending;
             if (p.Kind is PartKind.Output or PartKind.Recording && !outputConfirmed)
+            {
+                unavailable.Add(p);
+                MarkUnavailableLocked();
+            }
+            if (p.Kind == PartKind.Capture && (p.Finished is null || p.Finished.Result.Outcome == StopOutcome.Unconfirmed))
             {
                 unavailable.Add(p);
                 MarkUnavailableLocked();
@@ -495,10 +539,12 @@ public sealed partial class AppController
                     p.Kind == PartKind.Output);
             }
         }
-        else if (p.Detached && p.Kind == PartKind.Output)
+        else if (p.Detached && p.Kind is PartKind.Output or PartKind.Capture)
         {
             RefreshOverlayCandidateStatesLocked();
         }
+        if (p.Kind == PartKind.Capture)
+            CheckPreviewEmptyAndStopLocked(clearNotice: false);
         UpdateStopIndicatorsLocked();
     }
 
@@ -508,14 +554,54 @@ public sealed partial class AppController
             p.Target?.Kind == DestinationKind.VirtualMic))
             isStoppingSend = false;
 
+        bool executedPreviewSwitch = false;
         if (isStopping && parts.Count == 0)
         {
+            bool wasPreviewStop = previewStopActive;
+            AppMode? switchTarget = previewSwitchTarget;
+            long switchEpoch = previewStopEpoch;
+            long switchRequestedAt = previewStopRequestedAt;
+            bool switchFailed = previewStopHadFailure;
+
+            previewStopActive = false;
+            previewSwitchTarget = null;
+            previewStopHadFailure = false;
+
             isStopping = false;
             powerStopPending = false;
+
+            bool executeSwitch = wasPreviewStop &&
+                switchTarget is AppMode.Checking or AppMode.Sending &&
+                !switchFailed &&
+                switchEpoch == startEpoch &&
+                mode == AppMode.Stopped &&
+                !disposed &&
+                CanStartByPowerLocked &&
+                overlayKind == OverlayKind.None &&
+                (clock.GetTimestamp() - switchRequestedAt) < 5 * clock.Frequency;
+
+            if (executeSwitch)
+            {
+                if (resumeAutomaticSeen || resumeSuspendSeen)
+                    startedSinceResume = true;
+                BeginSessionLocked();
+                startEpoch++;
+                mode = switchTarget!.Value;
+                isStarting = true;
+                isStoppingSend = false;
+                if (mode == AppMode.Sending)
+                {
+                    sending = new TransferPermit(all);
+                    sending.TryActivate();
+                }
+                MarkTopologyChangedLocked();
+                executedPreviewSwitch = true;
+            }
+
             stopping?.TrySetResult();
             stopping = null;
         }
-        if (!disposed) SignalReconcileLocked();
+        if (!executedPreviewSwitch && !disposed) SignalReconcileLocked();
     }
 
     private void StopEverythingLocked()
@@ -530,6 +616,19 @@ public sealed partial class AppController
         {
             p.Detached = false;
             RequestLocked(p, now);
+        }
+        foreach (var (srcId, rt) in runtimeCaptures)
+        {
+            var s = sources.FirstOrDefault(x => x.Id == srcId && x.InstanceVersion == rt.InstanceVersion);
+            if (s is not null && s.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                s.RuntimeState = CaptureState.Stopped;
+        }
+        foreach (var p in parts)
+        {
+            if (p.Kind != PartKind.Capture) continue;
+            var s = sources.FirstOrDefault(x => x.Id == p.Id && x.InstanceVersion == p.Version);
+            if (s is not null && s.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                s.RuntimeState = CaptureState.Stopped;
         }
         foreach (var (destId, rt) in runtimeOutputs)
         {
@@ -564,6 +663,7 @@ public sealed partial class AppController
         lock (stateLock)
         {
             if (disposed) return;
+            previewSwitchTarget = null;
             bool first = mode != AppMode.Error;
             mode = AppMode.Error;
             isStarting = isStoppingSend = false;
@@ -671,6 +771,60 @@ public sealed partial class AppController
                 RequestLocked(p, clock.GetTimestamp());
     }
 
+    private static bool SameSourceEndpoint(SourceTarget? a, SourceTarget? b)
+    {
+        if (a is null || b is null || a.Kind != b.Kind)
+            return false;
+
+        if (a.Kind == SourceKind.Microphone)
+        {
+            string? idA = a.MicrophoneId ?? a.SavedMicrophoneId;
+            string? idB = b.MicrophoneId ?? b.SavedMicrophoneId;
+            return !string.IsNullOrWhiteSpace(idA) &&
+                !string.IsNullOrWhiteSpace(idB) &&
+                string.Equals(idA, idB, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return a.AppKey.HasValue && b.AppKey.HasValue && a.AppKey.Value == b.AppKey.Value;
+    }
+
+    private bool IsSourceUnconfirmedLocked(SourceTarget target) =>
+        unavailable.Any(p => p.Kind == PartKind.Capture && SameSourceEndpoint(p.SourceTarget, target));
+
+    private bool IsSourceUnavailableLocked(SourceTarget target) =>
+        IsSourceUnconfirmedLocked(target) ||
+        parts.Any(p => p.Kind == PartKind.Capture && p.Detached && SameSourceEndpoint(p.SourceTarget, target));
+
+    private bool IsSourceStoppingLocked(SourceTarget target) =>
+        parts.Any(p => p.Kind == PartKind.Capture && p.Cancelled && SameSourceEndpoint(p.SourceTarget, target));
+
+    private bool HasUnconfirmedInputsLocked =>
+        unavailable.Any(p => p.Kind == PartKind.Capture);
+
+    private static string SourceUnavailableMessage(SourceKind kind) =>
+        kind == SourceKind.Microphone
+            ? "マイクの終了を確認できません。使用状況を確認してください"
+            : "アプリ音声の取得終了を確認できません";
+
+    private bool IsSourceEligibleForCaptureLocked(SourceEntry s, bool applyPreviewExclusions) =>
+        s.Target.IsAssigned &&
+        s.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+        !IsSourceUnavailableLocked(s.Target) &&
+        (!applyPreviewExclusions || !previewExcludedSources.Contains((s.Id, s.InstanceVersion)));
+
+    private bool HasEligiblePreviewSourcesLocked() =>
+        sources.Any(s => IsSourceEligibleForCaptureLocked(s, applyPreviewExclusions: true));
+
+    private bool CheckPreviewEmptyAndStopLocked(bool clearNotice)
+    {
+        if (mode == AppMode.Preview && !HasEligiblePreviewSourcesLocked())
+        {
+            StopAllLocked(clearNotice: clearNotice, bumpPresetGen: false);
+            return true;
+        }
+        return false;
+    }
+
     private static bool SameEndpoint(Part p, DestinationKind kind, string? id) =>
         p.Target?.Kind == kind && string.Equals(p.Target.DeviceId, id, StringComparison.OrdinalIgnoreCase);
 
@@ -691,6 +845,21 @@ public sealed partial class AppController
         foreach (var d in destinations)
             if (IsUnconfirmedLocked(d.Kind, d.Target.DeviceId ?? d.Target.SavedDeviceId))
                 d.RuntimeState = CaptureState.Failed;
+
+        foreach (var s in sources)
+        {
+            if (IsSourceUnconfirmedLocked(s.Target))
+            {
+                s.RuntimeState = CaptureState.Failed;
+                if (s.ErrorCode == 0)
+                    s.ErrorCode = unchecked((int)0x800705B4);
+                if (sourceMeters.TryGetValue(s.Id, out var meter))
+                    meter.Reset();
+                if (listening.Kind == ListeningKind.Cell && listening.SourceId == s.Id)
+                    listening = ListeningTarget.None;
+            }
+        }
+
         RefreshOverlayCandidateStatesLocked();
     }
 
@@ -708,12 +877,15 @@ public sealed partial class AppController
                 if (p.Ready.IsSet) continue;
                 var s = sources.FirstOrDefault(x => x.Id == p.Id);
                 if (s != null && s.InstanceVersion == p.Version &&
-                    s.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
-                    mode is AppMode.Checking or AppMode.Sending)
+                    mode is AppMode.Preview or AppMode.Checking or AppMode.Sending &&
+                    IsSourceEligibleForCaptureLocked(s, applyPreviewExclusions: mode == AppMode.Preview))
                     continue;
                 p.Cancelled = true;
                 p.Permit.Revoke();
                 p.Detached = true;
+                if (sourceMeters.TryGetValue(p.Id, out var capMeter)) capMeter.Reset();
+                if (s != null && s.InstanceVersion == p.Version && s.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                    s.RuntimeState = CaptureState.Stopped;
                 p.Prepared.TrySetResult();
                 continue;
             }

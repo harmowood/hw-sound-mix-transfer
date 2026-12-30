@@ -188,6 +188,7 @@ internal static class ThemeManager
         SetBrush(r, "MuteBrush", "#B62D42");
         SetBrush(r, "PinkBrush", "#FFEDF0");
         SetBrush(r, "EarBrush", "#5044CD");
+        SetBrush(r, "PreviewBrush", "#1557A0");
         SetBrush(r, "LavBrush", "#EFEFFF");
         SetBrush(r, "ListenFocusInnerBrush", "#08786F");
         SetBrush(r, "ListenActiveBgBrush", "#5144C6");
@@ -224,6 +225,7 @@ internal static class ThemeManager
         SetBrush(r, "MuteBrush", "#FF95A1");
         SetBrush(r, "PinkBrush", "#472735");
         SetBrush(r, "EarBrush", "#B4ADFF");
+        SetBrush(r, "PreviewBrush", "#76B8FF");
         SetBrush(r, "LavBrush", "#302F52");
         SetBrush(r, "ListenFocusInnerBrush", "#59D7C6");
         SetBrush(r, "ListenActiveBgBrush", "#5144C6");
@@ -263,6 +265,7 @@ internal static class ThemeManager
             r["MuteBrush"] = SystemColors.WindowTextBrush;
             r["PinkBrush"] = SystemColors.WindowBrush;
             r["EarBrush"] = SystemColors.HighlightBrush;
+            r["PreviewBrush"] = SystemColors.WindowTextBrush;
             r["LavBrush"] = SystemColors.WindowBrush;
             r["ListenFocusInnerBrush"] = SystemColors.WindowTextBrush;
             r["ListenActiveBgBrush"] = SystemColors.HighlightBrush;
@@ -298,6 +301,7 @@ internal static class ThemeManager
         SetBrush(r, "MuteBrush", "#FFFF00");
         SetBrush(r, "PinkBrush", "#000000");
         SetBrush(r, "EarBrush", "#1AEBFF");
+        SetBrush(r, "PreviewBrush", "#FFFFFF");
         SetBrush(r, "LavBrush", "#001C33");
         SetBrush(r, "ListenFocusInnerBrush", "#FFFFFF");
         SetBrush(r, "ListenActiveBgBrush", "#1AEBFF");

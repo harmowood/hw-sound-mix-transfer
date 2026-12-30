@@ -123,17 +123,23 @@ public sealed class PowerNotificationAndShutdownTests
             Assert.IsFalse(window.PowerBridgeForTests.IsHookAttached);
 
             var failedSnap = demo.Controller.GetSnapshot();
+            Assert.IsFalse(failedSnap.CanStartPreview);
             Assert.IsFalse(failedSnap.CanStartCheck);
             Assert.IsFalse(failedSnap.CanStartSend);
             Assert.IsFalse(string.IsNullOrWhiteSpace(failedSnap.Notice));
+            demo.Controller.StartPreview();
             demo.Controller.StartSend();
             Assert.AreEqual(AppMode.Stopped, demo.Controller.GetSnapshot().Mode);
+            Assert.IsEmpty(demo.Captures.Created);
 
-            // Retry succeeds -> start is now allowed.
+            // Retry succeeds -> registration alone must NOT auto-start preview, and manual start is now allowed.
             Assert.IsTrue(window.RetryPowerNotificationRegistration());
             Assert.AreEqual(2, registrar.RegisterCalls);
             Assert.IsTrue(window.PowerBridgeForTests.IsRegistered);
             Assert.IsTrue(window.PowerBridgeForTests.IsHookAttached);
+            Assert.AreEqual(AppMode.Stopped, demo.Controller.GetSnapshot().Mode);
+            Assert.IsEmpty(demo.Captures.Created);
+            Assert.IsTrue(demo.Controller.GetSnapshot().CanStartPreview);
             Assert.IsTrue(demo.Controller.GetSnapshot().CanStartCheck);
             Assert.IsTrue(demo.Controller.GetSnapshot().CanStartSend);
 

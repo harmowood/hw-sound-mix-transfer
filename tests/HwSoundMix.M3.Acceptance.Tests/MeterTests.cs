@@ -139,4 +139,134 @@ public sealed class MeterTests
         Assert.AreEqual("−18 dB", b.S.Sources[0].Meter.DisplayDb);
         Assert.AreEqual("無音", b.S.Destinations[0].Meter.DisplayDb);
     }
+
+    [TestMethod]
+    public async Task PreviewMetersMutedRowsZeroOutputsNoListeningPermissionErrorsStalePollAndCleanSwitch()
+    {
+        using var r = new RecoveryRig();
+        var app = Call(1);
+        var addMic = r.Ui.AddMicrophoneSource(Mic(1));
+        Ok(addMic);
+        int micId = addMic.ExistingId!.Value;
+        var addApp = r.Ui.AddAppSource(app);
+        Ok(addApp);
+        int appId = addApp.ExistingId!.Value;
+        var addVmic = r.Ui.AddDestination(Virtual(1));
+        Ok(addVmic);
+        int vmicId = addVmic.ExistingId!.Value;
+        var addEar = r.Ui.AddDestination(Ear(1));
+        Ok(addEar);
+        int earId = addEar.ExistingId!.Value;
+
+        // Unmute all cells and row/col initially to verify Preview STILL creates 0 outputs!
+        foreach (var s in r.S.Sources)
+            foreach (var d in r.S.Destinations)
+                r.Ui.SetCellMute(s.Id, d.Id, false);
+        r.Ui.SetAutoReduce(false);
+
+        // Stopped rows show 未取得 with empty DisplayDb.
+        Assert.AreEqual("未取得", r.S.Sources[0].StatusText);
+        Assert.AreEqual("", r.S.Sources[0].Meter.DisplayDb);
+
+        // Start Preview -> 0 outputs, 0 recordings, listening rejected with exact guidance.
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        Assert.AreEqual(0, r.Registrations);
+        var rec = new Probe(r, "rec", false, 1);
+        r.Ui.StartRecording(rec);
+        Assert.AreEqual(0, rec.Accepted[0]);
+        var listenCell = r.Ui.ToggleListenCell(micId, vmicId);
+        Assert.IsFalse(listenCell.Succeeded);
+        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenCell.Message);
+        var listenDest = r.Ui.ToggleListenDestination(vmicId);
+        Assert.IsFalse(listenDest.Succeeded);
+        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenDest.Message);
+        Assert.IsTrue(r.S.Destinations.All(d => d.Meter == MeterSnapshot.Empty));
+
+        // Mute rows/cells -> source meters STILL show -12 dB (+0.25) and -18 dB (-0.125)!
+        r.Ui.SetRowMute(micId, true);
+        r.Ui.SetRowMute(appId, true);
+        for (int i = 0; i < 4; i++)
+        {
+            r["m1"].Feed(.25f);
+            r[app.Key.ToString()].Feed(-.125f);
+            r.Timer.Step.Tick();
+        }
+        r.Ui.Poll();
+        Assert.AreEqual("−12 dB", r.S.Sources.Single(s => s.Id == micId).Meter.DisplayDb);
+        Assert.AreEqual("−18 dB", r.S.Sources.Single(s => s.Id == appId).Meter.DisplayDb);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+
+        // Delayed stale Poll across StopAll must NOT revive old peak!
+        var pollGate = r.Hold("status:m1");
+        var stalePoll = RecoveryRig.Run(r.Ui.Poll);
+        pollGate.Wait();
+        r.Ui.StopAll();
+        r.Idle();
+        pollGate.Release();
+        await stalePoll.WaitAsync(Watchdog);
+        Assert.AreEqual(MeterSnapshot.Empty, r.S.Sources.Single(s => s.Id == micId).Meter);
+
+        // Permission denied (E_ACCESSDENIED = 0x80070005): Microphone vs App message distinction!
+        r.Start(AppMode.Preview);
+        r["m1"].CustomErrorCode = unchecked((int)0x80070005);
+        r["m1"].State = CaptureState.Failed;
+        r[app.Key.ToString()].CustomErrorCode = unchecked((int)0x80070005);
+        r[app.Key.ToString()].State = CaptureState.Failed;
+        r.Ui.Poll();
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual("マイクの使用許可を確認してから選び直してください", r.S.Sources.Single(s => s.Id == micId).StatusText);
+        Assert.AreEqual("アプリの音を取得できません。選び直してください", r.S.Sources.Single(s => s.Id == appId).StatusText);
+        Assert.AreEqual("", r.S.Sources.Single(s => s.Id == micId).Meter.DisplayDb);
+        Assert.AreEqual("", r.S.Sources.Single(s => s.Id == appId).Meter.DisplayDb);
+
+        // Reselect both, unmute, start Preview with +0.25, then switch to Sending and feed ONLY +0.0625!
+        Ok(r.Ui.ReselectSourceToMicrophone(micId, Mic(1)));
+        Ok(r.Ui.ReselectSourceToApp(appId, app));
+        r.Ui.SetRowMute(micId, false);
+        r.Ui.SetRowMute(appId, false);
+        r.Ui.SetCellMute(appId, vmicId, true);
+        r.Ui.SetCellMute(appId, earId, true);
+        r.Start(AppMode.Preview);
+        for (int i = 0; i < 4; i++)
+        {
+            r["m1"].Feed(.25f);
+            r.Timer.Step.Tick();
+        }
+        r.Ui.Poll();
+        Assert.AreEqual("−12 dB", r.S.Sources.Single(s => s.Id == micId).Meter.DisplayDb);
+
+        // Switch Preview -> Sending: old preview audio (+0.25) must NEVER reach outputs; only new +0.0625 arrives!
+        r.Ui.StartSend();
+        r.Idle();
+        Assert.AreEqual(AppMode.Sending, r.S.Mode);
+        r.Timer.Step.Ready();
+        var vmicSamples = new List<float[]>();
+        var earSamples = new List<float[]>();
+        for (int i = 0; i < 6; i++)
+        {
+            r["m1"].Feed(.0625f);
+            r.Timer.Step.Tick();
+            vmicSamples.Add(r["v1"].Read());
+            earSamples.Add(r["e1"].Read());
+        }
+        // Verify ZERO samples of old +0.25 anywhere and exact match against a fresh control with 0.0625!
+        foreach (var blk in vmicSamples.Concat(earSamples))
+            Assert.IsTrue(blk.All(x => MathF.Abs(x) <= .0625f + 1e-6f), "Old preview audio leaked into switched output!");
+        Level(vmicSamples[^1], .0625f);
+        Level(earSamples[^1], .0625f);
+
+        // Engine failure during Preview -> Error, ReturnToStoppedFromError -> Stopped (no auto-start).
+        r.Ui.StopAll();
+        r.Idle();
+        r.Start(AppMode.Preview);
+        r.Timer.Step.Fail();
+        RecoveryRig.Until(() => r.S.Mode == AppMode.Error && r.S.CanReturnToStopped);
+        int createsBeforeRecover = r.Creates("m1");
+        r.Ui.ReturnToStoppedFromError();
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(createsBeforeRecover, r.Creates("m1"));
+    }
 }

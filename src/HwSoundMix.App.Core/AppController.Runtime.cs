@@ -48,6 +48,7 @@ public sealed partial class AppController
         long freq = clock.Frequency;
 
         MixEngine currentEngine;
+        long pollStartEpoch;
         bool isActiveMode;
         bool currentAutoReduce;
         List<(int Id, RuntimeCapture Runtime)> capList;
@@ -59,7 +60,8 @@ public sealed partial class AppController
                 return;
 
             currentEngine = engine;
-            isActiveMode = mode is AppMode.Checking or AppMode.Sending;
+            pollStartEpoch = startEpoch;
+            isActiveMode = mode is AppMode.Preview or AppMode.Checking or AppMode.Sending;
             currentAutoReduce = autoReduce;
             capList = runtimeCaptures.Select(kv => (kv.Key, kv.Value)).ToList();
             outList = runtimeOutputs.Select(kv => (kv.Key, kv.Value)).ToList();
@@ -79,12 +81,12 @@ public sealed partial class AppController
         if (isActiveMode && engStatus.State == EngineState.Failed)
         {
             lock (stateLock)
-                if (currentEngine == engine) TriggerEngineFailure(engStatus.ErrorCode, "音声の合成を続けられなくなりました。停止中に戻してからやり直してください。");
+                if (currentEngine == engine && startEpoch == pollStartEpoch) TriggerEngineFailure(engStatus.ErrorCode, "音声の合成を続けられなくなりました。停止中に戻してからやり直してください。");
             return;
         }
 
         // 2. Read capture statuses and source peaks (single read per source!).
-        var capResults = new List<(int Id, int InstanceVersion, CaptureStatus Status, float Peak)>(capList.Count);
+        var capResults = new List<(int Id, int InstanceVersion, ICaptureHandle Handle, SourceId EngineSourceId, CaptureStatus Status, float Peak)>(capList.Count);
         foreach ((int id, RuntimeCapture rt) in capList)
         {
             CaptureStatus st;
@@ -92,14 +94,14 @@ public sealed partial class AppController
             catch (ObjectDisposedException) { continue; }
 
             float peak = 0f;
-            if (isActiveMode && st.State is not (CaptureState.Lost or CaptureState.Failed))
+            if (isActiveMode && st.State == CaptureState.Running)
             {
                 try { peak = currentEngine.TakeSourcePeak(rt.EngineSourceId); }
                 catch (ArgumentException) { peak = 0f; }
                 catch (ObjectDisposedException) { peak = 0f; }
             }
 
-            capResults.Add((id, rt.InstanceVersion, st, peak));
+            capResults.Add((id, rt.InstanceVersion, rt.Handle, rt.EngineSourceId, st, peak));
         }
 
         // 3. Read output statuses, peaks, and stats (single read per output!).
@@ -138,19 +140,35 @@ public sealed partial class AppController
 
         OnBeforePollApply?.Invoke();
 
-        // 4. Apply polled observations under stateLock (matching InstanceVersion and active registration!).
+        // 4. Apply polled observations under stateLock (matching startEpoch, engine, InstanceVersion, and active registration!).
         lock (stateLock)
         {
-            if (disposed || !ReferenceEquals(engine, currentEngine))
+            if (disposed)
+                return;
+
+            if (IsMonitorGapExceeded())
+            {
+                TriggerWatchdogGapStopLocked();
+                return;
+            }
+
+            if (!ReferenceEquals(engine, currentEngine) || startEpoch != pollStartEpoch)
                 return;
 
             bool needTopologyReconcile = false;
 
-            foreach ((int id, int version, CaptureStatus st, float peak) in capResults)
+            foreach ((int id, int version, ICaptureHandle polledHandle, SourceId polledSourceId, CaptureStatus st, float peak) in capResults)
             {
                 SourceEntry? src = sources.FirstOrDefault(s => s.Id == id);
                 if (src is null || src.InstanceVersion != version)
                     continue;
+
+                if (!runtimeCaptures.TryGetValue(id, out RuntimeCapture? currentRt) ||
+                    !ReferenceEquals(currentRt.Handle, polledHandle) ||
+                    currentRt.EngineSourceId != polledSourceId)
+                {
+                    continue;
+                }
 
                 // Preserve Lost/Failed state if already set until reselect.
                 if (src.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
@@ -167,10 +185,16 @@ public sealed partial class AppController
                         listening = ListeningTarget.None;
                     needTopologyReconcile = true;
                 }
-                else if (mode is AppMode.Checking or AppMode.Sending)
+                else if (src.RuntimeState == CaptureState.Running &&
+                    mode is AppMode.Preview or AppMode.Checking or AppMode.Sending)
                 {
                     if (sourceMeters.TryGetValue(id, out MeterTracker? m))
                         m.UpdateSource(peak, nowTicks, freq);
+                }
+                else
+                {
+                    if (sourceMeters.TryGetValue(id, out MeterTracker? m))
+                        m.Reset();
                 }
             }
 
@@ -226,22 +250,38 @@ public sealed partial class AppController
                 }
             }
 
-            // Ensure unregistered destinations and stopped mode have empty meters.
+            // Ensure unregistered sources/destinations and stopped/preview modes have empty meters.
             if (mode is AppMode.Stopped or AppMode.Error)
             {
                 ResetAllMetersLocked();
             }
             else
             {
+                foreach (SourceEntry s in sources)
+                {
+                    if (!runtimeCaptures.TryGetValue(s.Id, out RuntimeCapture? rt) ||
+                        rt.InstanceVersion != s.InstanceVersion ||
+                        s.RuntimeState != CaptureState.Running)
+                    {
+                        if (sourceMeters.TryGetValue(s.Id, out MeterTracker? m))
+                            m.Reset();
+                    }
+                }
+
                 foreach (DestinationEntry d in destinations)
                 {
-                    if (!runtimeOutputs.TryGetValue(d.Id, out RuntimeOutput? rt) || !rt.EngineOutputId.HasValue)
+                    if (mode == AppMode.Preview ||
+                        !runtimeOutputs.TryGetValue(d.Id, out RuntimeOutput? rt) ||
+                        !rt.EngineOutputId.HasValue)
                     {
                         if (destMeters.TryGetValue(d.Id, out MeterTracker? m))
                             m.Reset();
                     }
                 }
             }
+
+            if (CheckPreviewEmptyAndStopLocked(clearNotice: false))
+                return;
 
             if (needTopologyReconcile)
                 MarkTopologyChangedLocked();
@@ -382,7 +422,8 @@ public sealed partial class AppController
             if (isStarting &&
                 startEpoch == plan.StartEpoch &&
                 mode == plan.Mode &&
-                topologyVersion == plan.TopologyVersion)
+                topologyVersion == plan.TopologyVersion &&
+                !plan.DesiredSources.Any(ds => !runtimeCaptures.ContainsKey(ds.Id) && IsSourceStoppingLocked(ds.Target)))
             {
                 isStarting = false;
             }
@@ -488,6 +529,9 @@ public sealed partial class AppController
                     continue;
                 runtimeCaptures.Remove(sid);
                 if (sourceMeters.TryGetValue(sid, out var meter)) meter.Reset();
+                SourceEntry? srcEntry = sources.FirstOrDefault(s => s.Id == sid && s.InstanceVersion == rt.InstanceVersion);
+                if (srcEntry is not null && srcEntry.RuntimeState is CaptureState.Starting or CaptureState.Running)
+                    srcEntry.RuntimeState = CaptureState.Stopped;
                 var p = parts.Single(x => x.Handle == rt.Handle);
                 p.UnregisterPending = true;
                 RequestLocked(p, clock.GetTimestamp(), signal: false);
@@ -540,7 +584,15 @@ public sealed partial class AppController
             {
                 if (!IsSourceStillDesired(plan.StartEpoch, ds)) return false;
                 if (runtimeCaptures.ContainsKey(ds.Id)) continue;
+                if (IsSourceUnavailableLocked(ds.Target))
+                {
+                    MarkSourceRowFailed(ds.Id, ds.InstanceVersion, unchecked((int)0x800705B4));
+                    return false;
+                }
+                if (IsSourceStoppingLocked(ds.Target))
+                    continue;
                 p = ReserveLocked(PartKind.Capture, ds.Id, ds.InstanceVersion);
+                p.SourceTarget = ds.Target;
             }
             if (!Prepare(p, () => ds.Target.Kind == SourceKind.Microphone
                     ? captureFactory.CreateForMicrophone(ds.Target.MicrophoneId!)
@@ -556,7 +608,8 @@ public sealed partial class AppController
                 {
                     ApplyCaptureTerminalStateLocked(ds.Id, ds.InstanceVersion, status);
                     RequestLocked(p, clock.GetTimestamp());
-                    MarkTopologyChangedLocked();
+                    if (!CheckPreviewEmptyAndStopLocked(clearNotice: false))
+                        MarkTopologyChangedLocked();
                     return false;
                 }
                 if (!IsSourceStillDesired(plan.StartEpoch, ds))
@@ -859,7 +912,8 @@ public sealed partial class AppController
             if (listening.Kind == ListeningKind.Cell && listening.SourceId == sourceId)
                 listening = ListeningTarget.None;
 
-            MarkTopologyChangedLocked();
+            if (!CheckPreviewEmptyAndStopLocked(clearNotice: false))
+                MarkTopologyChangedLocked();
         }
     }
 
@@ -903,14 +957,13 @@ public sealed partial class AppController
     {
         lock (stateLock)
         {
-            if (disposed || startEpoch != expectedEpoch || mode is not (AppMode.Checking or AppMode.Sending))
+            if (disposed || startEpoch != expectedEpoch || mode is not (AppMode.Preview or AppMode.Checking or AppMode.Sending))
                 return false;
 
             SourceEntry? entry = sources.FirstOrDefault(s => s.Id == ds.Id);
             return entry is not null &&
                 entry.InstanceVersion == ds.InstanceVersion &&
-                entry.Target.IsAssigned &&
-                entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed);
+                IsSourceEligibleForCaptureLocked(entry, applyPreviewExclusions: mode == AppMode.Preview);
         }
     }
 
@@ -931,7 +984,8 @@ public sealed partial class AppController
                 entry.InstanceVersion == dest.InstanceVersion &&
                 entry.Target.IsAssigned &&
                 entry.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
-                (entry.Kind == DestinationKind.Ear || mode == AppMode.Sending);
+                ((mode is AppMode.Checking or AppMode.Sending && entry.Kind == DestinationKind.Ear) ||
+                 (mode == AppMode.Sending && entry.Kind == DestinationKind.VirtualMic));
         }
     }
 
@@ -946,24 +1000,28 @@ public sealed partial class AppController
     private ReconcilePlan CaptureReconcilePlanLocked()
     {
         var desiredSources = new List<DesiredSource>();
-        if (mode is AppMode.Checking or AppMode.Sending)
+        if (mode is AppMode.Preview or AppMode.Checking or AppMode.Sending)
         {
+            bool applyPreviewExclusions = mode == AppMode.Preview;
             foreach (SourceEntry s in sources)
             {
-                if (s.Target.IsAssigned && s.RuntimeState is not (CaptureState.Lost or CaptureState.Failed))
+                if (IsSourceEligibleForCaptureLocked(s, applyPreviewExclusions))
                     desiredSources.Add(new DesiredSource(s.Id, s.Target, s.RowMuted, s.InstanceVersion));
             }
         }
 
         var desiredOutputs = new List<DesiredOutput>();
-        foreach (DestinationEntry d in destinations)
+        if (mode is AppMode.Checking or AppMode.Sending)
         {
-            bool shouldBeRegistered = d.Target.IsAssigned &&
-                d.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
-                ((mode is AppMode.Checking or AppMode.Sending && d.Kind == DestinationKind.Ear) ||
-                 (mode == AppMode.Sending && d.Kind == DestinationKind.VirtualMic));
-            if (shouldBeRegistered)
-                desiredOutputs.Add(new DesiredOutput(d.Id, d.Target, d.ColumnMuted, d.InstanceVersion));
+            foreach (DestinationEntry d in destinations)
+            {
+                bool shouldBeRegistered = d.Target.IsAssigned &&
+                    d.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
+                    ((d.Kind == DestinationKind.Ear) ||
+                     (mode == AppMode.Sending && d.Kind == DestinationKind.VirtualMic));
+                if (shouldBeRegistered)
+                    desiredOutputs.Add(new DesiredOutput(d.Id, d.Target, d.ColumnMuted, d.InstanceVersion));
+            }
         }
 
         return new ReconcilePlan(

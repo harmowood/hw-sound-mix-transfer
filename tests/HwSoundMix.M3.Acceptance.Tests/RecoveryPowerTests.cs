@@ -147,4 +147,91 @@ public sealed class RecoveryPowerTests
         Assert.AreEqual(AppMode.Error, r.S.Mode);
         Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(p));
     }
+
+    [TestMethod]
+    [DataRow("starting", "SA")]
+    [DataRow("preview", "SA")]
+    [DataRow("preview", "A")]
+    [DataRow("preview", "SSRRAA")]
+    [DataRow("switching", "SA")]
+    [DataRow("switching", "R")]
+    public void PreviewPowerEventsWithoutOutputs(string phase, string sequence)
+    {
+        using var r = new RecoveryRig(gaps: true);
+        Ok(r.Ui.AddMicrophoneSource(Mic(1)));
+        Pause? hold = null;
+
+        if (phase == "starting")
+        {
+            hold = r.Hold("start:m1");
+            r.Ui.StartPreview();
+            hold.Wait();
+        }
+        else
+        {
+            r.Start(AppMode.Preview);
+            if (phase == "switching")
+            {
+                hold = r.Hold("stop:m1");
+                r.Ui.StartCheck();
+                hold.Wait();
+            }
+        }
+
+        foreach (char c in sequence)
+        {
+            if (c == 'S') r.Ui.OnPowerSuspend();
+            else r.Ui.OnPowerResume(c == 'A' ? PowerResumeKind.Automatic : PowerResumeKind.Suspend);
+        }
+
+        hold?.Release();
+        r.Idle();
+        Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+        Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        Assert.IsTrue(r.S.CanStartPreview);
+
+        // Only explicit manual start works after resume.
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(AppMode.Preview, r.S.Mode);
+    }
+
+    [TestMethod]
+    [DataRow(4999, "monitor")]
+    [DataRow(5000, "monitor")]
+    [DataRow(5000, "poll-first")]
+    [DataRow(5000, "switch-first")]
+    public void PreviewWatchdogGapBeforeMonitorPollAndSwitch(int ms, string trigger)
+    {
+        using var r = new RecoveryRig(gaps: true);
+        r.Table();
+        r.Start(AppMode.Preview);
+        r.Tick(.25f, -.125f);
+        r.Ui.Poll();
+        Assert.AreEqual("−12 dB", r.S.Sources[0].Meter.DisplayDb);
+
+        // Advance clock WITHOUT waking monitor yet if poll-first / switch-first!
+        r.Tick(.5f, -.25f);
+        r.Advance(ms, monitor: trigger == "monitor");
+
+        if (trigger == "poll-first")
+        {
+            r.Ui.Poll();
+        }
+        else if (trigger == "switch-first")
+        {
+            r.Ui.StartSend();
+        }
+
+        r.Idle();
+        if (ms == 4999)
+        {
+            Assert.AreEqual(AppMode.Preview, r.S.Mode);
+        }
+        else
+        {
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+            Assert.AreEqual(MeterSnapshot.Empty, r.S.Sources[0].Meter);
+            Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+        }
+    }
 }

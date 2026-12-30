@@ -301,4 +301,126 @@ public sealed class InterleavingTests
         }
         Assert.HasCount(4, b.Ports);
     }
+
+    [TestMethod]
+    [DataRow(AppMode.Checking, false)]
+    [DataRow(AppMode.Sending, false)]
+    [DataRow(AppMode.Checking, true)]
+    [DataRow(AppMode.Sending, true)]
+    public void PreviewSwitchZeroPartsAndDeadlineBoundary(AppMode target, bool expire)
+    {
+        // Zero-part synchronous switch (no reconcile completed yet before switch).
+        if (!expire)
+        {
+            using var r0 = new RecoveryRig();
+            r0.Table();
+            r0.Ui.StartPreview();
+            // Immediately switch before parts exist or while stopping synchronously.
+            if (target == AppMode.Checking) r0.Ui.StartCheck();
+            else r0.Ui.StartSend();
+            r0.Idle();
+            Assert.AreEqual(target, r0.S.Mode);
+            Assert.IsFalse(r0.S.IsStarting);
+            Assert.IsFalse(r0.S.IsStopping);
+        }
+
+        // Timed boundary: 4,999 ms executes switch once and WaitForReconcileIdle returns reconciled; 5,000 ms discards!
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Start(AppMode.Preview);
+        var hold = r.Hold("stop:m1");
+        try
+        {
+            if (target == AppMode.Checking) r.Ui.StartCheck();
+            else r.Ui.StartSend();
+            hold.Wait();
+
+            // During preview stop: all start flags false and direct calls rejected.
+            Assert.IsTrue(r.S.IsStopping);
+            Assert.IsFalse(r.S.CanStartPreview);
+            Assert.IsFalse(r.S.CanStartCheck);
+            Assert.IsFalse(r.S.CanStartSend);
+            r.Ui.StartPreview();
+            r.Ui.StartCheck();
+            r.Ui.StartSend();
+
+            if (expire)
+                RecoveryRig.Until(() => r.Ui.IsQueueStopComplete(r["m1"]));
+            r.Advance(expire ? 5000 : 4999, monitor: false);
+            hold.Release();
+            r.Idle();
+
+            if (expire)
+            {
+                Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+                Assert.AreEqual(0, r.Parts.Count(p => !p.Input));
+            }
+            else
+            {
+                Assert.AreEqual(target, r.S.Mode);
+                Assert.IsFalse(r.S.IsStarting);
+                Assert.AreEqual(1, r.Creates("e1"));
+                Assert.AreEqual(target == AppMode.Sending ? 1 : 0, r.Creates("v1"));
+            }
+        }
+        finally { hold.Release(); }
+    }
+
+    [TestMethod]
+    [DataRow("fail-before-last")]
+    [DataRow("fail-on-last")]
+    [DataRow("restop")]
+    [DataRow("overlay")]
+    [DataRow("settings-overlay")]
+    [DataRow("power-suspend")]
+    [DataRow("power-resume-only")]
+    [DataRow("shutdown")]
+    [DataRow("preset-valid")]
+    [DataRow("preset-broken")]
+    public async Task PreviewSwitchCancellationPaths(string reason)
+    {
+        using var r = new RecoveryRig(gaps: true);
+        r.Table();
+        await r.Ui.SavePresetAsync("saved").WaitAsync(Watchdog);
+        r.Files["broken"] = "{";
+        r.Start(AppMode.Preview);
+
+        var h1 = r.Hold("stop:m1");
+        var h2 = r.Hold("stop:m2");
+        try
+        {
+            if (reason == "fail-before-last") r["m1"].StopError = true;
+            if (reason == "fail-on-last") r["m2"].StopError = true;
+
+            r.Ui.StartSend();
+            h1.Wait();
+            h2.Wait();
+
+            Task presetTask = Task.CompletedTask;
+            if (reason == "restop") r.Ui.StopAll();
+            else if (reason == "overlay") r.Ui.OpenAddSourceOverlay();
+            else if (reason == "settings-overlay") r.Ui.OpenSettingsOverlay();
+            else if (reason == "power-suspend") r.Ui.OnPowerSuspend();
+            else if (reason == "power-resume-only") r.Ui.OnPowerResume(PowerResumeKind.Automatic);
+            else if (reason == "shutdown") r.Ui.BeginShutdown();
+            else if (reason == "preset-valid") presetTask = r.Ui.LoadPresetAsync("saved");
+            else if (reason == "preset-broken") presetTask = r.Ui.LoadPresetAsync("broken");
+
+            if (reason is "preset-valid" or "preset-broken")
+                await presetTask.WaitAsync(Watchdog);
+
+            h1.Release();
+            RecoveryRig.Until(() => r.Result(r["m1"]) != null);
+            h2.Release();
+            r.Idle();
+
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+            Assert.AreEqual(0, r.Parts.Count(p => !p.Input), $"Switch must be cancelled for {reason}.");
+        }
+        finally
+        {
+            h1.Release();
+            h2.Release();
+        }
+    }
 }

@@ -98,6 +98,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
     {
         if (mode == AppMode.Sending) Ui.StartSend();
         if (mode == AppMode.Checking) Ui.StartCheck();
+        if (mode == AppMode.Preview) Ui.StartPreview();
         Idle();
         Assert.AreEqual(mode, S.Mode);
         if (mode != AppMode.Stopped) Timer.Step.Ready();
@@ -268,6 +269,7 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
     public AudioQueue Queue { get; } = new();
     public bool IsPlaceholder => false;
     public volatile CaptureState State;
+    public int CustomErrorCode;
     public CaptureStatus Status
     {
         get
@@ -275,14 +277,16 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
             var state = State;
             rig.Visit($"status:{id}:{Interlocked.Increment(ref statusReads)}");
             rig.Visit("status:" + id);
-            return new(state, state == CaptureState.Lost ? -1 : 0, 0, 0);
+            int err = CustomErrorCode != 0 ? CustomErrorCode : (state == CaptureState.Lost ? -1 : 0);
+            return new(state, err, 0, 0);
         }
     }
     private int session, statusReads;
     private ITransferPermit? permit;
     public int Stops, Disposals, Ends, Begins, QueueStops;
     public Thread? StopThread;
-    public bool StopError, QueueError;
+    public bool StopError, QueueError, DisposeError;
+    public Exception? CustomStopException;
     public StopOutcome Outcome = StopOutcome.Succeeded;
     public readonly int[] Accepted = new int[3];
     public readonly ConcurrentQueue<float[]> Delivered = new();
@@ -344,6 +348,7 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
         rig.Visit("stop:" + id);
         if (id == "rec")
             for (int i = 0; i < 3; i++) rig.Visit("finish:" + i);
+        if (CustomStopException != null) throw CustomStopException;
         if (StopError) throw new IOException();
         if (State != CaptureState.Lost) State = CaptureState.Stopped;
         return new(Outcome, Outcome == StopOutcome.Succeeded ? null : -1);
@@ -358,5 +363,6 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
     {
         rig.Visit("dispose:" + id);
         Interlocked.Increment(ref Disposals);
+        if (DisposeError) throw new IOException("Simulated dispose failure");
     }
 }

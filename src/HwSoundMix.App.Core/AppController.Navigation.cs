@@ -17,6 +17,8 @@ public sealed partial class AppController
             if (disposed || mode == AppMode.Error)
                 return;
 
+            previewSwitchTarget = null;
+
             if (overlayKind == OverlayKind.None)
                 preOverlayFocus = focus;
 
@@ -426,6 +428,8 @@ public sealed partial class AppController
             if (disposed || mode == AppMode.Error)
                 return;
 
+            previewSwitchTarget = null;
+
             if (overlayKind == OverlayKind.None)
                 preOverlayFocus = focus;
 
@@ -553,15 +557,20 @@ public sealed partial class AppController
                 s.Target.Kind == SourceKind.Microphone &&
                 string.Equals(s.Target.MicrophoneId, mic.Id, StringComparison.OrdinalIgnoreCase));
 
-            bool canSelect = added is null && !atLimit;
-            string? reason = added is not null
-                ? $"「{added.Name}」として使用中"
-                : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
+            bool isUnavailable = IsSourceUnavailableLocked(SourceTarget.ForMicrophone(mic.Id));
+            bool canSelect = added is null && !atLimit && !isUnavailable;
+            string? reason = isUnavailable
+                ? SourceUnavailableMessage(SourceKind.Microphone)
+                : added is not null
+                    ? $"「{added.Name}」として使用中"
+                    : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
 
             list.Add(new OverlayCandidateSnapshot(
                 CandidateKey: $"mic:{mic.Id}",
                 DisplayName: mic.Name,
-                DetailText: added is not null ? $"「{added.Name}」として使用中" : null,
+                DetailText: isUnavailable
+                    ? SourceUnavailableMessage(SourceKind.Microphone)
+                    : added is not null ? $"「{added.Name}」として使用中" : null,
                 IsMicrophone: true,
                 IsApp: false,
                 IsVirtualMic: false,
@@ -587,15 +596,22 @@ public sealed partial class AppController
                 s.Target.Kind == SourceKind.App &&
                 s.Target.AppKey == app.Key);
 
+            bool isUnavailable = IsSourceUnavailableLocked(SourceTarget.ForApp(app.Key, app.Name));
             string? launchText = FormatLaunchTime(app.Key.StartTime, showSeconds: nameCounts.GetValueOrDefault(app.Name) > 1);
-            string? detail = added is not null
-                ? $"{launchText}・「{added.Name}」として使用中"
-                : launchText;
+            string? detail = isUnavailable
+                ? string.IsNullOrEmpty(launchText)
+                    ? SourceUnavailableMessage(SourceKind.App)
+                    : $"{launchText}・{SourceUnavailableMessage(SourceKind.App)}"
+                : added is not null
+                    ? $"{launchText}・「{added.Name}」として使用中"
+                    : launchText;
 
-            bool canSelect = added is null && !atLimit;
-            string? reason = added is not null
-                ? $"「{added.Name}」として使用中"
-                : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
+            bool canSelect = added is null && !atLimit && !isUnavailable;
+            string? reason = isUnavailable
+                ? SourceUnavailableMessage(SourceKind.App)
+                : added is not null
+                    ? $"「{added.Name}」として使用中"
+                    : atLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
 
             list.Add(new OverlayCandidateSnapshot(
                 CandidateKey: $"app:{app.Key.ProcessId}:{app.Key.StartTime}",
@@ -748,11 +764,14 @@ public sealed partial class AppController
         bool dstLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
         bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
 
+        var appNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var vmicIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var earIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (OverlayCandidateSnapshot cand in overlayCandidates)
         {
-            if (cand.IsVirtualMic && DestinationValidator.IsValidDeviceId(cand.DeviceId))
+            if (cand.IsApp)
+                appNameCounts[cand.DisplayName] = appNameCounts.GetValueOrDefault(cand.DisplayName) + 1;
+            else if (cand.IsVirtualMic && DestinationValidator.IsValidDeviceId(cand.DeviceId))
                 vmicIdCounts[cand.DeviceId!] = vmicIdCounts.GetValueOrDefault(cand.DeviceId!) + 1;
             else if (cand.IsPlaybackDevice && DestinationValidator.IsValidDeviceId(cand.DeviceId))
                 earIdCounts[cand.DeviceId!] = earIdCounts.GetValueOrDefault(cand.DeviceId!) + 1;
@@ -767,14 +786,20 @@ public sealed partial class AppController
                     !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.Microphone &&
                     string.Equals(s.Target.MicrophoneId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
-                bool canSelect = added is null && !srcLimit;
+                bool isUnavailable = c.DeviceId is not null && IsSourceUnavailableLocked(SourceTarget.ForMicrophone(c.DeviceId));
+                bool canSelect = added is null && !srcLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
-                    DetailText = added is not null ? $"「{added.Name}」として使用中" : null,
+                    DetailText = isUnavailable
+                        ? SourceUnavailableMessage(SourceKind.Microphone)
+                        : added is not null ? $"「{added.Name}」として使用中" : null,
                     CanSelect = canSelect,
-                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
+                    DisabledReason = isUnavailable
+                        ? SourceUnavailableMessage(SourceKind.Microphone)
+                        : added is not null ? $"「{added.Name}」として使用中"
+                        : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
                 };
             }
             else if (c.IsApp)
@@ -783,13 +808,28 @@ public sealed partial class AppController
                     !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.App &&
                     s.Target.AppKey == c.AppKey);
-                bool canSelect = added is null && !srcLimit;
+                bool isUnavailable = c.AppKey is { } ak && IsSourceUnavailableLocked(SourceTarget.ForApp(ak, c.AppExeName ?? c.DisplayName));
+                string? launchText = c.AppKey is { } k
+                    ? FormatLaunchTime(k.StartTime, showSeconds: appNameCounts.GetValueOrDefault(c.DisplayName) > 1)
+                    : null;
+                string? detail = isUnavailable
+                    ? string.IsNullOrEmpty(launchText)
+                        ? SourceUnavailableMessage(SourceKind.App)
+                        : $"{launchText}・{SourceUnavailableMessage(SourceKind.App)}"
+                    : added is not null
+                        ? $"{launchText}・「{added.Name}」として使用中"
+                        : launchText;
+                bool canSelect = added is null && !srcLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
                     AddedTableName = added?.Name,
+                    DetailText = detail,
                     CanSelect = canSelect,
-                    DisabledReason = added is not null ? $"「{added.Name}」として使用中" : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
+                    DisabledReason = isUnavailable
+                        ? SourceUnavailableMessage(SourceKind.App)
+                        : added is not null ? $"「{added.Name}」として使用中"
+                        : srcLimit ? $"音源は最大{MixFormat.MaxSources}個までです。" : null
                 };
             }
             else if (c.IsVirtualMic)
@@ -1105,6 +1145,12 @@ public sealed partial class AppController
 
     private bool CanUseEarForListeningLocked(out string? reason)
     {
+        if (mode == AppMode.Preview)
+        {
+            reason = "聴くには［自分の耳で確認］を押してください";
+            return false;
+        }
+
         if (mode is AppMode.Stopped or AppMode.Error)
         {
             reason = "停止中はリスニングを使えません。";
@@ -1129,10 +1175,11 @@ public sealed partial class AppController
             : isStoppingSend
                 ? "送信を停止しています"
                 : isStarting
-                    ? "開始しています"
+                    ? (mode == AppMode.Preview ? "入力メーターを開始しています" : "開始しています")
                     : mode switch
                     {
                         AppMode.Stopped => "停止中",
+                        AppMode.Preview => "入力メーター動作中",
                         AppMode.Checking => "確認中（相手へは送っていません）",
                         AppMode.Sending => "送信中",
                         AppMode.Error => "エラー",
@@ -1149,7 +1196,12 @@ public sealed partial class AppController
         {
             string? rowStatus = BuildSourceStatusText(s);
             bool needsReselect = !s.Target.IsAssigned || s.RuntimeState is CaptureState.Lost or CaptureState.Failed;
-            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Error || needsReselect
+            bool registeredCapture = runtimeCaptures.TryGetValue(s.Id, out RuntimeCapture? capRt) &&
+                capRt.InstanceVersion == s.InstanceVersion;
+            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Error ||
+                needsReselect ||
+                !registeredCapture ||
+                s.RuntimeState != CaptureState.Running
                 ? MeterSnapshot.Empty
                 : sourceMeters.GetValueOrDefault(s.Id)?.Snapshot ?? MeterSnapshot.Empty;
 
@@ -1183,7 +1235,7 @@ public sealed partial class AppController
             string? colStatus = BuildDestStatusText(d);
             bool needsReselect = !d.Target.IsAssigned || d.RuntimeState is CaptureState.Lost or CaptureState.Failed;
             bool registered = runtimeOutputs.TryGetValue(d.Id, out RuntimeOutput? rt) && rt.EngineOutputId.HasValue;
-            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Error || needsReselect || !registered
+            MeterSnapshot meter = mode is AppMode.Stopped or AppMode.Preview or AppMode.Error || needsReselect || !registered
                 ? MeterSnapshot.Empty
                 : destMeters.GetValueOrDefault(d.Id)?.Snapshot ?? MeterSnapshot.Empty;
 
@@ -1322,8 +1374,8 @@ public sealed partial class AppController
             addSrcReason,
             canAddDest,
             addDstReason,
-            CanStartCheck: CanStartByPowerLocked && !overlayOpen && mode == AppMode.Stopped,
-            CanStartSend: CanStartByPowerLocked && !overlayOpen && mode is AppMode.Stopped or AppMode.Checking,
+            CanStartCheck: CanStartByPowerLocked && !overlayOpen && !previewStopActive && mode is AppMode.Stopped or AppMode.Preview,
+            CanStartSend: CanStartByPowerLocked && !overlayOpen && !previewStopActive && mode is AppMode.Stopped or AppMode.Preview or AppMode.Checking,
             CanStopSend: mode == AppMode.Sending,
             CanStopAll: mode != AppMode.Error,
             CanReturnToStopped: mode == AppMode.Error && !isStopping,
@@ -1333,19 +1385,30 @@ public sealed partial class AppController
             [.. presetNames],
             powerNotificationBlocked ? (powerNotificationError ?? notice) : notice,
             overlaySnap,
-            focus);
+            focus,
+            CanStartPreview: CanStartPreviewLocked,
+            HasUnconfirmedInputs: HasUnconfirmedInputsLocked);
     }
 
-    private static string? BuildSourceStatusText(SourceEntry s)
+    private string? BuildSourceStatusText(SourceEntry s)
     {
+        if (IsSourceUnconfirmedLocked(s.Target) ||
+            (s.RuntimeState == CaptureState.Failed && IsSourceUnavailableLocked(s.Target)))
+            return SourceUnavailableMessage(s.Target.Kind);
+
         if (!s.Target.IsAssigned)
             return s.Target.Kind == SourceKind.App ? "アプリを選んでください" : "機器を選んでください";
 
         return s.RuntimeState switch
         {
-            CaptureState.Starting => "開始しています",
             CaptureState.Lost => s.Target.Kind == SourceKind.App ? "終了しました" : "機器がありません",
-            CaptureState.Failed => "取得できません",
+            CaptureState.Failed => s.ErrorCode == unchecked((int)0x80070005)
+                ? (s.Target.Kind == SourceKind.Microphone
+                    ? "マイクの使用許可を確認してから選び直してください"
+                    : "アプリの音を取得できません。選び直してください")
+                : "取得できません。選び直してください",
+            CaptureState.Starting => "開始しています",
+            CaptureState.Stopped => "未取得",
             _ => null
         };
     }

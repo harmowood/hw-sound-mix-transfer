@@ -61,6 +61,13 @@ public sealed partial class AppController : IDisposable
     private bool headphoneAdvisoryShown;
     private bool headphoneWarningPending;
 
+    private readonly HashSet<(int Id, int Version)> previewExcludedSources = [];
+    private bool previewStopActive;
+    private AppMode? previewSwitchTarget;
+    private long previewStopEpoch;
+    private long previewStopRequestedAt;
+    private bool previewStopHadFailure;
+
     private UndoRecord? undoRecord;
     private string? presetName;
     private List<string> presetNames = [];
@@ -155,12 +162,51 @@ public sealed partial class AppController : IDisposable
         }
     }
 
+    private bool CanStartPreviewLocked =>
+        !disposed &&
+        !isStopping &&
+        !previewStopActive &&
+        mode == AppMode.Stopped &&
+        CanStartByPowerLocked &&
+        overlayKind == OverlayKind.None &&
+        sources.Any(s => IsSourceEligibleForCaptureLocked(s, applyPreviewExclusions: false));
+
+    public void StartPreview()
+    {
+        lock (stateLock)
+        {
+            if (!CanStartPreviewLocked)
+                return;
+
+            if (resumeAutomaticSeen || resumeSuspendSeen)
+                startedSinceResume = true;
+            BeginSessionLocked();
+            previewExcludedSources.Clear();
+            mode = AppMode.Preview;
+            isStarting = true;
+            isStoppingSend = false;
+            notice = null;
+            startEpoch++;
+            MarkTopologyChangedLocked();
+        }
+    }
+
     public void StartCheck()
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked || previewStopActive)
                 return;
+            if (mode == AppMode.Preview)
+            {
+                if (IsMonitorGapExceeded())
+                {
+                    TriggerWatchdogGapStopLocked();
+                    return;
+                }
+                StopAllLocked(clearNotice: true, bumpPresetGen: true, previewSwitchTo: AppMode.Checking);
+                return;
+            }
             if (mode != AppMode.Stopped)
                 return;
 
@@ -180,8 +226,18 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked)
+            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked || previewStopActive)
                 return;
+            if (mode == AppMode.Preview)
+            {
+                if (IsMonitorGapExceeded())
+                {
+                    TriggerWatchdogGapStopLocked();
+                    return;
+                }
+                StopAllLocked(clearNotice: true, bumpPresetGen: true, previewSwitchTo: AppMode.Sending);
+                return;
+            }
             if (mode is not (AppMode.Stopped or AppMode.Checking))
                 return;
 
@@ -230,18 +286,33 @@ public sealed partial class AppController : IDisposable
         }
     }
 
-    private void StopAllLocked(bool clearNotice, bool bumpPresetGen)
+    private void StopAllLocked(bool clearNotice, bool bumpPresetGen, AppMode? previewSwitchTo = null)
     {
+        bool fromPreview = mode == AppMode.Preview;
         mode = AppMode.Stopped;
         isStarting = false;
         isStoppingSend = false;
         listening = ListeningTarget.None;
+        previewExcludedSources.Clear();
         startEpoch++;
         topologyVersion++;
         if (bumpPresetGen)
             presetRequestGen++;
         if (clearNotice)
             notice = null;
+
+        if (fromPreview)
+        {
+            previewStopActive = true;
+            previewStopEpoch = startEpoch;
+            previewStopRequestedAt = clock.GetTimestamp();
+            previewSwitchTarget = previewSwitchTo;
+            previewStopHadFailure = false;
+        }
+        else
+        {
+            previewSwitchTarget = null;
+        }
 
         ResetAllMetersLocked();
 
@@ -273,6 +344,10 @@ public sealed partial class AppController : IDisposable
             isStopping = false;
             isStoppingSend = false;
             powerStopPending = false;
+            previewStopActive = false;
+            previewSwitchTarget = null;
+            previewStopHadFailure = false;
+            previewExcludedSources.Clear();
             errorMessage = null;
             errorCode = null;
             needsAudioCheckWarning = false;
@@ -331,6 +406,11 @@ public sealed partial class AppController : IDisposable
 
             int id = nextRowColId++;
             var entry = new SourceEntry(id, mic.Name, SourceTarget.ForMicrophone(mic.Id));
+            if (IsSourceUnavailableLocked(entry.Target))
+            {
+                entry.RuntimeState = CaptureState.Failed;
+                entry.ErrorCode = unchecked((int)0x800705B4);
+            }
             sources.Add(entry);
             sourceMeters[id] = new MeterTracker();
             foreach (DestinationEntry d in destinations)
@@ -384,6 +464,11 @@ public sealed partial class AppController : IDisposable
             addedId = nextRowColId++;
             string cleanAppName = PresetSerializer.ExtractFileNameOnly(app.Name) ?? app.Name;
             var entry = new SourceEntry(addedId, cleanAppName, SourceTarget.ForApp(app.Key, cleanAppName));
+            if (IsSourceUnavailableLocked(entry.Target))
+            {
+                entry.RuntimeState = CaptureState.Failed;
+                entry.ErrorCode = unchecked((int)0x800705B4);
+            }
             sources.Add(entry);
             sourceMeters[addedId] = new MeterTracker();
             foreach (DestinationEntry d in destinations)
@@ -495,6 +580,9 @@ public sealed partial class AppController : IDisposable
             if (entry is null)
                 return new ActionResult(false, "音源が見つかりません。");
 
+            if (IsSourceUnavailableLocked(SourceTarget.ForMicrophone(mic.Id)))
+                return new ActionResult(false, SourceUnavailableMessage(SourceKind.Microphone));
+
             SourceEntry? duplicate = sources.FirstOrDefault(s =>
                 s.Id != sourceId &&
                 s.Target.Kind == SourceKind.Microphone &&
@@ -512,6 +600,7 @@ public sealed partial class AppController : IDisposable
             entry.ErrorCode = 0;
             entry.HasParentChildWarning = false;
             entry.InstanceVersion++;
+            previewExcludedSources.RemoveWhere(x => x.Id == sourceId);
             if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
                 m.Reset();
 
@@ -566,6 +655,10 @@ public sealed partial class AppController : IDisposable
             if (entry is null)
                 return new ActionResult(false, "音源が見つかりません。");
 
+            string cleanAppName = PresetSerializer.ExtractFileNameOnly(app.Name) ?? app.Name;
+            if (IsSourceUnavailableLocked(SourceTarget.ForApp(app.Key, cleanAppName)))
+                return new ActionResult(false, SourceUnavailableMessage(SourceKind.App));
+
             SourceEntry? duplicate = sources.FirstOrDefault(s =>
                 s.Id != sourceId &&
                 s.Target.Kind == SourceKind.App &&
@@ -577,11 +670,11 @@ public sealed partial class AppController : IDisposable
                 return new ActionResult(false, notice, duplicate.Id);
             }
 
-            string cleanAppName = PresetSerializer.ExtractFileNameOnly(app.Name) ?? app.Name;
             entry.Target = SourceTarget.ForApp(app.Key, cleanAppName);
             entry.RuntimeState = CaptureState.Stopped;
             entry.ErrorCode = 0;
             entry.InstanceVersion++;
+            previewExcludedSources.RemoveWhere(x => x.Id == sourceId);
             if (sourceMeters.TryGetValue(sourceId, out MeterTracker? m))
                 m.Reset();
 
@@ -741,6 +834,7 @@ public sealed partial class AppController : IDisposable
 
             sources.RemoveAt(idx);
             sourceMeters.Remove(sourceId);
+            previewExcludedSources.RemoveWhere(x => x.Id == sourceId);
 
             foreach (DestinationEntry d in destinations)
             {
@@ -763,7 +857,8 @@ public sealed partial class AppController : IDisposable
             else
                 focus = new FocusTarget(FocusArea.AddSourceButton);
 
-            MarkTopologyChangedLocked();
+            if (!CheckPreviewEmptyAndStopLocked(clearNotice: false))
+                MarkTopologyChangedLocked();
         }
 
         if (triggerRelation)
@@ -834,6 +929,13 @@ public sealed partial class AppController : IDisposable
                     entry.ErrorCode = 0;
                 }
                 entry.InstanceVersion++;
+                if (IsSourceUnavailableLocked(entry.Target))
+                {
+                    entry.RuntimeState = CaptureState.Failed;
+                    entry.ErrorCode = unchecked((int)0x800705B4);
+                }
+                if (mode == AppMode.Preview)
+                    previewExcludedSources.Add((entry.Id, entry.InstanceVersion));
 
                 int insertIdx = Math.Clamp(rec.Index, 0, sources.Count);
                 sources.Insert(insertIdx, entry);
@@ -1286,6 +1388,8 @@ public sealed partial class AppController : IDisposable
             if (disposed || mode == AppMode.Error || presetRequestGen != gen)
                 return;
 
+            previewSwitchTarget = null;
+
             // Transition to Stopped FIRST inside the same lock before mutating the table!
             if (mode != AppMode.Stopped)
                 StopAllLocked(clearNotice: false, bumpPresetGen: false);
@@ -1309,6 +1413,8 @@ public sealed partial class AppController : IDisposable
         {
             if (disposed || mode == AppMode.Error || presetRequestGen != gen)
                 return;
+
+            previewSwitchTarget = null;
 
             // Transition to Stopped FIRST inside the same lock before replacing the table!
             if (mode != AppMode.Stopped)
@@ -1342,6 +1448,11 @@ public sealed partial class AppController : IDisposable
                 }
 
                 var entry = new SourceEntry(id, ps.Name, target) { RowMuted = ps.RowMuted };
+                if (IsSourceUnavailableLocked(entry.Target))
+                {
+                    entry.RuntimeState = CaptureState.Failed;
+                    entry.ErrorCode = unchecked((int)0x800705B4);
+                }
                 sources.Add(entry);
                 sourceMeters[id] = new MeterTracker();
             }
@@ -1405,6 +1516,7 @@ public sealed partial class AppController : IDisposable
         cells.Clear();
         sourceMeters.Clear();
         destMeters.Clear();
+        previewExcludedSources.Clear();
         listening = ListeningTarget.None;
         undoRecord = null;
         MarkTopologyChangedLocked();
