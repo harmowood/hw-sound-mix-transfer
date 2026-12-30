@@ -295,6 +295,51 @@ public sealed class UiPolishIssue88Tests
     }
 
     [TestMethod]
+    [DataRow(490.0, 490.0)]
+    [DataRow(600.0, 600.0)]
+    [DataRow(1040.0, 600.0)]
+    [DataRow(0.0, 600.0)]
+    [DataRow(-1.0, 600.0)]
+    [DataRow(double.NaN, 600.0)]
+    [DataRow(double.PositiveInfinity, 600.0)]
+    [DataRow(double.NegativeInfinity, 600.0)]
+    public void ComputeEffectiveMinHeight_ClampsToValidWorkArea(double height, double expected)
+    {
+        Assert.AreEqual(expected, MainWindow.ComputeEffectiveMinHeight(height));
+    }
+
+    [TestMethod]
+    public void ShortWorkArea_KeepsFooterAndOverlapSlotInsideWindow()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            var window = new MainWindow(demo.Controller, ownsController: false);
+            try
+            {
+                window.StopPollingForTests();
+                window.ApplyWorkAreaHeight(490);
+                Assert.AreEqual(490.0, window.MinHeight);
+                Assert.AreEqual(490.0, window.Height);
+                window.ForceApplySnapshotForTests();
+                StaTestRunner.RunInOffscreenHost(window, 960, window.Height, (host, _) =>
+                {
+                    foreach (FrameworkElement element in new FrameworkElement[] { window.UndoButton, window.EarOverlapScrollViewerForTests })
+                    {
+                        double top = element.TranslatePoint(new Point(), host).Y;
+                        Assert.IsGreaterThan(0.0, element.ActualHeight);
+                        Assert.IsTrue(top >= 0 && top + element.ActualHeight <= host.ActualHeight, element.Name);
+                    }
+                });
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [TestMethod]
     public void MinWindowSize_At100PercentTextScale_KeepsSourceRowViewportVisible()
     {
         StaTestRunner.Run(() =>
@@ -307,6 +352,7 @@ public sealed class UiPolishIssue88Tests
 
             try
             {
+                window.ApplyWorkAreaHeight(1040);
                 double vpAtMin = 0;
                 StaTestRunner.RunInOffscreenHost(window, window.MinWidth, window.MinHeight, (host, _) =>
                 {

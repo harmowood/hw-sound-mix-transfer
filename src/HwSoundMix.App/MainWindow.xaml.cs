@@ -136,6 +136,18 @@ public partial class MainWindow : Window
     internal int AssertiveAnnouncementCountForTests { get; private set; }
     internal UIElement? LastRegionTabTargetForTests { get; private set; }
 
+    internal static double ComputeEffectiveMinHeight(double workAreaHeight) =>
+        double.IsFinite(workAreaHeight) && workAreaHeight > 0
+            ? Math.Min(600, workAreaHeight)
+            : 600;
+
+    internal void ApplyWorkAreaHeight(double workAreaHeight)
+    {
+        MinHeight = ComputeEffectiveMinHeight(workAreaHeight);
+        if (workAreaHeight > 0 && Height > workAreaHeight)
+            Height = workAreaHeight;
+    }
+
     public MainWindow(
         AppController controller,
         bool isDemoMode = false,
@@ -172,6 +184,7 @@ public partial class MainWindow : Window
             powerNotificationRegistrar ?? new WindowsPowerNotificationRegistrar());
 
         InitializeComponent();
+        ApplyWorkAreaHeight(SystemParameters.WorkArea.Height);
 
         if (Application.Current is null || !Application.Current.Resources.Contains("BgBrush"))
             currentEffectiveTheme = ThemeManager.Apply(Resources, currentThemePreference, this.systemThemeReader);
