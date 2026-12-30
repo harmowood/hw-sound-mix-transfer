@@ -197,4 +197,140 @@ public sealed class RecoveryLossTests
         Assert.AreEqual(CaptureState.Lost, r.S.Sources.Single(s => s.Id == restored.Id).RuntimeState);
         Assert.IsFalse(r.S.CanStartPreview);
     }
+
+    [TestMethod]
+    public void ReselectWhileCaptureStartPendingWaitsForOldInputToCloseBeforeStartingNewInput()
+    {
+        using var r = new RecoveryRig();
+        var addA = r.Ui.AddMicrophoneSource(Mic(1));
+        Ok(addA);
+        int rowId = addA.ExistingId!.Value;
+
+        var startHold = r.Hold("start:m1");
+        var stopHold = r.Hold("stop:m1");
+        try
+        {
+            r.Ui.StartPreview();
+            startHold.Wait();
+            var oldM1 = r["m1"];
+
+            // Reselect the same row to Mic(2) while Mic(1) Start() is still pending.
+            Ok(r.Ui.ReselectSourceToMicrophone(rowId, Mic(2)));
+
+            // Trigger a reconcile pass while Mic(1) is still held -> Mic(2) MUST NOT start yet!
+            var reconcileHit = r.Hold("reconcile");
+            r.Ui.SetRowMute(rowId, true);
+            reconcileHit.Wait();
+            reconcileHit.Release();
+            Assert.AreEqual(0, r.Creates("m2"), "New input must not start while old input Start() is still pending.");
+
+            // Allow Mic(1) Start() to finish, but hold in Stop() -> Mic(2) STILL MUST NOT start!
+            startHold.Release();
+            stopHold.Wait();
+            Assert.AreEqual(0, r.Creates("m2"), "New input must not start before old input Stop() and Dispose() finish.");
+
+            // Release Mic(1) Stop() -> once old input closes and disposes, Mic(2) starts cleanly!
+            stopHold.Release();
+            r.Idle();
+            Assert.AreEqual(1, oldM1.Stops);
+            Assert.AreEqual(1, oldM1.Disposals);
+            Assert.AreEqual(1, r.Creates("m2"));
+            Assert.AreEqual(CaptureState.Running, r["m2"].State);
+            Assert.AreEqual(AppMode.Preview, r.S.Mode);
+        }
+        finally
+        {
+            startHold.Release();
+            stopHold.Release();
+        }
+    }
+
+    [TestMethod]
+    [DataRow("undo")]
+    [DataRow("direct-add-mic")]
+    [DataRow("direct-add-app")]
+    public void UndoAndDirectAddDuringNormalDetachDoNotBecomePermanentFailure(string scenario)
+    {
+        using var r = new RecoveryRig();
+        var app = Call(1);
+        r.Apps = [app];
+        Ok(r.Ui.AddMicrophoneSource(Mic(1)));
+        r.Start(AppMode.Preview);
+        Assert.AreEqual(CaptureState.Running, r["m1"].State);
+
+        string key = scenario == "direct-add-app" ? app.Key.ToString() : "m2";
+        var startHold = r.Hold("start:" + key);
+        try
+        {
+            var add2 = scenario == "direct-add-app"
+                ? r.Ui.AddAppSource(app)
+                : r.Ui.AddMicrophoneSource(Mic(2));
+            Ok(add2);
+            int row2Id = add2.ExistingId!.Value;
+            startHold.Wait();
+            var oldPart = r[key];
+
+            // Delete while Start() is pending -> normal detach (NOT unconfirmed!).
+            r.Ui.RemoveSource(row2Id);
+
+            int targetRowId;
+            if (scenario == "undo")
+            {
+                Ok(r.Ui.Undo());
+                targetRowId = row2Id;
+            }
+            else if (scenario == "direct-add-mic")
+            {
+                var readd = r.Ui.AddMicrophoneSource(Mic(2));
+                Ok(readd);
+                targetRowId = readd.ExistingId!.Value;
+            }
+            else
+            {
+                var readd = r.Ui.AddAppSource(app);
+                Ok(readd);
+                targetRowId = readd.ExistingId!.Value;
+            }
+
+            // Must NOT become permanently Failed or trigger HasUnconfirmedInputs, and must NOT double-open!
+            var rowDuringDetach = r.S.Sources.Single(s => s.Id == targetRowId);
+            Assert.AreEqual(CaptureState.Stopped, rowDuringDetach.RuntimeState);
+            Assert.AreEqual("未取得", rowDuringDetach.StatusText);
+            Assert.IsFalse(r.S.HasUnconfirmedInputs);
+            Assert.AreEqual(1, r.Creates(key), "Must not create duplicate capture while normal detach is pending.");
+
+            // Let the detached old capture finish normally.
+            startHold.Release();
+            r.Idle();
+            Assert.AreEqual(1, oldPart.Stops);
+            Assert.AreEqual(1, oldPart.Disposals);
+            Assert.IsFalse(r.S.HasUnconfirmedInputs);
+
+            if (scenario == "undo")
+            {
+                // Preview Undo keeps restored row excluded (Stopped / 未取得, NOT Failed), and next explicit StartPreview captures it!
+                var afterDetach = r.S.Sources.Single(s => s.Id == targetRowId);
+                Assert.AreEqual(CaptureState.Stopped, afterDetach.RuntimeState);
+                Assert.AreEqual("未取得", afterDetach.StatusText);
+                Assert.AreEqual(1, r.Creates(key));
+
+                r.Ui.StopAll();
+                r.Idle();
+                r.Start(AppMode.Preview);
+                Assert.AreEqual(2, r.Creates(key));
+                Assert.AreEqual(CaptureState.Running, r[key].State);
+            }
+            else
+            {
+                // Direct re-add automatically starts capturing once normal detach finishes!
+                Assert.AreEqual(2, r.Creates(key));
+                Assert.AreEqual(CaptureState.Running, r[key].State);
+                Assert.AreEqual(CaptureState.Running, r.S.Sources.Single(s => s.Id == targetRowId).RuntimeState);
+            }
+        }
+        finally
+        {
+            startHold.Release();
+        }
+    }
 }

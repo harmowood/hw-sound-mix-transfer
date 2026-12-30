@@ -74,6 +74,7 @@ public sealed partial class AppController : IDisposable
     private string? notice;
 
     private OverlayKind overlayKind = OverlayKind.None;
+    private bool externalOverlayOpen;
     private int? overlayTargetId;
     private bool overlayLoading;
     private CatalogLoadFailure overlayLoadFailures;
@@ -162,13 +163,28 @@ public sealed partial class AppController : IDisposable
         }
     }
 
+    private bool IsAnyOverlayOpenLocked => overlayKind != OverlayKind.None || externalOverlayOpen;
+
+    public void SetExternalOverlayOpen(bool open)
+    {
+        lock (stateLock)
+        {
+            if (disposed)
+                return;
+
+            externalOverlayOpen = open;
+            if (open)
+                previewSwitchTarget = null;
+        }
+    }
+
     private bool CanStartPreviewLocked =>
         !disposed &&
         !isStopping &&
         !previewStopActive &&
         mode == AppMode.Stopped &&
         CanStartByPowerLocked &&
-        overlayKind == OverlayKind.None &&
+        !IsAnyOverlayOpenLocked &&
         sources.Any(s => IsSourceEligibleForCaptureLocked(s, applyPreviewExclusions: false));
 
     public void StartPreview()
@@ -195,7 +211,7 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked || previewStopActive)
+            if (disposed || IsAnyOverlayOpenLocked || !CanStartByPowerLocked || previewStopActive)
                 return;
             if (mode == AppMode.Preview)
             {
@@ -226,7 +242,7 @@ public sealed partial class AppController : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed || overlayKind != OverlayKind.None || !CanStartByPowerLocked || previewStopActive)
+            if (disposed || IsAnyOverlayOpenLocked || !CanStartByPowerLocked || previewStopActive)
                 return;
             if (mode == AppMode.Preview)
             {
@@ -406,7 +422,7 @@ public sealed partial class AppController : IDisposable
 
             int id = nextRowColId++;
             var entry = new SourceEntry(id, mic.Name, SourceTarget.ForMicrophone(mic.Id));
-            if (IsSourceUnavailableLocked(entry.Target))
+            if (IsSourceUnconfirmedLocked(entry.Target))
             {
                 entry.RuntimeState = CaptureState.Failed;
                 entry.ErrorCode = unchecked((int)0x800705B4);
@@ -464,7 +480,7 @@ public sealed partial class AppController : IDisposable
             addedId = nextRowColId++;
             string cleanAppName = PresetSerializer.ExtractFileNameOnly(app.Name) ?? app.Name;
             var entry = new SourceEntry(addedId, cleanAppName, SourceTarget.ForApp(app.Key, cleanAppName));
-            if (IsSourceUnavailableLocked(entry.Target))
+            if (IsSourceUnconfirmedLocked(entry.Target))
             {
                 entry.RuntimeState = CaptureState.Failed;
                 entry.ErrorCode = unchecked((int)0x800705B4);
@@ -580,7 +596,7 @@ public sealed partial class AppController : IDisposable
             if (entry is null)
                 return new ActionResult(false, "音源が見つかりません。");
 
-            if (IsSourceUnavailableLocked(SourceTarget.ForMicrophone(mic.Id)))
+            if (IsSourceUnconfirmedLocked(SourceTarget.ForMicrophone(mic.Id)))
                 return new ActionResult(false, SourceUnavailableMessage(SourceKind.Microphone));
 
             SourceEntry? duplicate = sources.FirstOrDefault(s =>
@@ -656,7 +672,7 @@ public sealed partial class AppController : IDisposable
                 return new ActionResult(false, "音源が見つかりません。");
 
             string cleanAppName = PresetSerializer.ExtractFileNameOnly(app.Name) ?? app.Name;
-            if (IsSourceUnavailableLocked(SourceTarget.ForApp(app.Key, cleanAppName)))
+            if (IsSourceUnconfirmedLocked(SourceTarget.ForApp(app.Key, cleanAppName)))
                 return new ActionResult(false, SourceUnavailableMessage(SourceKind.App));
 
             SourceEntry? duplicate = sources.FirstOrDefault(s =>
@@ -929,7 +945,7 @@ public sealed partial class AppController : IDisposable
                     entry.ErrorCode = 0;
                 }
                 entry.InstanceVersion++;
-                if (IsSourceUnavailableLocked(entry.Target))
+                if (IsSourceUnconfirmedLocked(entry.Target))
                 {
                     entry.RuntimeState = CaptureState.Failed;
                     entry.ErrorCode = unchecked((int)0x800705B4);
@@ -1448,7 +1464,7 @@ public sealed partial class AppController : IDisposable
                 }
 
                 var entry = new SourceEntry(id, ps.Name, target) { RowMuted = ps.RowMuted };
-                if (IsSourceUnavailableLocked(entry.Target))
+                if (IsSourceUnconfirmedLocked(entry.Target))
                 {
                     entry.RuntimeState = CaptureState.Failed;
                     entry.ErrorCode = unchecked((int)0x800705B4);

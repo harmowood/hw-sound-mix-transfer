@@ -2815,8 +2815,133 @@ public sealed class MainWindowTests
 
     private sealed class ScriptedUiCaptureFactory : ICaptureFactory
     {
-        public ICaptureHandle CreateForMicrophone(string deviceId) => new DemoCaptureHandle($"mic:{deviceId}", 0f, 440f, autoFeedAudio: false);
-        public ICaptureHandle CreateForApp(ProcessKey appKey) => new DemoCaptureHandle($"app:{appKey.ProcessId}", 0f, 440f, autoFeedAudio: false);
+        public Action<DemoCaptureHandle>? Configure { get; set; }
+        public ICaptureHandle CreateForMicrophone(string deviceId)
+        {
+            var h = new DemoCaptureHandle($"mic:{deviceId}", 0f, 440f, autoFeedAudio: false);
+            Configure?.Invoke(h);
+            return h;
+        }
+        public ICaptureHandle CreateForApp(ProcessKey appKey)
+        {
+            var h = new DemoCaptureHandle($"app:{appKey.ProcessId}", 0f, 440f, autoFeedAudio: false);
+            Configure?.Invoke(h);
+            return h;
+        }
+    }
+
+    private sealed class BlockingStopUiCaptureHandle : ICaptureHandle
+    {
+        public HwSoundMix.Mixing.AudioQueue Queue { get; } = new();
+        public ManualResetEventSlim StopEntered { get; } = new(false);
+        public ManualResetEventSlim ReleaseStop { get; } = new(false);
+        private CaptureState state = CaptureState.Stopped;
+        public CaptureStatus Status => new(state, 0, 0, 0);
+        public void Start() { Queue.Start(); state = CaptureState.Running; }
+        public void Stop()
+        {
+            StopEntered.Set();
+            ReleaseStop.Wait();
+            Queue.Stop();
+            state = CaptureState.Stopped;
+        }
+        public void Dispose() { Queue.Stop(); state = CaptureState.Stopped; }
+    }
+
+    private sealed class BlockingStopUiCaptureFactory : ICaptureFactory
+    {
+        public BlockingStopUiCaptureHandle? LastCreated { get; private set; }
+        public ICaptureHandle CreateForMicrophone(string deviceId) => LastCreated = new BlockingStopUiCaptureHandle();
+        public ICaptureHandle CreateForApp(ProcessKey appKey) => LastCreated = new BlockingStopUiCaptureHandle();
+    }
+
+    [TestMethod]
+    public void Pr2_SaveAsOverlayCancelsPreviewSwitchAndBlocksStartEvenAfterClosing()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var destCatalog = new ScriptedDestinationCatalog
+            {
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
+            };
+            var captureFactory = new BlockingStopUiCaptureFactory();
+            var outputFactory = new DemoOutputFactory();
+            using var ctrl = new AppController(
+                captureFactory,
+                outputFactory,
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStoreForUi());
+
+            var win = new MainWindow(ctrl, isDemoMode: false, ownsController: false);
+            win.StopPollingForTests();
+
+            try
+            {
+                ctrl.AddMicrophoneSource(new Microphone("mic-1", "自分のマイク"));
+                ctrl.AddDestination(destCatalog.Playbacks[0]);
+                ctrl.AddDestination(destCatalog.VirtualMics[0]);
+
+                // Case 1: Open SaveAs while preview->send switch is waiting on input stop; complete stop while SaveAs is STILL open.
+                ctrl.StartPreview();
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                BlockingStopUiCaptureHandle cap1 = captureFactory.LastCreated!;
+                ctrl.StartSend();
+                Assert.IsTrue(cap1.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+                win.OpenSaveAsOverlay("my-preset");
+                Assert.IsTrue(win.IsSaveAsOverlayOpen);
+                AppSnapshot whileOpen = ctrl.GetSnapshot();
+                Assert.IsFalse(whileOpen.CanStartPreview);
+                Assert.IsFalse(whileOpen.CanStartCheck);
+                Assert.IsFalse(whileOpen.CanStartSend);
+                Assert.IsFalse(win.PreviewMeterButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartCheckButtonForTests.IsEnabled);
+                Assert.IsFalse(win.StartSendButtonForTests.IsEnabled);
+
+                // Complete input stop while SaveAs is open -> must stay Stopped (never start Sending!).
+                cap1.ReleaseStop.Set();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000));
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+                Assert.IsEmpty(outputFactory.Created);
+
+                // Direct start calls while SaveAs is open must also be rejected!
+                ctrl.StartPreview();
+                ctrl.StartCheck();
+                ctrl.StartSend();
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+
+                // Close SaveAs via Escape -> now manual start works again.
+                Assert.IsTrue(win.DispatchKeyDown(Key.Escape, ctrl: false, shift: false, win.SaveAsInputBoxForTests));
+                Assert.IsFalse(win.IsSaveAsOverlayOpen);
+                Assert.IsTrue(ctrl.GetSnapshot().CanStartPreview);
+
+                // Case 2: Open SaveAs AND close it BEFORE input stop completes -> reservation must NOT revive!
+                ctrl.StartPreview();
+                Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
+                BlockingStopUiCaptureHandle cap2 = captureFactory.LastCreated!;
+                ctrl.StartSend();
+                Assert.IsTrue(cap2.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+                win.OpenSaveAsOverlay("my-preset-2");
+                Assert.IsTrue(win.IsSaveAsOverlayOpen);
+                Assert.IsTrue(win.DispatchKeyDown(Key.Escape, ctrl: false, shift: false, win.SaveAsInputBoxForTests));
+                Assert.IsFalse(win.IsSaveAsOverlayOpen);
+
+                cap2.ReleaseStop.Set();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000));
+                Assert.AreEqual(AppMode.Stopped, ctrl.GetSnapshot().Mode);
+                Assert.IsEmpty(outputFactory.Created, "Closing SaveAs must not revive the cancelled switch reservation.");
+            }
+            finally
+            {
+                captureFactory.LastCreated?.ReleaseStop.Set();
+                ctrl.StopAll();
+                SpinWait.SpinUntil(() => !ctrl.GetSnapshot().IsStopping, 5_000);
+                win.Close();
+            }
+        });
     }
 
     private static IEnumerable<TextBlock> FindAllTextBlocks(DependencyObject root)

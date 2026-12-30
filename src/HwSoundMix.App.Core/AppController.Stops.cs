@@ -577,7 +577,7 @@ public sealed partial class AppController
                 mode == AppMode.Stopped &&
                 !disposed &&
                 CanStartByPowerLocked &&
-                overlayKind == OverlayKind.None &&
+                !IsAnyOverlayOpenLocked &&
                 (clock.GetTimestamp() - switchRequestedAt) < 5 * clock.Frequency;
 
             if (executeSwitch)
@@ -791,12 +791,9 @@ public sealed partial class AppController
     private bool IsSourceUnconfirmedLocked(SourceTarget target) =>
         unavailable.Any(p => p.Kind == PartKind.Capture && SameSourceEndpoint(p.SourceTarget, target));
 
-    private bool IsSourceUnavailableLocked(SourceTarget target) =>
-        IsSourceUnconfirmedLocked(target) ||
-        parts.Any(p => p.Kind == PartKind.Capture && p.Detached && SameSourceEndpoint(p.SourceTarget, target));
-
-    private bool IsSourceStoppingLocked(SourceTarget target) =>
-        parts.Any(p => p.Kind == PartKind.Capture && p.Cancelled && SameSourceEndpoint(p.SourceTarget, target));
+    private bool HasPendingCapturePartLocked(int sourceId, SourceTarget target) =>
+        parts.Any(p => p.Kind == PartKind.Capture &&
+            (p.Id == sourceId || SameSourceEndpoint(p.SourceTarget, target)));
 
     private bool HasUnconfirmedInputsLocked =>
         unavailable.Any(p => p.Kind == PartKind.Capture);
@@ -809,7 +806,7 @@ public sealed partial class AppController
     private bool IsSourceEligibleForCaptureLocked(SourceEntry s, bool applyPreviewExclusions) =>
         s.Target.IsAssigned &&
         s.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
-        !IsSourceUnavailableLocked(s.Target) &&
+        !IsSourceUnconfirmedLocked(s.Target) &&
         (!applyPreviewExclusions || !previewExcludedSources.Contains((s.Id, s.InstanceVersion)));
 
     private bool HasEligiblePreviewSourcesLocked() =>

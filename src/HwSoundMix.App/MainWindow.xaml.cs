@@ -2038,6 +2038,7 @@ public partial class MainWindow : Window
 
         preSaveAsFocus = snap.Focus;
         isSaveAsOverlayOpen = true;
+        controller.SetExternalOverlayOpen(true);
         lastRenderedOverlay = null;
         overlayCandidateButtons.Clear();
         overlayAutoReduceButton = null;
@@ -2135,6 +2136,7 @@ public partial class MainWindow : Window
             return;
 
         isSaveAsOverlayOpen = false;
+        controller.SetExternalOverlayOpen(false);
         saveAsInputBox = null;
         saveAsConfirmButton = null;
         OverlayBodyPanel.Children.Clear();

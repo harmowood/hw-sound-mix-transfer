@@ -557,7 +557,7 @@ public sealed partial class AppController
                 s.Target.Kind == SourceKind.Microphone &&
                 string.Equals(s.Target.MicrophoneId, mic.Id, StringComparison.OrdinalIgnoreCase));
 
-            bool isUnavailable = IsSourceUnavailableLocked(SourceTarget.ForMicrophone(mic.Id));
+            bool isUnavailable = IsSourceUnconfirmedLocked(SourceTarget.ForMicrophone(mic.Id));
             bool canSelect = added is null && !atLimit && !isUnavailable;
             string? reason = isUnavailable
                 ? SourceUnavailableMessage(SourceKind.Microphone)
@@ -596,7 +596,7 @@ public sealed partial class AppController
                 s.Target.Kind == SourceKind.App &&
                 s.Target.AppKey == app.Key);
 
-            bool isUnavailable = IsSourceUnavailableLocked(SourceTarget.ForApp(app.Key, app.Name));
+            bool isUnavailable = IsSourceUnconfirmedLocked(SourceTarget.ForApp(app.Key, app.Name));
             string? launchText = FormatLaunchTime(app.Key.StartTime, showSeconds: nameCounts.GetValueOrDefault(app.Name) > 1);
             string? detail = isUnavailable
                 ? string.IsNullOrEmpty(launchText)
@@ -786,7 +786,7 @@ public sealed partial class AppController
                     !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.Microphone &&
                     string.Equals(s.Target.MicrophoneId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
-                bool isUnavailable = c.DeviceId is not null && IsSourceUnavailableLocked(SourceTarget.ForMicrophone(c.DeviceId));
+                bool isUnavailable = c.DeviceId is not null && IsSourceUnconfirmedLocked(SourceTarget.ForMicrophone(c.DeviceId));
                 bool canSelect = added is null && !srcLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
@@ -808,7 +808,7 @@ public sealed partial class AppController
                     !(overlayKind == OverlayKind.ReselectSource && s.Id == overlayTargetId && s.RuntimeState is CaptureState.Lost or CaptureState.Failed) &&
                     s.Target.Kind == SourceKind.App &&
                     s.Target.AppKey == c.AppKey);
-                bool isUnavailable = c.AppKey is { } ak && IsSourceUnavailableLocked(SourceTarget.ForApp(ak, c.AppExeName ?? c.DisplayName));
+                bool isUnavailable = c.AppKey is { } ak && IsSourceUnconfirmedLocked(SourceTarget.ForApp(ak, c.AppExeName ?? c.DisplayName));
                 string? launchText = c.AppKey is { } k
                     ? FormatLaunchTime(k.StartTime, showSeconds: appNameCounts.GetValueOrDefault(c.DisplayName) > 1)
                     : null;
@@ -1315,7 +1315,7 @@ public sealed partial class AppController
                 listeningText = $"{d.Name}届く音を聴いています。";
         }
 
-        bool overlayOpen = overlayKind != OverlayKind.None;
+        bool overlayOpen = IsAnyOverlayOpenLocked;
         bool canAddSource = !overlayOpen && mode != AppMode.Error && sources.Count < MixFormat.MaxSources;
         string? addSrcReason = sources.Count >= MixFormat.MaxSources ? $"音源は最大{MixFormat.MaxSources}個までです。" : null;
         bool canAddDest = !overlayOpen && mode != AppMode.Error && destinations.Count < MixFormat.MaxOutputs;
@@ -1392,8 +1392,7 @@ public sealed partial class AppController
 
     private string? BuildSourceStatusText(SourceEntry s)
     {
-        if (IsSourceUnconfirmedLocked(s.Target) ||
-            (s.RuntimeState == CaptureState.Failed && IsSourceUnavailableLocked(s.Target)))
+        if (IsSourceUnconfirmedLocked(s.Target))
             return SourceUnavailableMessage(s.Target.Kind);
 
         if (!s.Target.IsAssigned)

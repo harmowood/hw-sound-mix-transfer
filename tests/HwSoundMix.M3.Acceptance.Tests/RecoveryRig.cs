@@ -61,6 +61,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
                 Visit("add");
             },
             outputObserver: Outputs), this, this, this, this, store ?? this, this,
+            onBeforeReconcileStep: () => Visit("reconcile"),
             onBeforeRemoveVirtualMic: () => Visit("remove"), enableMonitorGapStop: gaps);
         Ui.OnAfterOutputRegistered = () => Visit("committed");
     }
@@ -283,7 +284,7 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
     }
     private int session, statusReads;
     private ITransferPermit? permit;
-    public int Stops, Disposals, Ends, Begins, QueueStops;
+    public int Starts, Stops, Disposals, Ends, Begins, QueueStops;
     public Thread? StopThread;
     public bool StopError, QueueError, DisposeError;
     public Exception? CustomStopException;
@@ -297,6 +298,7 @@ internal sealed class Probe(RecoveryRig rig, string id, bool input, int generati
     }
     public void Start()
     {
+        Interlocked.Increment(ref Starts);
         rig.Visit($"opening:{id}:{generation}");
         rig.Visit("start:" + id);
         if (input) session = Queue.Start();

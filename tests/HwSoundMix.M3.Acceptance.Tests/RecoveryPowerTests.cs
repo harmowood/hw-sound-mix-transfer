@@ -209,17 +209,31 @@ public sealed class RecoveryPowerTests
         r.Ui.Poll();
         Assert.AreEqual("−12 dB", r.S.Sources[0].Meter.DisplayDb);
 
-        // Advance clock WITHOUT waking monitor yet if poll-first / switch-first!
+        // Deterministic clock jump INSIDE Poll() / StartSend() under stateLock so monitorThread cannot go first!
         r.Tick(.5f, -.25f);
-        r.Advance(ms, monitor: trigger == "monitor");
-
-        if (trigger == "poll-first")
+        if (trigger == "monitor")
         {
-            r.Ui.Poll();
+            r.Advance(ms, monitor: true);
+        }
+        else if (trigger == "poll-first")
+        {
+            r.Ui.OnBeforePollApply = () => r.AdvanceOnNextRead(ms);
+            try
+            {
+                r.Ui.Poll();
+            }
+            finally
+            {
+                r.Ui.OnBeforePollApply = null;
+            }
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode, "Poll() itself must trigger watchdog stop synchronously before applying stale peak.");
+            Assert.AreEqual(MeterSnapshot.Empty, r.S.Sources[0].Meter);
         }
         else if (trigger == "switch-first")
         {
+            r.AdvanceOnNextRead(ms);
             r.Ui.StartSend();
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode, "StartSend() itself must trigger watchdog stop synchronously and reject switch.");
         }
 
         r.Idle();

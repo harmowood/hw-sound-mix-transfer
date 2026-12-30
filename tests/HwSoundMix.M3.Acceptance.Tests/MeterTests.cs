@@ -174,7 +174,10 @@ public sealed class MeterTests
         Assert.AreEqual(0, r.Registrations);
         var rec = new Probe(r, "rec", false, 1);
         r.Ui.StartRecording(rec);
-        Assert.AreEqual(0, rec.Accepted[0]);
+        rec.Record(.25f);
+        Assert.AreEqual(0, rec.Starts, "StartRecording must be rejected in Preview.");
+        Assert.AreEqual(0, rec.Begins);
+        CollectionAssert.AreEqual(new[] { 0, 0, 0 }, rec.Accepted);
         var listenCell = r.Ui.ToggleListenCell(micId, vmicId);
         Assert.IsFalse(listenCell.Succeeded);
         Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenCell.Message);
@@ -268,5 +271,72 @@ public sealed class MeterTests
         r.Idle();
         Assert.AreEqual(AppMode.Stopped, r.S.Mode);
         Assert.AreEqual(createsBeforeRecover, r.Creates("m1"));
+    }
+
+    [TestMethod]
+    [DataRow(AppMode.Checking)]
+    [DataRow(AppMode.Sending)]
+    public void PreviewSwitchToCheckingOrSendingMatchesControlBitExactly(AppMode target)
+    {
+        static void SetupRig(RecoveryRig rig)
+        {
+            var addMic = rig.Ui.AddMicrophoneSource(Mic(1));
+            Ok(addMic);
+            int micId = addMic.ExistingId!.Value;
+            var addVmic = rig.Ui.AddDestination(Virtual(1));
+            Ok(addVmic);
+            int vmicId = addVmic.ExistingId!.Value;
+            var addEar = rig.Ui.AddDestination(Ear(1));
+            Ok(addEar);
+            int earId = addEar.ExistingId!.Value;
+            rig.Ui.SetAutoReduce(false);
+            rig.Ui.SetCellMute(micId, vmicId, false);
+            rig.Ui.SetCellMute(micId, earId, false);
+            rig.Idle();
+        }
+
+        // Switched rig: Preview with +0.25 -> switch to target (Checking or Sending) -> feed ONLY +0.0625.
+        using var switched = new RecoveryRig();
+        SetupRig(switched);
+        switched.Start(AppMode.Preview);
+        for (int i = 0; i < 4; i++)
+        {
+            switched["m1"].Feed(.25f);
+            switched.Timer.Step.Tick();
+        }
+        switched.Ui.Poll();
+        Assert.AreEqual("−12 dB", switched.S.Sources[0].Meter.DisplayDb);
+
+        if (target == AppMode.Checking) switched.Ui.StartCheck();
+        else switched.Ui.StartSend();
+        switched.Idle();
+        Assert.AreEqual(target, switched.S.Mode);
+        Assert.AreEqual(1, switched.Creates("e1"));
+        Assert.AreEqual(target == AppMode.Sending ? 1 : 0, switched.Creates("v1"));
+        switched.Timer.Step.Ready();
+
+        // Control rig: started directly in target with NO prior preview audio, fed identical +0.0625.
+        using var control = new RecoveryRig();
+        SetupRig(control);
+        control.Start(target);
+
+        for (int i = 0; i < 6; i++)
+        {
+            switched["m1"].Feed(.0625f);
+            switched.Timer.Step.Tick();
+            control["m1"].Feed(.0625f);
+            control.Timer.Step.Tick();
+
+            float[] swEar = switched["e1"].Read();
+            float[] ctEar = control["e1"].Read();
+            CollectionAssert.AreEqual(ctEar, swEar, $"Ear block {i} must match control bit-for-bit with 0 leaked preview samples.");
+
+            if (target == AppMode.Sending)
+            {
+                float[] swVmic = switched["v1"].Read();
+                float[] ctVmic = control["v1"].Read();
+                CollectionAssert.AreEqual(ctVmic, swVmic, $"VirtualMic block {i} must match control bit-for-bit with 0 leaked preview samples.");
+            }
+        }
     }
 }

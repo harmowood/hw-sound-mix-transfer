@@ -309,19 +309,34 @@ public sealed class InterleavingTests
     [DataRow(AppMode.Sending, true)]
     public void PreviewSwitchZeroPartsAndDeadlineBoundary(AppMode target, bool expire)
     {
-        // Zero-part synchronous switch (no reconcile completed yet before switch).
+        // Zero-part synchronous switch guaranteed by holding onBeforeReconcileStep before StartPreview.
         if (!expire)
         {
             using var r0 = new RecoveryRig();
             r0.Table();
-            r0.Ui.StartPreview();
-            // Immediately switch before parts exist or while stopping synchronously.
-            if (target == AppMode.Checking) r0.Ui.StartCheck();
-            else r0.Ui.StartSend();
+            var reconcileHold = r0.Hold("reconcile");
+            try
+            {
+                r0.Ui.StartPreview();
+                reconcileHold.Wait();
+                Assert.IsEmpty(r0.Parts, "Reconciler must not have reserved any parts before zero-part switch.");
+
+                if (target == AppMode.Checking) r0.Ui.StartCheck();
+                else r0.Ui.StartSend();
+
+                Assert.AreEqual(target, r0.S.Mode);
+                Assert.IsTrue(r0.S.IsStarting);
+                Assert.IsFalse(r0.S.IsStopping);
+                Assert.IsEmpty(r0.Parts);
+            }
+            finally { reconcileHold.Release(); }
+
             r0.Idle();
             Assert.AreEqual(target, r0.S.Mode);
             Assert.IsFalse(r0.S.IsStarting);
             Assert.IsFalse(r0.S.IsStopping);
+            Assert.AreEqual(1, r0.Creates("e1"));
+            Assert.AreEqual(target == AppMode.Sending ? 1 : 0, r0.Creates("v1"));
         }
 
         // Timed boundary: 4,999 ms executes switch once and WaitForReconcileIdle returns reconciled; 5,000 ms discards!
@@ -372,6 +387,7 @@ public sealed class InterleavingTests
     [DataRow("restop")]
     [DataRow("overlay")]
     [DataRow("settings-overlay")]
+    [DataRow("external-overlay")]
     [DataRow("power-suspend")]
     [DataRow("power-resume-only")]
     [DataRow("shutdown")]
@@ -400,6 +416,15 @@ public sealed class InterleavingTests
             if (reason == "restop") r.Ui.StopAll();
             else if (reason == "overlay") r.Ui.OpenAddSourceOverlay();
             else if (reason == "settings-overlay") r.Ui.OpenSettingsOverlay();
+            else if (reason == "external-overlay")
+            {
+                r.Ui.SetExternalOverlayOpen(true);
+                Assert.IsFalse(r.S.CanStartPreview);
+                Assert.IsFalse(r.S.CanStartCheck);
+                Assert.IsFalse(r.S.CanStartSend);
+                // Closing external overlay before stop completes must NOT revive the cancelled reservation.
+                r.Ui.SetExternalOverlayOpen(false);
+            }
             else if (reason == "power-suspend") r.Ui.OnPowerSuspend();
             else if (reason == "power-resume-only") r.Ui.OnPowerResume(PowerResumeKind.Automatic);
             else if (reason == "shutdown") r.Ui.BeginShutdown();

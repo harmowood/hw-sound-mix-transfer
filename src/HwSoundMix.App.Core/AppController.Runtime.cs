@@ -423,7 +423,7 @@ public sealed partial class AppController
                 startEpoch == plan.StartEpoch &&
                 mode == plan.Mode &&
                 topologyVersion == plan.TopologyVersion &&
-                !plan.DesiredSources.Any(ds => !runtimeCaptures.ContainsKey(ds.Id) && IsSourceStoppingLocked(ds.Target)))
+                !plan.DesiredSources.Any(ds => !runtimeCaptures.ContainsKey(ds.Id) && HasPendingCapturePartLocked(ds.Id, ds.Target)))
             {
                 isStarting = false;
             }
@@ -584,12 +584,12 @@ public sealed partial class AppController
             {
                 if (!IsSourceStillDesired(plan.StartEpoch, ds)) return false;
                 if (runtimeCaptures.ContainsKey(ds.Id)) continue;
-                if (IsSourceUnavailableLocked(ds.Target))
+                if (IsSourceUnconfirmedLocked(ds.Target))
                 {
                     MarkSourceRowFailed(ds.Id, ds.InstanceVersion, unchecked((int)0x800705B4));
                     return false;
                 }
-                if (IsSourceStoppingLocked(ds.Target))
+                if (HasPendingCapturePartLocked(ds.Id, ds.Target))
                     continue;
                 p = ReserveLocked(PartKind.Capture, ds.Id, ds.InstanceVersion);
                 p.SourceTarget = ds.Target;
