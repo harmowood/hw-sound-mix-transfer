@@ -529,9 +529,12 @@ public sealed partial class AppController
             {
                 unavailable.Add(p);
                 MarkUnavailableLocked();
+            }
+            if (p.Kind == PartKind.Capture && result.Outcome == StopOutcome.Unconfirmed)
+            {
                 SourceEntry? reselectedRow = sources.FirstOrDefault(s => s.Id == p.Id && s.InstanceVersion > p.Version);
                 if (reselectedRow is not null)
-                    MarkSourceRowFailed(reselectedRow.Id, reselectedRow.InstanceVersion, code);
+                    MarkSourceRowFailed(reselectedRow.Id, reselectedRow.InstanceVersion, unchecked((int)0x80004005));
             }
             if (p.Kind == PartKind.Capture && p.QueueStopped && !p.UnregisterPending && p.UnregisterError is null)
                 MarkSourceRowFailed(p.Id, p.Version, code);

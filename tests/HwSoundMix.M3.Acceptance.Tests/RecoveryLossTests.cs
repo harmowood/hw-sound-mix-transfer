@@ -402,4 +402,78 @@ public sealed class RecoveryLossTests
             startHold.Release();
         }
     }
+
+    [TestMethod]
+    public void ReselectOldInputLateSuccessAt5001MsStopWorkerFirstCancelsNewVersionAndClearsUnconfirmed()
+    {
+        using var r = new RecoveryRig();
+        var addA = r.Ui.AddMicrophoneSource(Mic(1));
+        Ok(addA);
+        int rowId = addA.ExistingId!.Value;
+
+        r.Start(AppMode.Preview);
+        var oldM1 = r["m1"];
+        var stopHold = r.Hold("stop:m1");
+        try
+        {
+            Ok(r.Ui.ReselectSourceToMicrophone(rowId, Mic(2)));
+            stopHold.Wait();
+            Until(() => r.Ui.IsQueueStopComplete(oldM1));
+            Assert.IsNotNull(oldM1.StopThread);
+
+            // Advance clock to 5,001 ms inside StopWorker's own completion timestamp read so StopWorker finishes Succeeded before monitorThread sees timeout.
+            r.AdvanceOnNextReadFrom(oldM1.StopThread!, 5001);
+            stopHold.Release();
+            Until(() => oldM1.Disposals == 1);
+            r.Idle();
+
+            Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(oldM1));
+            Assert.AreEqual(0, r.Creates("m2"), "New version (Mic 2) must not auto-start after StopWorker-first deadline overrun.");
+            var rowB = r.S.Sources.Single(s => s.Id == rowId);
+            Assert.AreEqual(CaptureState.Failed, rowB.RuntimeState);
+            Assert.AreEqual("取得できません。選び直してください", rowB.StatusText);
+            Assert.AreNotEqual(unchecked((int)0x80070005), rowB.ErrorCode);
+            Assert.IsFalse(r.S.HasUnconfirmedInputs, "Old input confirmed Stop + Dispose, so HasUnconfirmedInputs must remain false.");
+            Assert.AreEqual(AppMode.Stopped, r.S.Mode);
+
+            // Explicit reselect of Mic(1) works because old input finished and disposed cleanly.
+            Ok(r.Ui.ReselectSourceToMicrophone(rowId, Mic(1)));
+            r.Start(AppMode.Preview);
+            Assert.AreEqual(2, r.Creates("m1"));
+            Assert.AreEqual(0, r.Creates("m2"));
+        }
+        finally
+        {
+            stopHold.Release();
+        }
+    }
+
+    [TestMethod]
+    public void ReselectOldInputAccessDeniedDoesNotPropagateMicPermissionTextToNewVersion()
+    {
+        using var r = new RecoveryRig();
+        var addA = r.Ui.AddMicrophoneSource(Mic(1));
+        Ok(addA);
+        int rowId = addA.ExistingId!.Value;
+
+        r.Start(AppMode.Preview);
+        var oldM1 = r["m1"];
+        var accessDenied = new UnauthorizedAccessException("simulated E_ACCESSDENIED");
+        Assert.AreEqual(unchecked((int)0x80070005), accessDenied.HResult);
+        oldM1.CustomStopException = accessDenied;
+
+        Ok(r.Ui.ReselectSourceToMicrophone(rowId, Mic(2)));
+        r.Idle();
+
+        Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(oldM1));
+        Assert.AreEqual(unchecked((int)0x80070005), r.Ui.GetStopResult(oldM1)?.ErrorCode);
+        Assert.IsTrue(r.S.HasUnconfirmedInputs);
+        Assert.AreEqual(0, r.Creates("m2"));
+
+        var rowB = r.S.Sources.Single(s => s.Id == rowId);
+        Assert.AreEqual(CaptureState.Failed, rowB.RuntimeState);
+        Assert.AreEqual(unchecked((int)0x80004005), rowB.ErrorCode);
+        Assert.AreEqual("取得できません。選び直してください", rowB.StatusText);
+        Assert.DoesNotContain("マイクの使用許可を確認してから選び直してください", rowB.StatusText!);
+    }
 }

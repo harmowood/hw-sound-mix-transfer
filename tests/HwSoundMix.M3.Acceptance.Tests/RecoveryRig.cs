@@ -32,9 +32,10 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
     // Advance inside the transfer's clock read, so the background monitor cannot go first.
     private Thread? reader;
     private int jump;
-    public void AdvanceOnNextRead(int ms)
+    public void AdvanceOnNextRead(int ms) => AdvanceOnNextReadFrom(Thread.CurrentThread, ms);
+    public void AdvanceOnNextReadFrom(Thread target, int ms)
     {
-        reader = Thread.CurrentThread;
+        reader = target;
         jump = ms;
     }
     public long GetTimestamp()
