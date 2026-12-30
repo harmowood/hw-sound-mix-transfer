@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -98,6 +99,8 @@ public partial class MainWindow : Window
     internal TextBlock DemoBadgeTextForTests => DemoBadgeText;
     internal TextBlock PlaceholderBannerTextForTests => PlaceholderBannerText;
     internal ScrollViewer BannerScrollViewerForTests => BannerScrollViewer;
+    internal ScrollViewer EarOverlapScrollViewerForTests => EarOverlapScrollViewer;
+    internal Grid TableFrameContainerForTests => TableFrameContainer;
     internal Border StatusGuidanceBannerForTests => StatusGuidanceBanner;
     internal TextBlock StatusGuidanceTextForTests => StatusGuidanceText;
     internal Button PreviewMeterButtonForTests => PreviewMeterButton;
@@ -400,8 +403,9 @@ public partial class MainWindow : Window
         SetIconButtonContent(StopAllButton, Icons.StopSquare, "すべて停止", filled: true);
         SetIconButtonContent(StopSendButton, Icons.StopSquare, "送信を停止", filled: true);
         SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
-        SetIconButtonContent(StartCheckButton, Icons.Headphones, "自分の耳で確認", filled: false);
-        AutomationProperties.SetName(StartCheckButton, "自分の耳で確認");
+        SetIconButtonContent(StartCheckButton, Icons.Headphones, "モニター出力で確認", filled: false);
+        AutomationProperties.SetName(StartCheckButton, "モニター出力で確認");
+        PopulateEarOverlapAdvisoryText(EarOverlapBannerText);
         SetIconButtonContent(PreviewMeterButton, Icons.StatusPreview, "入力メーターを開始", filled: false);
         AutomationProperties.SetName(PreviewMeterButton, "入力メーターを開始");
         lastPreviewButtonIsStop = false;
@@ -599,7 +603,8 @@ public partial class MainWindow : Window
         double headerH = HeaderBar.ActualHeight > 0 ? HeaderBar.ActualHeight : HeaderBar.DesiredSize.Height;
         double footerH = FooterBar.ActualHeight > 0 ? FooterBar.ActualHeight : FooterBar.DesiredSize.Height;
         double available = Math.Max(120.0, totalH - headerH - footerH);
-        BannerScrollViewer.MaxHeight = Math.Max(60.0, available * 0.5);
+        BannerScrollViewer.MaxHeight = Math.Max(60.0, available * 0.45);
+        EarOverlapScrollViewer.MaxHeight = Math.Max(56.0, available * 0.25);
     }
 
     private void UpdateTableCornerClip()
@@ -759,11 +764,11 @@ public partial class MainWindow : Window
         const string baseText = "入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。";
         DestinationSnapshot? ear = snap.Destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
         if (ear is null)
-            return $"{baseText}聴くには［＋送り先］で『自分の耳』を選んでください。";
+            return $"{baseText}聴くには［＋送り先］で『モニター出力』を選んでください。";
         if (!ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
-            return $"{baseText}『自分の耳』の列で［選び直す］から機器を選んでください。";
+            return $"{baseText}『モニター出力』の列で［選び直す］から機器を選んでください。";
         if (ear.ColumnMuted)
-            return $"{baseText}『自分の耳』の列がミュート中です。聴くにはミュートを解除してください。";
+            return $"{baseText}『モニター出力』の列がミュート中です。聴くにはミュートを解除してください。";
         return baseText;
     }
 
@@ -775,7 +780,7 @@ public partial class MainWindow : Window
     private string BuildStopSendDescription() =>
         isDemoMode
             ? "確認中の表示に戻ります。実際の音は出ません。"
-            : "自分の耳には引き続き聞こえます";
+            : "モニター出力には引き続き聞こえます";
 
     private const string UnconfirmedInputsGuidance =
         "入力の終了を確認できません。解消しない場合はこのミキサーを終了してください";
@@ -801,14 +806,14 @@ public partial class MainWindow : Window
                         : snap.Mode switch
                         {
                             AppMode.Error => $"{demoPrefix}エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
-                            AppMode.Preview => $"{demoPrefix}音量だけを表示しています。自分の耳にも相手にも送りません。",
+                            AppMode.Preview => $"{demoPrefix}音量だけを表示しています。モニター出力にも相手にも送りません。",
                             AppMode.Checking => $"{demoPrefix}確認中の表示を試しています（相手へは送っていません）。",
                             AppMode.Sending => $"{demoPrefix}仮想マイクごとの状態を列で確認してください。送信を止めても確認中の表示は続きます。",
                             _ => snap.HasUnconfirmedInputs
                                 ? $"{demoPrefix}{UnconfirmedInputsGuidance}。"
                                 : hasCapturableSource
-                                    ? $"{demoPrefix}［入力メーターを開始］で音量表示を、［自分の耳で確認］や［送信を開始］で各状態の表示を試せます。"
-                                    : $"{demoPrefix}［入力メーターを開始］、［自分の耳で確認］、［送信を開始］の表示を試せます。［＋音源］で音源を追加するか、行で選び直してください。"
+                                    ? $"{demoPrefix}［入力メーターを開始］で音量表示を、［モニター出力で確認］や［送信を開始］で各状態の表示を試せます。"
+                                    : $"{demoPrefix}［入力メーターを開始］、［モニター出力で確認］、［送信を開始］の表示を試せます。［＋音源］で音源を追加するか、行で選び直してください。"
                         };
 
             if (snap.HasUnconfirmedInputs && !guidance.Contains(UnconfirmedInputsGuidance, StringComparison.Ordinal))
@@ -827,16 +832,16 @@ public partial class MainWindow : Window
                         : snap.Mode switch
                         {
                             AppMode.Error => "エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
-                            AppMode.Preview => "音量だけを表示しています。自分の耳にも相手にも送りません。",
-                            AppMode.Checking => "入力の音量と『自分の耳』に流す音を確認できます。相手へは送っていません。",
-                            AppMode.Sending => "仮想マイクごとの状態を列で確認してください。送信を止めても入力と自分の耳は続きます。",
+                            AppMode.Preview => "音量だけを表示しています。モニター出力にも相手にも送りません。",
+                            AppMode.Checking => "入力の音量と『モニター出力』に流す音を確認できます。相手へは送っていません。",
+                            AppMode.Sending => "仮想マイクごとの状態を列で確認してください。送信を止めても入力とモニター出力は続きます。",
                             _ => snap.HasUnconfirmedInputs
                                 ? $"{UnconfirmedInputsGuidance}。"
                                 : hasCapturableSource
                                     ? (hasCapturableMic
-                                        ? "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。マイクを使用します。Windowsに使用中と表示されることがあります。"
-                                        : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。")
-                                    : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください。［＋音源］で音源を追加するか、行で選び直してください。"
+                                        ? "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［モニター出力で確認］を押してください。マイクを使用します。Windowsに使用中と表示されることがあります。"
+                                        : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［モニター出力で確認］を押してください。")
+                                    : "音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［モニター出力で確認］を押してください。［＋音源］で音源を追加するか、行で選び直してください。"
                         };
 
             if (snap.HasUnconfirmedInputs && !guidance.Contains(UnconfirmedInputsGuidance, StringComparison.Ordinal))
@@ -970,10 +975,10 @@ public partial class MainWindow : Window
 
         bool wasEarOverlapVisible = EarOverlapBanner.Visibility == Visibility.Visible;
         bool showEarOverlap = hearingAppInEar && !earOverlapDismissedForCurrentSession;
+        EarOverlapScrollViewer.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
         EarOverlapBanner.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
         if (showEarOverlap)
         {
-            EarOverlapBannerText.Text = DestinationValidator.EarOverlapAdvisoryText;
             AutomationProperties.SetName(EarOverlapBannerText, DestinationValidator.EarOverlapAdvisoryText);
             UpdateVolumeMixerLaunchErrorUi();
             if (!wasEarOverlapVisible)
@@ -1827,9 +1832,8 @@ public partial class MainWindow : Window
 
             if (showEarSection)
             {
-                AddOverlaySectionHeader("再生機器（自分の耳）");
+                AddOverlaySectionHeader("再生機器（モニター出力）");
                 Border advisory = CreateOverlayEarOverlapAdvisoryBanner(
-                    DestinationValidator.EarOverlapAdvisoryText,
                     out TextBlock advisoryText,
                     out Button openVolumeMixerBtn,
                     out TextBlock launchErrorText);
@@ -1905,21 +1909,69 @@ public partial class MainWindow : Window
         return border;
     }
 
+    internal static void PopulateEarOverlapAdvisoryText(TextBlock textBlock)
+    {
+        textBlock.Inlines.Clear();
+        textBlock.Inlines.Add(new Run(DestinationValidator.EarOverlapAdvisoryPrefix));
+
+        var path = new System.Windows.Shapes.Path
+        {
+            Data = Icons.Headphones,
+            Stretch = Stretch.None,
+            StrokeThickness = 1.8,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            IsHitTestVisible = false
+        };
+        path.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(TextBlock.Foreground))
+        {
+            Source = textBlock
+        });
+
+        var icon = new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(2, 0, 2, 0),
+            IsHitTestVisible = false,
+            Child = new Canvas
+            {
+                Width = 24,
+                Height = 24,
+                Children = { path }
+            }
+        };
+        var sizeBinding = new System.Windows.Data.Binding(nameof(TextBlock.FontSize))
+        {
+            Source = textBlock
+        };
+        icon.SetBinding(FrameworkElement.WidthProperty, sizeBinding);
+        icon.SetBinding(FrameworkElement.HeightProperty, sizeBinding);
+        AutomationProperties.SetName(icon, "リスニングボタン");
+        textBlock.Inlines.Add(new InlineUIContainer(icon)
+        {
+            BaselineAlignment = BaselineAlignment.Center
+        });
+
+        textBlock.Inlines.Add(new Run(DestinationValidator.EarOverlapAdvisorySuffix));
+        AutomationProperties.SetName(textBlock, DestinationValidator.EarOverlapAdvisoryText);
+    }
+
     private Border CreateOverlayEarOverlapAdvisoryBanner(
-        string message,
         out TextBlock textBlock,
         out Button openButton,
         out TextBlock errorTextBlock)
     {
         var text = new TextBlock
         {
-            Text = message,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap
         };
         text.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
         text.SetResourceReference(TextBlock.ForegroundProperty, "BannerFgBrush");
-        AutomationProperties.SetName(text, message);
+        PopulateEarOverlapAdvisoryText(text);
         textBlock = text;
 
         var button = new Button

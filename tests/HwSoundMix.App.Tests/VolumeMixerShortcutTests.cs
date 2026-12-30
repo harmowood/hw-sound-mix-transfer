@@ -374,17 +374,17 @@ public sealed class VolumeMixerShortcutTests
                         host.UpdateLayout();
                     }
 
-                    // 1. Fail on main banner, then scroll BannerScrollViewer away from the error text.
+                    // 1. Fail on main banner, then scroll EarOverlapScrollViewer away from the error text.
                     Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
                     InvokeButton(window, window.OpenVolumeMixerButtonForTests);
                     FlushLayout();
                     Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                    ScrollViewer bannerScroll = window.BannerScrollViewerForTests;
-                    Assert.IsGreaterThan(0.0, bannerScroll.ScrollableHeight, "BannerScrollViewer should be scrollable at 540x420 @ 200% text.");
-                    bannerScroll.ScrollToVerticalOffset(0.0);
+                    ScrollViewer earOverlapScroll = window.EarOverlapScrollViewerForTests;
+                    Assert.IsGreaterThan(0.0, earOverlapScroll.ScrollableHeight, "EarOverlapScrollViewer should be scrollable at 540x420 @ 200% text.");
+                    earOverlapScroll.ScrollToVerticalOffset(0.0);
                     FlushLayout();
-                    double bannerOffsetBefore = bannerScroll.VerticalOffset;
+                    double bannerOffsetBefore = earOverlapScroll.VerticalOffset;
 
                     for (int i = 0; i < 3; i++)
                     {
@@ -392,8 +392,8 @@ public sealed class VolumeMixerShortcutTests
                         FlushLayout();
                     }
 
-                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
-                        "Periodic snapshot refresh must not snap BannerScrollViewer back to error text.");
+                    Assert.AreEqual(bannerOffsetBefore, earOverlapScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap EarOverlapScrollViewer back to error text.");
 
                     // 2. Keep banner visible, open AddDestination overlay, fail inside overlay, scroll overlay away.
                     demo.Controller.OpenAddDestinationOverlay();
@@ -430,8 +430,8 @@ public sealed class VolumeMixerShortcutTests
 
                     Assert.AreEqual(expectedOverlayOffset, overlayScroll.VerticalOffset, 0.5,
                         "Periodic snapshot refresh must not snap overlay ScrollViewer back to error text.");
-                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
-                        "Periodic snapshot refresh must not snap BannerScrollViewer while overlay is open.");
+                    Assert.AreEqual(bannerOffsetBefore, earOverlapScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap EarOverlapScrollViewer while overlay is open.");
 
                     demo.Controller.CloseOverlay();
                     window.ForceApplySnapshotForTests();

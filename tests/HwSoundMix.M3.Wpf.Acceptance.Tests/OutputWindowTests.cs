@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Documents;
 using HwSoundMix.App;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Demo;
@@ -33,8 +34,10 @@ public sealed class OutputWindowTests
             window.ForceApplySnapshotForTests();
             var advisory = window.OverlayEarOverlapAdvisoryTextForTests;
             Assert.IsNotNull(advisory);
-            Assert.Contains("二重", advisory.Text);
-            Assert.AreEqual(advisory.Text, AutomationProperties.GetName(advisory));
+            string advisoryVisible = string.Concat(advisory.Inlines.OfType<Run>().Select(r => r.Text));
+            Assert.Contains("二重", advisoryVisible);
+            Assert.IsTrue(advisory.Inlines.OfType<InlineUIContainer>().Any());
+            Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, AutomationProperties.GetName(advisory));
             ui.CloseOverlay();
             window.ForceApplySnapshotForTests();
             var mic = initial.Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
@@ -49,10 +52,15 @@ public sealed class OutputWindowTests
             apply(checking);
             Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
             var text = window.EarOverlapBannerTextForTests;
-            foreach (string word in new[] { "二重", "［聴］", "ミュート", "相手への音は変わりません" })
-                Assert.Contains(word, text.Text);
-            Assert.AreEqual(text.Text, AutomationProperties.GetName(text));
-            Assert.Contains(text.Text, window.LastPoliteAnnouncementForTests);
+            string bannerVisible = string.Concat(text.Inlines.OfType<Run>().Select(r => r.Text));
+            Assert.IsTrue(text.Inlines.OfType<InlineUIContainer>().Any());
+            Assert.Contains("二重", bannerVisible);
+            Assert.DoesNotContain("［聴］", bannerVisible);
+            string spoken = AutomationProperties.GetName(text);
+            foreach (string word in new[] { "二重", "リスニングボタン", "モニター出力", "ミュート", "相手への音は変わりません" })
+                Assert.Contains(word, spoken);
+            Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, spoken);
+            Assert.Contains(spoken, window.LastPoliteAnnouncementForTests);
 
             void Show(CaptureState state, OutputWaitReason reason, string? message)
             {

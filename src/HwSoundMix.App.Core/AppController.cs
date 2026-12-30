@@ -533,7 +533,7 @@ public sealed partial class AppController : IDisposable
                 if (existingEar is not null)
                 {
                     focus = new FocusTarget(FocusArea.DestinationHeader, existingEar.Id);
-                    notice = "「自分の耳」は1列だけ追加できます。";
+                    notice = "「モニター出力」は1列だけ追加できます。";
                     return new ActionResult(false, notice, existingEar.Id);
                 }
             }
@@ -551,7 +551,7 @@ public sealed partial class AppController : IDisposable
             }
 
             int id = nextRowColId++;
-            string displayName = device.Kind == DestinationKind.Ear ? "自分の耳" : device.Name;
+            string displayName = device.Kind == DestinationKind.Ear ? "モニター出力" : device.Name;
             var entry = new DestinationEntry(id, displayName, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
             if (IsUnavailableLocked(device.Kind, device.Id))
             {

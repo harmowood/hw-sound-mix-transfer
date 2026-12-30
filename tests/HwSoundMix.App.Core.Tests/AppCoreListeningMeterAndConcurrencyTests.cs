@@ -74,7 +74,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         int sA = h.Controller.AddMicrophoneSource(new Microphone("mic-a", "A")).ExistingId!.Value;
         int sB = h.Controller.AddMicrophoneSource(new Microphone("mic-b", "B")).ExistingId!.Value;
         int vmic = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
-        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false)).ExistingId!.Value;
+        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false)).ExistingId!.Value;
 
         // Normal routing: vmic gets A (0.5), B is MUTED on vmic (0.8); ear gets A (0.3).
         h.Controller.SetCellVolume(sA, vmic, 50);
@@ -244,7 +244,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         Assert.IsFalse(h.Controller.ToggleListenCell(s1, v1).Succeeded);
 
         // Add Ear -> listening works
-        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false)).ExistingId!.Value;
+        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false)).ExistingId!.Value;
         h.Controller.WaitForReconcileIdle();
         Assert.IsTrue(h.Controller.ToggleListenCell(s1, v1).Succeeded);
         Assert.IsTrue(h.Controller.GetSnapshot().HeadphoneWarningPending);
@@ -264,7 +264,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         Assert.AreEqual(ListeningKind.None, h.Controller.GetSnapshot().Listening.Kind);
 
         // Reselect Ear -> listen -> StopAll -> restart -> listening stays None!
-        Assert.IsTrue(h.Controller.ReselectDestination(ear, new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false)).Succeeded);
+        Assert.IsTrue(h.Controller.ReselectDestination(ear, new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false)).Succeeded);
         h.Controller.WaitForReconcileIdle();
         Assert.IsTrue(h.Controller.ToggleListenCell(s1, v1).Succeeded);
         h.Controller.StopAll();
@@ -285,7 +285,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.Controller.RemoveDestination(ear);
         Assert.AreEqual(ListeningKind.None, h.Controller.GetSnapshot().Listening.Kind);
 
-        h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false));
+        h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false));
         h.Controller.WaitForReconcileIdle();
         Assert.IsTrue(h.Controller.ToggleListenCell(s2, v1).Succeeded);
         h.Presets.Seed("p", PresetSerializer.Serialize(new PresetData("p", true, [], [], [])));
@@ -707,7 +707,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         int sLoud = h.Controller.AddMicrophoneSource(new Microphone("mic-loud", "Loud")).ExistingId!.Value;
         int sQuiet = h.Controller.AddMicrophoneSource(new Microphone("mic-quiet", "Quiet")).ExistingId!.Value;
         int v1 = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
-        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false)).ExistingId!.Value;
+        int ear = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false)).ExistingId!.Value;
 
         h.Controller.SetCellVolume(sLoud, v1, 200); // loud!
         h.Controller.SetCellVolume(sQuiet, v1, 50); // quiet!
@@ -981,7 +981,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         using var h = new TestHarness();
         int mic = h.Controller.AddMicrophoneSource(new Microphone("mic-1", "マイク")).ExistingId!.Value;
         int v1 = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
-        h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false));
+        h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false));
 
         h.Controller.StartCheck();
         h.Controller.WaitForReconcileIdle();
