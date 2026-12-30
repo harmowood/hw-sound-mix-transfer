@@ -68,13 +68,15 @@ public sealed class UiPolishIssue88Tests
 
                         Flush();
                         Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
-                        Assert.AreEqual(Visibility.Collapsed, window.EarOverlapScrollViewerForTests.Visibility);
+                        Assert.AreEqual(Visibility.Visible, window.EarOverlapScrollViewerForTests.Visibility);
 
                         DestinationHeaderControl destHeader = window.GetDestHeaderForTests(earId)!;
                         SourceHeaderControl srcHeader = window.GetSourceHeaderForTests(appId)!;
                         TableCellControl cell = window.GetCellForTests(appId, earId)!;
 
                         double tableY0 = window.TableFrameContainerForTests.TranslatePoint(new Point(0, 0), host).Y;
+                        double tableH0 = window.TableFrameContainerForTests.ActualHeight;
+                        double slotH0 = window.EarOverlapScrollViewerForTests.ActualHeight;
                         double destY0 = destHeader.TranslatePoint(new Point(0, 0), host).Y;
                         double srcY0 = srcHeader.TranslatePoint(new Point(0, 0), host).Y;
                         double cellY0 = cell.TranslatePoint(new Point(0, 0), host).Y;
@@ -89,6 +91,8 @@ public sealed class UiPolishIssue88Tests
                         Assert.AreEqual(Visibility.Visible, window.EarOverlapScrollViewerForTests.Visibility);
 
                         Assert.AreEqual(tableY0, window.TableFrameContainerForTests.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Table Y shifted on show (scale={textScale}).");
+                        Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01, $"Table height shifted on show (scale={textScale}).");
+                        Assert.AreEqual(slotH0, window.EarOverlapScrollViewerForTests.ActualHeight, 0.01, $"EarOverlap slot height shifted on show (scale={textScale}).");
                         Assert.AreEqual(destY0, destHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"DestHeader Y shifted on show (scale={textScale}).");
                         Assert.AreEqual(srcY0, srcHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"SourceHeader Y shifted on show (scale={textScale}).");
                         Assert.AreEqual(cellY0, cell.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Cell Y shifted on show (scale={textScale}).");
@@ -101,19 +105,23 @@ public sealed class UiPolishIssue88Tests
                         Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
                         Assert.AreEqual(tableY0, window.TableFrameContainerForTests.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Table Y shifted on launch error (scale={textScale}).");
+                        Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01, $"Table height shifted on launch error (scale={textScale}).");
+                        Assert.AreEqual(slotH0, window.EarOverlapScrollViewerForTests.ActualHeight, 0.01, $"EarOverlap slot height shifted on launch error (scale={textScale}).");
                         Assert.AreEqual(destY0, destHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"DestHeader Y shifted on launch error (scale={textScale}).");
                         Assert.AreEqual(srcY0, srcHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"SourceHeader Y shifted on launch error (scale={textScale}).");
                         Assert.AreEqual(cellY0, cell.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Cell Y shifted on launch error (scale={textScale}).");
                         Assert.AreEqual(muteBtnY0, cell.MuteButton.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Mute button Y shifted on launch error (scale={textScale}).");
                         Assert.AreEqual(listenBtnY0, cell.ListenButton.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Listen button Y shifted on launch error (scale={textScale}).");
 
-                        // 3. Dismiss EarOverlapBanner -> Y remains identical.
+                        // 3. Dismiss EarOverlapBanner -> Y and heights remain identical.
                         InvokeButton(window, window.DismissEarOverlapButtonForTests);
                         Flush();
                         Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
-                        Assert.AreEqual(Visibility.Collapsed, window.EarOverlapScrollViewerForTests.Visibility);
+                        Assert.AreEqual(Visibility.Visible, window.EarOverlapScrollViewerForTests.Visibility);
 
                         Assert.AreEqual(tableY0, window.TableFrameContainerForTests.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Table Y shifted on dismiss (scale={textScale}).");
+                        Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01, $"Table height shifted on dismiss (scale={textScale}).");
+                        Assert.AreEqual(slotH0, window.EarOverlapScrollViewerForTests.ActualHeight, 0.01, $"EarOverlap slot height shifted on dismiss (scale={textScale}).");
                         Assert.AreEqual(cellY0, cell.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Cell Y shifted on dismiss (scale={textScale}).");
                         Assert.AreEqual(muteBtnY0, cell.MuteButton.TranslatePoint(new Point(0, 0), host).Y, 0.01, $"Mute button Y shifted on dismiss (scale={textScale}).");
                     });
@@ -124,6 +132,118 @@ public sealed class UiPolishIssue88Tests
                     SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000);
                     window.Close();
                 }
+            }
+        });
+    }
+
+    [TestMethod]
+    public void EarOverlapBanner_ScrolledToBottom_ToggleAndErrorDisplay_DoesNotShiftBottomRowOrViewportHeight()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            // Add extra app sources so the mixer table has a clear vertical scrollbar at 1280x780.
+            for (int i = 0; i < 8; i++)
+            {
+                demo.Controller.AddAppSource(new HwSoundMix.Capture.PlayingApp(
+                    new HwSoundMix.Capture.ProcessKey(9000 + i, 1000 + i),
+                    $"ExtraApp{i}.exe"));
+            }
+
+            var window = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                systemSettingsLauncher: new FailingSettingsLauncher());
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            try
+            {
+                AppSnapshot initial = demo.Controller.GetSnapshot();
+                int earId = initial.Destinations.First(d => d.Kind == DestinationKind.Ear).Id;
+                int bottomAppId = initial.Sources.Last(s => s.Kind == SourceKind.App).Id;
+
+                foreach (SourceSnapshot src in initial.Sources.Where(s => s.Kind == SourceKind.App))
+                    demo.Controller.SetCellMute(src.Id, earId, true);
+
+                demo.Controller.StartCheck();
+                Assert.IsTrue(SpinWait.SpinUntil(
+                    () => demo.Controller.GetSnapshot().Mode == AppMode.Checking && !demo.Controller.GetSnapshot().IsStarting,
+                    5_000));
+                window.ForceApplySnapshotForTests();
+
+                StaTestRunner.RunInOffscreenHost(window, 1280, 780, (host, _) =>
+                {
+                    void Flush()
+                    {
+                        host.UpdateLayout();
+                        StaTestRunner.PumpDispatcher();
+                        host.UpdateLayout();
+                    }
+
+                    Flush();
+                    ScrollViewer bodyScroll = window.BodyScrollViewerForTests;
+                    Assert.IsGreaterThan(0.0, bodyScroll.ScrollableHeight, "Table must be vertically scrollable for bottom-row test.");
+
+                    // Scroll mixer table all the way to the bottom.
+                    bodyScroll.ScrollToBottom();
+                    Flush();
+                    Assert.IsGreaterThan(0.0, bodyScroll.VerticalOffset);
+
+                    SourceHeaderControl bottomSrcHeader = window.GetSourceHeaderForTests(bottomAppId)!;
+                    TableCellControl bottomCell = window.GetCellForTests(bottomAppId, earId)!;
+
+                    double viewportH0 = bodyScroll.ViewportHeight;
+                    double scrollOffset0 = bodyScroll.VerticalOffset;
+                    double tableH0 = window.TableFrameContainerForTests.ActualHeight;
+                    double bottomSrcY0 = bottomSrcHeader.TranslatePoint(new Point(0, 0), host).Y;
+                    double bottomCellY0 = bottomCell.TranslatePoint(new Point(0, 0), host).Y;
+                    double bottomMuteY0 = bottomCell.MuteButton.TranslatePoint(new Point(0, 0), host).Y;
+                    double bottomListenY0 = bottomCell.ListenButton.TranslatePoint(new Point(0, 0), host).Y;
+
+                    // 1. Show EarOverlapBanner -> bottom row and viewport height must not move.
+                    demo.Controller.SetCellMute(bottomAppId, earId, false);
+                    window.ForceApplySnapshotForTests();
+                    Flush();
+                    Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                    Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01);
+                    Assert.AreEqual(viewportH0, bodyScroll.ViewportHeight, 0.01);
+                    Assert.AreEqual(scrollOffset0, bodyScroll.VerticalOffset, 0.01);
+                    Assert.AreEqual(bottomSrcY0, bottomSrcHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomCellY0, bottomCell.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomMuteY0, bottomCell.MuteButton.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomListenY0, bottomCell.ListenButton.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+
+                    // 2. Show launch error inside EarOverlapBanner -> still zero shift.
+                    InvokeButton(window, window.OpenVolumeMixerButtonForTests);
+                    Flush();
+                    Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
+                    Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01);
+                    Assert.AreEqual(viewportH0, bodyScroll.ViewportHeight, 0.01);
+                    Assert.AreEqual(scrollOffset0, bodyScroll.VerticalOffset, 0.01);
+                    Assert.AreEqual(bottomCellY0, bottomCell.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomMuteY0, bottomCell.MuteButton.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+
+                    // 3. Dismiss EarOverlapBanner -> bottom row must not jump down.
+                    InvokeButton(window, window.DismissEarOverlapButtonForTests);
+                    Flush();
+                    Assert.AreEqual(Visibility.Collapsed, window.EarOverlapBannerForTests.Visibility);
+                    Assert.AreEqual(tableH0, window.TableFrameContainerForTests.ActualHeight, 0.01);
+                    Assert.AreEqual(viewportH0, bodyScroll.ViewportHeight, 0.01);
+                    Assert.AreEqual(scrollOffset0, bodyScroll.VerticalOffset, 0.01);
+                    Assert.AreEqual(bottomSrcY0, bottomSrcHeader.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomCellY0, bottomCell.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomMuteY0, bottomCell.MuteButton.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                    Assert.AreEqual(bottomListenY0, bottomCell.ListenButton.TranslatePoint(new Point(0, 0), host).Y, 0.01);
+                });
+            }
+            finally
+            {
+                demo.Controller.StopAll();
+                SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000);
+                window.Close();
             }
         });
     }

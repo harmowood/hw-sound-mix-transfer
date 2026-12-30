@@ -1,6 +1,6 @@
 # M2　2本目の仮想マイク
 
-[開発計画](../development-plan.md) · [受け渡し仕様](m1-mic-interface.md) · [自分の耳と仮想マイクへの出力](m3-output.md) · [導入と復元](../../driver/virtual-mic/INSTALL.md) · [Issue #58](https://github.com/harmowood/hw-sound-mix-transfer/issues/58) · 2026-12-31 設計案 第2版（初版 `f6b6d7f`、基準 `6befd9f`）
+[開発計画](../development-plan.md) · [受け渡し仕様](m1-mic-interface.md) · [モニター出力と仮想マイクへの出力](m3-output.md) · [導入と復元](../../driver/virtual-mic/INSTALL.md) · [Issue #58](https://github.com/harmowood/hw-sound-mix-transfer/issues/58) · 2026-12-31 設計案 第2版（初版 `f6b6d7f`、基準 `6befd9f`）
 
 **状態**　設計のみ。未実装、実機未確認。1本ごとの形式、命令、検査、待ち行列の動作は[M1の受け渡し仕様](m1-mic-interface.md)（版1）のまま変えない。
 

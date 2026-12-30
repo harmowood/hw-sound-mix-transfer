@@ -1,6 +1,6 @@
 # M4　5アプリと物理マイク1本への拡張
 
-[開発計画](../development-plan.md) · [音の取得](m2-capture.md) · [送り先ごとのミックス](m2-mixer.md) · [自分の耳と仮想マイクへの出力](m3-output.md) · [Issue #17](https://github.com/harmowood/hw-sound-mix-transfer/issues/17) · 2026-12-29 設計案 初版
+[開発計画](../development-plan.md) · [音の取得](m2-capture.md) · [送り先ごとのミックス](m2-mixer.md) · [モニター出力と仮想マイクへの出力](m3-output.md) · [Issue #17](https://github.com/harmowood/hw-sound-mix-transfer/issues/17) · 2026-12-29 設計案 初版
 
 **未実装・実機未確認。** 実装と実機検証は [#55](https://github.com/harmowood/hw-sound-mix-transfer/issues/55) と [#56](https://github.com/harmowood/hw-sound-mix-transfer/issues/56)（および複数仮想マイクが必要な構成では [#58](https://github.com/harmowood/hw-sound-mix-transfer/issues/58)）の完了後に進める。今回は設計だけとし、別会社のレビュー後に実装へ移る。
 

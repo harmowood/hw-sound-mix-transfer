@@ -149,17 +149,21 @@ public sealed class VolumeMixerShortcutTests
                 Assert.AreEqual("Windowsの音量ミキサーを開く", AutomationProperties.GetName(window.OpenVolumeMixerButtonForTests));
                 Assert.AreEqual(Visibility.Collapsed, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                // 2. Tab order includes OpenVolumeMixerButton right before DismissEarOverlapButton.
+                // 2. Tab order follows visual layout: Table -> OpenVolumeMixerButton -> DismissEarOverlapButton (and reverse).
                 AppSnapshot snap = demo.Controller.GetSnapshot();
                 TableCellControl cell = window.GetCellForTests(appId, earId)!;
-                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap));
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: false, snap));
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
                 Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: true, snap));
                 Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
 
-                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
-                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: true, snap));
+                Assert.AreNotSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+                Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 // 3. UIA Invoke triggers ms-settings:apps-volume and shows no error on success.
                 InvokeButton(window, window.OpenVolumeMixerButtonForTests);

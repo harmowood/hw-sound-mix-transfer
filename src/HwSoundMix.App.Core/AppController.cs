@@ -1490,7 +1490,10 @@ public sealed partial class AppController : IDisposable
                     : DestinationTarget.Unassigned(pd.Kind, pd.DeviceId);
 
                 int? targetAppId = pd.TargetAppSourceIndex is int idx ? newSourceIds[idx] : null;
-                var entry = new DestinationEntry(id, pd.Name, target)
+                string destName = pd.Kind == DestinationKind.Ear && string.Equals(pd.Name, "自分の耳", StringComparison.Ordinal)
+                    ? "モニター出力"
+                    : pd.Name;
+                var entry = new DestinationEntry(id, destName, target)
                 {
                     ColumnMuted = pd.ColumnMuted,
                     TargetAppSourceId = targetAppId

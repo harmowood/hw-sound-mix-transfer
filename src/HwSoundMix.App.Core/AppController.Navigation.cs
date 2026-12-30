@@ -1361,7 +1361,7 @@ public sealed partial class AppController
             needsAudioCheckWarning,
             autoReduce,
             anyPlaceholder,
-            anyPlaceholder ? "仮の送り先を使用中（相手へも耳へも実際には音が出ません）" : null,
+            anyPlaceholder ? "仮の送り先を使用中（相手へもモニター出力へも実際には音が出ません）" : null,
             sourceSnaps,
             destSnaps,
             cellSnaps,

@@ -1982,16 +1982,24 @@ public sealed class MainWindowTests
                 Assert.Contains("受け手で仮想マイクを選んでください", announced, "WaitingForCapture must not be dropped.");
                 Assert.Contains(DestinationValidator.EarOverlapAdvisoryText, announced, "Ear overlap advisory must not be dropped.");
 
-                // Fix 1: Keyboard Tab / Shift+Tab reaches DismissEarOverlapButton and invoking it closes the banner!
+                // Fix 1: Keyboard Tab / Shift+Tab follows visual order: Table <-> OpenVolumeMixerButton <-> DismissEarOverlapButton <-> Footer!
                 AppSnapshot snap = controller.GetSnapshot();
                 TableCellControl cell = window.GetCellForTests(appId, vmicId)!;
-                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap),
-                    "Shift+Tab from table should move to top bar / DismissEarOverlapButton.");
-                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
-                    "Shift+Tab from table must land on DismissEarOverlapButton when EarOverlapBanner is visible.");
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: false, snap),
+                    "Tab from table should move to below-table OpenVolumeMixerButton.");
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests,
+                    "Tab from table must land on OpenVolumeMixerButton when EarOverlapBanner is visible.");
 
-                // Forward Tab from DismissEarOverlapButton moves into the table.
-                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: false, snap));
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
+                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
+                    "Tab from OpenVolumeMixerButton must land on DismissEarOverlapButton.");
+
+                // Reverse Shift+Tab: DismissEarOverlapButton -> OpenVolumeMixerButton -> Table.
+                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: true, snap));
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: true, snap));
+                Assert.AreNotSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
                 Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 // Keyboard / UIA Invoke on DismissEarOverlapButton closes the banner (ButtonAutomationPeer.Invoke dispatches Click asynchronously).

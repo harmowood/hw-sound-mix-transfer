@@ -1,6 +1,6 @@
 # M4　全体と音源別の録音
 
-[開発計画](../development-plan.md) · [停止と復旧の設計](m3-stop-recovery.md) · [自分の耳と仮想マイクへの出力](m3-output.md) · [Issue #18](https://github.com/harmowood/hw-sound-mix-transfer/issues/18) · 2026-12-29 設計案 初版
+[開発計画](../development-plan.md) · [停止と復旧の設計](m3-stop-recovery.md) · [モニター出力と仮想マイクへの出力](m3-output.md) · [Issue #18](https://github.com/harmowood/hw-sound-mix-transfer/issues/18) · 2026-12-29 設計案 初版
 
 **未実装・実機未確認。** 実装と 15 分間の実測は [#17](https://github.com/harmowood/hw-sound-mix-transfer/issues/17)（および #55・#56）の完了後に進める。今回は設計だけとし、別会社のレビュー後に実装へ移る。
 

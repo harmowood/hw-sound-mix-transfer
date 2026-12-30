@@ -468,10 +468,9 @@
                     IsHitTestVisible="False" />
         </Grid>
 
-        <!-- ROW 3: Ear Overlap Advisory Banner (below mixer table so table/buttons never shift vertically) -->
+        <!-- ROW 3: Ear Overlap Advisory Banner (fixed-height slot below mixer table so table/buttons never shift vertically) -->
         <ScrollViewer x:Name="EarOverlapScrollViewer"
                       Grid.Row="3"
-                      Visibility="Collapsed"
                       Margin="16,6,16,0"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"

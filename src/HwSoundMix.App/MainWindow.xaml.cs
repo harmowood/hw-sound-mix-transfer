@@ -100,6 +100,7 @@ public partial class MainWindow : Window
     internal TextBlock PlaceholderBannerTextForTests => PlaceholderBannerText;
     internal ScrollViewer BannerScrollViewerForTests => BannerScrollViewer;
     internal ScrollViewer EarOverlapScrollViewerForTests => EarOverlapScrollViewer;
+    internal ScrollViewer BodyScrollViewerForTests => BodyScrollViewer;
     internal Grid TableFrameContainerForTests => TableFrameContainer;
     internal Border StatusGuidanceBannerForTests => StatusGuidanceBanner;
     internal TextBlock StatusGuidanceTextForTests => StatusGuidanceText;
@@ -604,7 +605,10 @@ public partial class MainWindow : Window
         double footerH = FooterBar.ActualHeight > 0 ? FooterBar.ActualHeight : FooterBar.DesiredSize.Height;
         double available = Math.Max(120.0, totalH - headerH - footerH);
         BannerScrollViewer.MaxHeight = Math.Max(60.0, available * 0.45);
-        EarOverlapScrollViewer.MaxHeight = Math.Max(56.0, available * 0.25);
+        double textScale = TryFindResource("TextScaleFactor") is double ts && ts > 0 ? ts : 1.0;
+        double idealEarOverlapHeight = Math.Round(68.0 * textScale);
+        double maxEarOverlapHeight = Math.Max(56.0, Math.Floor(available * 0.22));
+        EarOverlapScrollViewer.Height = Math.Min(idealEarOverlapHeight, maxEarOverlapHeight);
     }
 
     private void UpdateTableCornerClip()
@@ -975,7 +979,6 @@ public partial class MainWindow : Window
 
         bool wasEarOverlapVisible = EarOverlapBanner.Visibility == Visibility.Visible;
         bool showEarOverlap = hearingAppInEar && !earOverlapDismissedForCurrentSession;
-        EarOverlapScrollViewer.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
         EarOverlapBanner.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
         if (showEarOverlap)
         {
@@ -3352,6 +3355,12 @@ public partial class MainWindow : Window
         }
         if (HeadphoneBanner.Visibility == Visibility.Visible && DismissHeadphoneButton.IsEnabled)
             list.Add(DismissHeadphoneButton);
+        return list;
+    }
+
+    private List<UIElement> GetEnabledFooterTabControls()
+    {
+        var list = new List<UIElement>();
         if (EarOverlapBanner.Visibility == Visibility.Visible)
         {
             if (OpenVolumeMixerButton.IsEnabled)
@@ -3359,12 +3368,6 @@ public partial class MainWindow : Window
             if (DismissEarOverlapButton.IsEnabled)
                 list.Add(DismissEarOverlapButton);
         }
-        return list;
-    }
-
-    private List<UIElement> GetEnabledFooterTabControls()
-    {
-        var list = new List<UIElement>();
         if (RetryPowerRegisterButton.Visibility == Visibility.Visible && RetryPowerRegisterButton.IsEnabled)
             list.Add(RetryPowerRegisterButton);
         if (UndoButton.Visibility == Visibility.Visible && UndoButton.IsEnabled)

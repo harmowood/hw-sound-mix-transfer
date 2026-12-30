@@ -2181,7 +2181,7 @@ public sealed class StopRecoveryTests
         Assert.IsTrue(normal.Destinations[0].Target.IsAssigned);
         Assert.IsFalse(normal.Destinations[0].ColumnMuted);
         Assert.AreEqual(normal.Sources[1].Id, normal.Destinations[0].TargetAppSourceId);
-        Assert.AreEqual("自分の耳", normal.Destinations[1].Name);
+        Assert.AreEqual("モニター出力", normal.Destinations[1].Name);
         Assert.IsTrue(normal.Destinations[1].Target.IsAssigned);
         Assert.IsTrue(normal.Destinations[1].ColumnMuted);
         Assert.IsNull(normal.Destinations[1].TargetAppSourceId);
