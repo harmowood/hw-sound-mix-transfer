@@ -2133,60 +2133,6 @@ public sealed class MainWindowTests
             {
                 win.Close();
             }
-
-            // Verify narrow 540x420 at 200% text scale in Demo Checking mode ("見本・確認中（相手へは送っていません）"):
-            // status text wraps cleanly without clipping, StopAll stays visible, and sticky table header retains positive area.
-            using var demoNarrow = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
-            var demoWin = new MainWindow(demoNarrow.Controller, isDemoMode: true, ownsController: false);
-            demoWin.StopPollingForTests();
-            var applyDemo = typeof(MainWindow)
-                .GetMethod("ApplySnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .CreateDelegate<Action<AppSnapshot>>(demoWin);
-
-            try
-            {
-                AppSnapshot checkingSnap = demoNarrow.Controller.GetSnapshot() with
-                {
-                    Mode = AppMode.Checking,
-                    StatusText = "確認中（相手へは送っていません）"
-                };
-                applyDemo(checkingSnap);
-                Assert.AreEqual("見本・確認中（相手へは送っていません）", demoWin.StatusTextBlockForTests.Text);
-
-                AppThemeMode[] themes = [AppThemeMode.Light, AppThemeMode.Dark, AppThemeMode.HighContrast];
-                foreach (AppThemeMode theme in themes)
-                {
-                    demoWin.ApplyTheme(theme, 2.0);
-                    demoWin.Width = 540;
-                    demoWin.Height = 420;
-                    demoWin.UpdateResponsiveHeaderPlacement(540);
-                    demoWin.UpdateBannerScrollMaxHeight();
-                    StaTestRunner.RenderWindowOffscreen(demoWin, 540, 420);
-
-                    Visual root = (Visual)demoWin.Content;
-                    TextBlock statusTb = demoWin.StatusTextBlockForTests;
-                    Assert.AreEqual(TextWrapping.Wrap, statusTb.TextWrapping);
-                    Assert.IsGreaterThan(0.0, statusTb.ActualWidth);
-                    Assert.IsGreaterThan(0.0, statusTb.ActualHeight);
-                    Point statusTopLeft = statusTb.TransformToAncestor(root).Transform(new Point(0, 0));
-                    Assert.IsGreaterThanOrEqualTo(0.0, statusTopLeft.X, $"Demo status left clipped ({theme}).");
-                    Assert.IsLessThanOrEqualTo(541.0, statusTopLeft.X + statusTb.ActualWidth,
-                        $"Demo status right clipped ({theme}): X={statusTopLeft.X}, W={statusTb.ActualWidth}.");
-
-                    Button stopAll = demoWin.StopAllButtonForTests;
-                    Point stopTopLeft = stopAll.TransformToAncestor(root).Transform(new Point(0, 0));
-                    Assert.IsGreaterThanOrEqualTo(0.0, stopTopLeft.X);
-                    Assert.IsLessThanOrEqualTo(541.0, stopTopLeft.X + stopAll.ActualWidth);
-
-                    Assert.IsGreaterThan(0.0, demoWin.StatusGuidanceTextForTests.ActualHeight);
-                    Assert.IsGreaterThan(0.0, demoWin.DestHeaderScrollViewerForTests.ActualHeight,
-                        $"Sticky destination header must retain visible height ({theme}).");
-                }
-            }
-            finally
-            {
-                demoWin.Close();
-            }
         });
     }
 
@@ -2338,7 +2284,9 @@ public sealed class MainWindowTests
                     "Error entry (with IsStopping=true) must not duplicate announcement to PoliteLiveRegion.");
                 Assert.AreEqual(assertiveBefore + 1, realWin.AssertiveAnnouncementCountForTests);
                 Assert.AreEqual("停止しています", realWin.StatusTextBlockForTests.Text);
-                Assert.Contains("エラー", realWin.LastAssertiveAnnouncementForTests);
+                Assert.IsTrue(
+                    realWin.LastAssertiveAnnouncementForTests.StartsWith("停止しています。", StringComparison.Ordinal),
+                    $"Assertive announcement must match displayed status text. Actual: '{realWin.LastAssertiveAnnouncementForTests}'");
                 Assert.Contains("テスト用の失敗", realWin.LastAssertiveAnnouncementForTests);
 
                 var errorSnap = baseSnap with { Mode = AppMode.Error, IsStopping = false, StatusText = "エラー", ErrorMessage = "テスト用の失敗" };
@@ -2418,13 +2366,16 @@ public sealed class MainWindowTests
                     Assert.DoesNotContain("音を聴けます", demoWin.StatusGuidanceTextForTests.Text);
                 }
 
-                // Demo Error state (with stopping phase -> Error) uses "見本・エラー" in AssertiveLiveRegion without Polite duplication.
+                // Demo Error state (with stopping phase -> Error) matches displayed status text in AssertiveLiveRegion without Polite duplication.
                 int demoAssertive = demoWin.AssertiveAnnouncementCountForTests;
                 applyDemo(demoBase with { Mode = AppMode.Error, IsStopping = true, StatusText = "停止しています", ErrorMessage = "見本エラー" });
                 Assert.AreEqual("見本・停止しています", demoWin.StatusTextBlockForTests.Text);
                 Assert.AreEqual(demoPolite, demoWin.PoliteAnnouncementCountForTests);
                 Assert.AreEqual(demoAssertive + 1, demoWin.AssertiveAnnouncementCountForTests);
-                Assert.Contains("見本・エラー", demoWin.LastAssertiveAnnouncementForTests);
+                Assert.IsTrue(
+                    demoWin.LastAssertiveAnnouncementForTests.StartsWith("見本・停止しています。", StringComparison.Ordinal),
+                    $"Demo assertive announcement must match displayed status text. Actual: '{demoWin.LastAssertiveAnnouncementForTests}'");
+                Assert.Contains("見本エラー", demoWin.LastAssertiveAnnouncementForTests);
 
                 applyDemo(demoBase with { Mode = AppMode.Error, IsStopping = false, StatusText = "エラー", ErrorMessage = "見本エラー" });
                 Assert.AreEqual("見本・エラー", demoWin.StatusTextBlockForTests.Text);

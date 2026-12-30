@@ -2011,7 +2011,7 @@ public partial class MainWindow : Window
         // 1. Error entered (Assertive; never duplicated to Polite)
         if (prev.Mode != AppMode.Error && snap.Mode == AppMode.Error)
         {
-            string errorStatus = FormatDisplayStatusText("エラー");
+            string errorStatus = FormatDisplayStatusText(snap.StatusText);
             string detail = snap.ErrorMessage ?? "エラーが発生しました。";
             string msg = detail.StartsWith(errorStatus, StringComparison.Ordinal)
                 ? detail
