@@ -1397,16 +1397,20 @@ public partial class MainWindow : Window
                 overlayPreviewNoticeBanner = null;
                 overlayPreviewNoticeText = null;
                 lastRenderedOverlay = null;
-                if (EarOverlapBanner.Visibility != Visibility.Visible)
-                {
-                    volumeMixerLaunchErrorNotice = null;
-                    UpdateVolumeMixerLaunchErrorUi();
-                }
+                volumeMixerLaunchErrorNotice = null;
+                UpdateVolumeMixerLaunchErrorUi();
             }
             return false;
         }
 
+        bool wasOverlayVisible = OverlayVeil.Visibility == Visibility.Visible;
+        bool overlayKindChanged = lastRenderedOverlay is not null && lastRenderedOverlay.Kind != ov.Kind;
         OverlayVeil.Visibility = Visibility.Visible;
+        if (!wasOverlayVisible || overlayKindChanged)
+        {
+            volumeMixerLaunchErrorNotice = null;
+            UpdateVolumeMixerLaunchErrorUi();
+        }
 
         bool overlayChanged = lastRenderedOverlay is null ||
             lastRenderedOverlay.Kind != ov.Kind ||
@@ -2646,10 +2650,11 @@ public partial class MainWindow : Window
 
     private void OnOpenVolumeMixerClick(object sender, RoutedEventArgs e)
     {
-        OpenVolumeMixer();
+        bool fromOverlay = ReferenceEquals(sender, overlayOpenVolumeMixerButton);
+        OpenVolumeMixer(fromOverlay);
     }
 
-    internal bool OpenVolumeMixer()
+    internal bool OpenVolumeMixer(bool fromOverlay = false)
     {
         SystemSettingsLaunchResult result = systemSettingsLauncher.OpenVolumeMixer();
         if (result.Succeeded)
@@ -2661,6 +2666,10 @@ public partial class MainWindow : Window
 
         volumeMixerLaunchErrorNotice = VolumeMixerOpenFailedMessage;
         UpdateVolumeMixerLaunchErrorUi();
+        if (fromOverlay || overlayEarOverlapErrorText is not null)
+            overlayEarOverlapErrorText?.BringIntoView();
+        else if (EarOverlapBanner.Visibility == Visibility.Visible)
+            EarOverlapLaunchErrorText.BringIntoView();
         RaiseLiveAnnouncement(VolumeMixerOpenFailedMessage, assertive: false);
         return false;
     }
@@ -2669,24 +2678,18 @@ public partial class MainWindow : Window
     {
         bool hasError = !string.IsNullOrEmpty(volumeMixerLaunchErrorNotice);
         string text = volumeMixerLaunchErrorNotice ?? string.Empty;
+        bool showOnOverlay = overlayEarOverlapErrorText is not null;
 
-        EarOverlapLaunchErrorText.Text = text;
-        EarOverlapLaunchErrorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(EarOverlapLaunchErrorText, text);
+        bool showOnBanner = hasError && !showOnOverlay;
+        EarOverlapLaunchErrorText.Text = showOnBanner ? text : string.Empty;
+        EarOverlapLaunchErrorText.Visibility = showOnBanner ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(EarOverlapLaunchErrorText, showOnBanner ? text : string.Empty);
 
         if (overlayEarOverlapErrorText is not null)
         {
-            overlayEarOverlapErrorText.Text = text;
+            overlayEarOverlapErrorText.Text = hasError ? text : string.Empty;
             overlayEarOverlapErrorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetName(overlayEarOverlapErrorText, text);
-        }
-
-        if (hasError)
-        {
-            if (overlayEarOverlapErrorText is not null)
-                overlayEarOverlapErrorText.BringIntoView();
-            else if (EarOverlapBanner.Visibility == Visibility.Visible)
-                EarOverlapLaunchErrorText.BringIntoView();
+            AutomationProperties.SetName(overlayEarOverlapErrorText, hasError ? text : string.Empty);
         }
     }
 

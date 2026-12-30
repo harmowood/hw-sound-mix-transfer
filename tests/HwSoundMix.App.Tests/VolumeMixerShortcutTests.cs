@@ -308,6 +308,234 @@ public sealed class VolumeMixerShortcutTests
         });
     }
 
+    private sealed class MutableDestinationCatalog : IDestinationCatalog
+    {
+        public List<OutputDeviceInfo> VirtualMics { get; } =
+        [
+            new OutputDeviceInfo("test-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: true)
+        ];
+
+        public List<OutputDeviceInfo> Playbacks { get; } =
+        [
+            new OutputDeviceInfo("test-ear-1", "ヘッドホン", DestinationKind.Ear, IsPlaceholder: true)
+        ];
+
+        public IReadOnlyList<OutputDeviceInfo> GetVirtualMics() => VirtualMics.ToArray();
+        public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices() => Playbacks.ToArray();
+    }
+
+    private sealed class InMemoryPresetStore : IPresetStore
+    {
+        private readonly Dictionary<string, string> store = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyList<string> ListNames() => store.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
+        public string? ReadJson(string name) => store.TryGetValue(name, out string? json) ? json : null;
+        public void WriteJsonAtomic(string name, string json) => store[name] = json;
+        public void Delete(string name) => store.Remove(name);
+    }
+
+    [TestMethod]
+    public void VolumeMixerLaunchError_DoesNotSnapScrollBackOnSnapshotRefresh()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var launcher = new RecordingSettingsLauncher
+            {
+                OverrideStarter = _ => throw new Win32Exception(2, "Simulated launch error")
+            };
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            var window = new MainWindow(
+                demo.Controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                systemSettingsLauncher: launcher);
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 2.0);
+
+            try
+            {
+                AppSnapshot initial = demo.Controller.GetSnapshot();
+                int appId = initial.Sources.First(s => s.Kind == SourceKind.App).Id;
+                int earId = initial.Destinations.First(d => d.Kind == DestinationKind.Ear).Id;
+
+                demo.Controller.SetCellMute(appId, earId, false);
+                demo.Controller.StartCheck();
+                Assert.IsTrue(SpinWait.SpinUntil(
+                    () => demo.Controller.GetSnapshot().Mode == AppMode.Checking && !demo.Controller.GetSnapshot().IsStarting,
+                    5_000));
+                window.ForceApplySnapshotForTests();
+
+                StaTestRunner.RunInOffscreenHost(window, 540, 420, (host, relayout) =>
+                {
+                    void FlushLayout()
+                    {
+                        host.UpdateLayout();
+                        StaTestRunner.PumpDispatcher();
+                        host.UpdateLayout();
+                    }
+
+                    // 1. Fail on main banner, then scroll BannerScrollViewer away from the error text.
+                    Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                    InvokeButton(window, window.OpenVolumeMixerButtonForTests);
+                    FlushLayout();
+                    Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
+
+                    ScrollViewer bannerScroll = window.BannerScrollViewerForTests;
+                    Assert.IsGreaterThan(0.0, bannerScroll.ScrollableHeight, "BannerScrollViewer should be scrollable at 540x420 @ 200% text.");
+                    bannerScroll.ScrollToVerticalOffset(0.0);
+                    FlushLayout();
+                    double bannerOffsetBefore = bannerScroll.VerticalOffset;
+
+                    for (int i = 0; i < 3; i++)
+                    {
+                        window.ForceApplySnapshotForTests();
+                        FlushLayout();
+                    }
+
+                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap BannerScrollViewer back to error text.");
+
+                    // 2. Keep banner visible, open AddDestination overlay, fail inside overlay, scroll overlay away.
+                    demo.Controller.OpenAddDestinationOverlay();
+                    Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().Overlay.IsLoading, 5_000));
+                    window.ForceApplySnapshotForTests();
+                    FlushLayout();
+
+                    Button? overlayBtn = window.OverlayOpenVolumeMixerButtonForTests;
+                    Assert.IsNotNull(overlayBtn);
+                    InvokeButton(window, overlayBtn);
+                    FlushLayout();
+                    Assert.IsNotNull(window.OverlayEarOverlapErrorTextForTests);
+                    Assert.AreEqual(Visibility.Visible, window.OverlayEarOverlapErrorTextForTests.Visibility);
+
+                    ScrollViewer? overlayScroll = window.OverlayBodyPanel.Parent as ScrollViewer;
+                    Assert.IsNotNull(overlayScroll);
+                    Assert.IsGreaterThan(0.0, overlayScroll.ScrollableHeight, "Overlay ScrollViewer should be scrollable at 540x420 @ 200% text.");
+
+                    overlayScroll.ScrollToVerticalOffset(0.0);
+                    FlushLayout();
+                    double overlayOffsetBefore = overlayScroll.VerticalOffset;
+
+                    // Scroll to a clearly different offset (bottom) if 0.0 already matched.
+                    double movedTarget = overlayOffsetBefore > 1.0 ? 0.0 : overlayScroll.ScrollableHeight;
+                    overlayScroll.ScrollToVerticalOffset(movedTarget);
+                    FlushLayout();
+                    double expectedOverlayOffset = overlayScroll.VerticalOffset;
+
+                    for (int i = 0; i < 3; i++)
+                    {
+                        window.ForceApplySnapshotForTests();
+                        FlushLayout();
+                    }
+
+                    Assert.AreEqual(expectedOverlayOffset, overlayScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap overlay ScrollViewer back to error text.");
+                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap BannerScrollViewer while overlay is open.");
+
+                    demo.Controller.CloseOverlay();
+                    window.ForceApplySnapshotForTests();
+                });
+            }
+            finally
+            {
+                demo.Controller.StopAll();
+                SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().IsStopping, 5_000);
+                window.Close();
+            }
+        });
+    }
+
+    [TestMethod]
+    public void VolumeMixerLaunchError_ClearsAcrossOverlayOpenClose_PreservesOnOverlayRefresh()
+    {
+        StaTestRunner.Run(() =>
+        {
+            var launcher = new RecordingSettingsLauncher
+            {
+                OverrideStarter = _ => throw new Win32Exception(2, "Simulated launch error")
+            };
+            var destCatalog = new MutableDestinationCatalog();
+            using var controller = new AppController(
+                new DemoCaptureFactory(autoFeedAudio: false),
+                new DemoOutputFactory(),
+                new DemoSourceCatalog(),
+                destCatalog,
+                new InMemoryPresetStore());
+
+            int appId = controller.AddAppSource(new HwSoundMix.Capture.PlayingApp(DemoSourceCatalog.CallAKey, "CallAppA.exe")).ExistingId!.Value;
+            int earId = controller.AddDestination(destCatalog.Playbacks[0]).ExistingId!.Value;
+
+            var window = new MainWindow(
+                controller,
+                isDemoMode: true,
+                ownsController: false,
+                onShutdownRequestedAsync: null,
+                systemSettingsLauncher: launcher);
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 1.0);
+
+            try
+            {
+                controller.SetCellMute(appId, earId, false);
+                controller.StartCheck();
+                Assert.IsTrue(SpinWait.SpinUntil(
+                    () => controller.GetSnapshot().Mode == AppMode.Checking && !controller.GetSnapshot().IsStarting,
+                    5_000));
+                window.ForceApplySnapshotForTests();
+
+                // 1. Fail on main banner -> error visible on banner.
+                Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                InvokeButton(window, window.OpenVolumeMixerButtonForTests);
+                Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
+
+                // 2. Open AddDestination overlay -> previous banner error is cleared (not carried into overlay).
+                controller.OpenAddDestinationOverlay();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !controller.GetSnapshot().Overlay.IsLoading, 5_000));
+                window.ForceApplySnapshotForTests();
+
+                Assert.IsNotNull(window.OverlayEarOverlapErrorTextForTests);
+                Assert.AreEqual(Visibility.Collapsed, window.OverlayEarOverlapErrorTextForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapLaunchErrorTextForTests.Visibility);
+
+                // 3. Fail inside AddDestination overlay -> error visible inside overlay.
+                Button? overlayBtn = window.OverlayOpenVolumeMixerButtonForTests;
+                Assert.IsNotNull(overlayBtn);
+                InvokeButton(window, overlayBtn);
+                Assert.AreEqual(Visibility.Visible, window.OverlayEarOverlapErrorTextForTests.Visibility);
+                Assert.AreEqual(MainWindow.VolumeMixerOpenFailedMessage, window.OverlayEarOverlapErrorTextForTests.Text);
+
+                // 4. Refresh overlay list (rebuild) -> error inside overlay must be preserved.
+                destCatalog.Playbacks.Add(new OutputDeviceInfo(
+                    "test-ear-refreshed",
+                    "更新後のヘッドホン",
+                    DestinationKind.Ear,
+                    IsPlaceholder: true));
+                controller.RefreshOverlay();
+                Assert.IsTrue(SpinWait.SpinUntil(() => !controller.GetSnapshot().Overlay.IsLoading, 5_000));
+                window.ForceApplySnapshotForTests();
+
+                Assert.IsNotNull(window.OverlayEarOverlapErrorTextForTests);
+                Assert.AreEqual(Visibility.Visible, window.OverlayEarOverlapErrorTextForTests.Visibility);
+                Assert.AreEqual(MainWindow.VolumeMixerOpenFailedMessage, window.OverlayEarOverlapErrorTextForTests.Text);
+
+                // 5. Close overlay while main banner is still visible -> error is cleared and does not leak to banner.
+                controller.CloseOverlay();
+                window.ForceApplySnapshotForTests();
+
+                Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
+                Assert.AreEqual(Visibility.Collapsed, window.EarOverlapLaunchErrorTextForTests.Visibility);
+                Assert.AreEqual(string.Empty, window.EarOverlapLaunchErrorTextForTests.Text);
+            }
+            finally
+            {
+                controller.StopAll();
+                SpinWait.SpinUntil(() => !controller.GetSnapshot().IsStopping, 5_000);
+                window.Close();
+            }
+        });
+    }
+
     private static void InvokeButton(MainWindow window, Button button)
     {
         var peer = UIElementAutomationPeer.CreatePeerForElement(button)!;
