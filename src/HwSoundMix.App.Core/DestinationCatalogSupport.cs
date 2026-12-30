@@ -46,20 +46,39 @@ public static class DestinationValidator
     public static bool IsValidVirtualMicId(string? id) =>
         IsValidDeviceId(id) && string.Equals(id, VirtualMicDeviceId, StringComparison.OrdinalIgnoreCase);
 
+    public static bool IsLegacyOrDemoDestinationId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+
+        ReadOnlySpan<char> span = id.AsSpan().Trim();
+        return span.StartsWith("placeholder-", StringComparison.OrdinalIgnoreCase) ||
+               span.StartsWith("demo-", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static OutputDeviceInfo? MatchPresetDestination(
         DestinationKind kind,
         string? savedDeviceId,
         IReadOnlyList<OutputDeviceInfo> candidates)
     {
-        if (!IsValidDeviceId(savedDeviceId) || candidates.Count == 0)
+        if (!IsValidDeviceId(savedDeviceId) ||
+            IsLegacyOrDemoDestinationId(savedDeviceId) ||
+            candidates.Count == 0)
+        {
             return null;
+        }
 
         OutputDeviceInfo? matched = null;
         for (int i = 0; i < candidates.Count; i++)
         {
             OutputDeviceInfo candidate = candidates[i];
-            if (candidate.Kind != kind || !IsValidDeviceId(candidate.Id))
+            if (candidate.Kind != kind ||
+                candidate.IsPlaceholder ||
+                !IsValidDeviceId(candidate.Id) ||
+                IsLegacyOrDemoDestinationId(candidate.Id))
+            {
                 continue;
+            }
 
             if (!string.Equals(candidate.Id, savedDeviceId, StringComparison.OrdinalIgnoreCase))
                 continue;
