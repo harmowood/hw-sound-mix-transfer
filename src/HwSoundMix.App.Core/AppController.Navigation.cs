@@ -726,7 +726,7 @@ public sealed partial class AppController
                     : isUnavailable
                         ? UnavailableMessage(DestinationKind.Ear)
                         : added is not null ? $"「{added.Name}」として使用中"
-                        : earExists ? "「自分の耳」は1列だけ追加できます。"
+                        : earExists ? "「モニター出力」は1列だけ追加できます。"
                         : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
@@ -883,7 +883,7 @@ public sealed partial class AppController
                         : isUnavailable
                             ? UnavailableMessage(DestinationKind.Ear)
                             : added is not null ? $"「{added.Name}」として使用中"
-                            : earExists ? "「自分の耳」は1列だけ追加できます。"
+                            : earExists ? "「モニター出力」は1列だけ追加できます。"
                             : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
             }
@@ -1147,7 +1147,7 @@ public sealed partial class AppController
     {
         if (mode == AppMode.Preview)
         {
-            reason = "聴くには［自分の耳で確認］を押してください";
+            reason = "聴くには［モニター出力で確認］を押してください";
             return false;
         }
 
@@ -1160,7 +1160,7 @@ public sealed partial class AppController
         DestinationEntry? ear = destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
         if (ear is null || !ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
         {
-            reason = "先に「自分の耳」の機器を選んでください。";
+            reason = "先に「モニター出力」の機器を選んでください。";
             return false;
         }
 
@@ -1361,7 +1361,7 @@ public sealed partial class AppController
             needsAudioCheckWarning,
             autoReduce,
             anyPlaceholder,
-            anyPlaceholder ? "仮の送り先を使用中（相手へも耳へも実際には音が出ません）" : null,
+            anyPlaceholder ? "仮の送り先を使用中（相手へもモニター出力へも実際には音が出ません）" : null,
             sourceSnaps,
             destSnaps,
             cellSnaps,

@@ -662,7 +662,7 @@ internal sealed class DestinationHeaderControl : Border
         var parts = new List<string>
         {
             snap.Name,
-            snap.Kind == DestinationKind.Ear ? "自分の耳" : "仮想マイク"
+            snap.Kind == DestinationKind.Ear ? "モニター出力" : "仮想マイク"
         };
         if (snap.ColumnMuted)
             parts.Add("列でミュート中");

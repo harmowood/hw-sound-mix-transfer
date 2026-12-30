@@ -180,10 +180,10 @@ public sealed class MeterTests
         CollectionAssert.AreEqual(new[] { 0, 0, 0 }, rec.Accepted);
         var listenCell = r.Ui.ToggleListenCell(micId, vmicId);
         Assert.IsFalse(listenCell.Succeeded);
-        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenCell.Message);
+        Assert.AreEqual("聴くには［モニター出力で確認］を押してください", listenCell.Message);
         var listenDest = r.Ui.ToggleListenDestination(vmicId);
         Assert.IsFalse(listenDest.Succeeded);
-        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenDest.Message);
+        Assert.AreEqual("聴くには［モニター出力で確認］を押してください", listenDest.Message);
         Assert.IsTrue(r.S.Destinations.All(d => d.Meter == MeterSnapshot.Empty));
 
         // Mute rows/cells -> source meters STILL show -12 dB (+0.25) and -18 dB (-0.125)!

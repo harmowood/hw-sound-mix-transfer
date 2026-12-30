@@ -851,7 +851,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         // R2: Table has only Ear (no virtual mic); StopSend must clear IsStoppingSend.
         using var h = new TestHarness();
         int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
-        h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+        h.Controller.AddDestination(new OutputDeviceInfo("ear", "モニター出力", DestinationKind.Ear, false));
 
         h.Controller.StartSend();
         h.Controller.WaitForReconcileIdle();
@@ -879,7 +879,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
             });
 
             h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
-            h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+            h.Controller.AddDestination(new OutputDeviceInfo("ear", "モニター出力", DestinationKind.Ear, false));
 
             h.Controller.StartSend();
             Assert.IsTrue(ent.Wait(5_000));

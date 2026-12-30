@@ -1934,7 +1934,7 @@ public sealed class StopRecoveryTests
             harness.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
             harness.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
             harness.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
-            harness.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+            harness.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "モニター出力", DestinationKind.Ear, false));
         });
         var ui = h.Controller;
 
@@ -2158,7 +2158,7 @@ public sealed class StopRecoveryTests
         var ui = h.Controller;
         h.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
         h.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
-        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "モニター出力", DestinationKind.Ear, false));
 
         h.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
         h.Presets.Seed("v1-unassigned", PresetV1Fixtures.Unassigned);
@@ -2181,7 +2181,7 @@ public sealed class StopRecoveryTests
         Assert.IsTrue(normal.Destinations[0].Target.IsAssigned);
         Assert.IsFalse(normal.Destinations[0].ColumnMuted);
         Assert.AreEqual(normal.Sources[1].Id, normal.Destinations[0].TargetAppSourceId);
-        Assert.AreEqual("自分の耳", normal.Destinations[1].Name);
+        Assert.AreEqual("モニター出力", normal.Destinations[1].Name);
         Assert.IsTrue(normal.Destinations[1].Target.IsAssigned);
         Assert.IsTrue(normal.Destinations[1].ColumnMuted);
         Assert.IsNull(normal.Destinations[1].TargetAppSourceId);

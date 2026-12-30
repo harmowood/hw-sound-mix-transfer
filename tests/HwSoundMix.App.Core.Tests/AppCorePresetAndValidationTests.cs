@@ -19,7 +19,7 @@ public sealed class AppCorePresetAndValidationTests
         int missingMicId = h.Controller.AddMicrophoneSource(new Microphone("mic-gone", "抜いたマイク")).ExistingId!.Value;
         int appId = h.Controller.AddAppSource(new PlayingApp(new ProcessKey(43210, 999_999), @"C:\Users\secret\App\chat.exe")).ExistingId!.Value;
         int vmicId = h.Controller.AddDestination(new OutputDeviceInfo("vmic-1", "通話Aへ", DestinationKind.VirtualMic, false)).ExistingId!.Value;
-        int earId = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "自分の耳", DestinationKind.Ear, false)).ExistingId!.Value;
+        int earId = h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false)).ExistingId!.Value;
 
         h.Controller.SetAutoReduce(false);
         h.Controller.SetRowMute(missingMicId, true);
@@ -468,7 +468,7 @@ public sealed class AppCorePresetAndValidationTests
         AppSnapshot phSnap = controller.GetSnapshot();
         Assert.IsTrue(phSnap.UsingPlaceholderOutputs);
         Assert.IsNotNull(phSnap.PlaceholderNotice);
-        Assert.Contains("相手へも耳へも", phSnap.PlaceholderNotice);
+        Assert.Contains("相手へもモニター出力へも", phSnap.PlaceholderNotice);
 
         // Preset save failure does NOT expose raw exception message or path/username in Notice!
         Assert.IsTrue(controller.SavePresetAsync("a").Wait(5_000));
@@ -706,6 +706,77 @@ public sealed class AppCorePresetAndValidationTests
         Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
         Assert.AreEqual("vmic:v3", h.Controller.GetSnapshot().Focus.CandidateKey);
         h.Controller.CloseOverlay();
+    }
+
+    [TestMethod]
+    public void LegacyPresetWithOldEarName_LoadsCleanlyAndMatchesPlaybackDevice()
+    {
+        // Legacy saved preset JSON that uses the old display name "自分の耳" with kind "Ear" must remain loadable.
+        const string legacyJson = """
+            {
+              "version": 1,
+              "name": "legacy-ear",
+              "autoReduce": true,
+              "sources": [
+                { "name": "マイク", "kind": "Microphone", "rowMuted": false, "microphoneId": "mic-1", "appExeName": null }
+              ],
+              "destinations": [
+                { "name": "自分の耳", "kind": "Ear", "columnMuted": false, "deviceId": "ear-1", "targetAppSourceIndex": null }
+              ],
+              "cells": [
+                { "sourceIndex": 0, "destinationIndex": 0, "volumePercent": 100, "muted": false, "locked": false }
+              ]
+            }
+            """;
+
+        Assert.IsTrue(PresetSerializer.TryDeserialize(legacyJson, out PresetData? parsed, out string? error), error);
+        Assert.IsNotNull(parsed);
+        Assert.HasCount(1, parsed.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, parsed.Destinations[0].Kind);
+        Assert.AreEqual("自分の耳", parsed.Destinations[0].Name);
+
+        using var h = new TestHarness(preConfigure: x =>
+        {
+            x.SourceCatalog.Microphones.Add(new Microphone("mic-1", "マイク"));
+            x.DestCatalog.PlaybackDevices.Add(new OutputDeviceInfo("ear-1", "ヘッドホン", DestinationKind.Ear, false));
+            x.Presets.Seed("legacy-ear", legacyJson);
+        });
+
+        Assert.IsTrue(h.Controller.LoadPresetAsync("legacy-ear").Wait(5_000));
+        AppSnapshot snap = h.Controller.GetSnapshot();
+        Assert.HasCount(1, snap.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap.Destinations[0].Kind);
+        Assert.AreEqual("モニター出力", snap.Destinations[0].Name,
+            "Legacy Ear destination named '自分の耳' must be normalized to 'モニター出力' on load.");
+        Assert.IsTrue(snap.Destinations[0].Target.IsAssigned);
+        Assert.AreEqual("ear-1", snap.Destinations[0].Target.DeviceId);
+        Assert.AreEqual(100, snap.Cells[(snap.Sources[0].Id, snap.Destinations[0].Id)].VolumePercent);
+        Assert.IsFalse(snap.Cells[(snap.Sources[0].Id, snap.Destinations[0].Id)].CellMuted);
+
+        // User-customized alias for Ear must be preserved verbatim.
+        const string customAliasJson = """
+            {
+              "version": 1,
+              "name": "custom-ear",
+              "autoReduce": true,
+              "sources": [
+                { "name": "マイク", "kind": "Microphone", "rowMuted": false, "microphoneId": "mic-1", "appExeName": null }
+              ],
+              "destinations": [
+                { "name": "ヘッドホン用", "kind": "Ear", "columnMuted": false, "deviceId": "ear-1", "targetAppSourceIndex": null }
+              ],
+              "cells": [
+                { "sourceIndex": 0, "destinationIndex": 0, "volumePercent": 100, "muted": false, "locked": false }
+              ]
+            }
+            """;
+        h.Presets.Seed("custom-ear", customAliasJson);
+        Assert.IsTrue(h.Controller.LoadPresetAsync("custom-ear").Wait(5_000));
+        AppSnapshot customSnap = h.Controller.GetSnapshot();
+        Assert.HasCount(1, customSnap.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, customSnap.Destinations[0].Kind);
+        Assert.AreEqual("ヘッドホン用", customSnap.Destinations[0].Name,
+            "Custom Ear alias must be preserved on load.");
     }
 
     private sealed class ThrowOnBackgroundSupportsAppsCatalog(

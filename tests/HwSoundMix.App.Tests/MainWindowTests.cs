@@ -122,7 +122,7 @@ public sealed class MainWindowTests
                 Assert.IsTrue(bigDemo.Controller.AddMicrophoneSource(new Microphone($"m-{i}", $"音源 {i:D2}")).Succeeded);
             for (int j = 1; j < MixFormat.MaxOutputs; j++)
                 Assert.IsTrue(bigDemo.Controller.AddDestination(new OutputDeviceInfo($"v-{j}", $"通話 {j} へ", DestinationKind.VirtualMic, true)).Succeeded);
-            Assert.IsTrue(bigDemo.Controller.AddDestination(new OutputDeviceInfo("e-1", "自分の耳", DestinationKind.Ear, true)).Succeeded);
+            Assert.IsTrue(bigDemo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).Succeeded);
 
             var bigWin = new MainWindow(bigDemo.Controller, isDemoMode: true, ownsController: false);
             bigWin.StopPollingForTests();
@@ -150,7 +150,7 @@ public sealed class MainWindowTests
             int[] dstIds = new int[MixFormat.MaxOutputs];
             for (int j = 0; j < MixFormat.MaxOutputs - 1; j++)
                 dstIds[j] = demo.Controller.AddDestination(new OutputDeviceInfo($"v-{j + 1}", $"通話 {j + 1} へ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
-            dstIds[^1] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "自分の耳", DestinationKind.Ear, true)).ExistingId!.Value;
+            dstIds[^1] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
 
             var win = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false);
             win.StopPollingForTests();
@@ -263,7 +263,7 @@ public sealed class MainWindowTests
             int s2 = demo.Controller.AddMicrophoneSource(new Microphone("m2", "マイク2")).ExistingId!.Value;
             int v1 = demo.Controller.AddDestination(new OutputDeviceInfo("v1", "通話Aへ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
             int v2 = demo.Controller.AddDestination(new OutputDeviceInfo("v2", "通話Bへ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
-            int ear = demo.Controller.AddDestination(new OutputDeviceInfo("e1", "自分の耳", DestinationKind.Ear, true)).ExistingId!.Value;
+            int ear = demo.Controller.AddDestination(new OutputDeviceInfo("e1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
 
             demo.Controller.StartCheck();
             Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Checking && !demo.Controller.GetSnapshot().IsStarting, 5_000));
@@ -1236,7 +1236,7 @@ public sealed class MainWindowTests
             int s2 = demo.Controller.AddMicrophoneSource(new Microphone("m2", "マイク2")).ExistingId!.Value;
             int v1 = demo.Controller.AddDestination(new OutputDeviceInfo("v1", "通話Aへ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
             int v2 = demo.Controller.AddDestination(new OutputDeviceInfo("v2", "通話Bへ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
-            demo.Controller.AddDestination(new OutputDeviceInfo("e1", "自分の耳", DestinationKind.Ear, true));
+            demo.Controller.AddDestination(new OutputDeviceInfo("e1", "モニター出力", DestinationKind.Ear, true));
 
             demo.Controller.StartSend();
             Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
@@ -1568,7 +1568,7 @@ public sealed class MainWindowTests
                     big.Controller.AddMicrophoneSource(new Microphone($"m-{i}", $"音源 {i:D2}"));
                 for (int j = 1; j < MixFormat.MaxOutputs; j++)
                     big.Controller.AddDestination(new OutputDeviceInfo($"v-{j}", $"通話 {j} へ", DestinationKind.VirtualMic, true));
-                big.Controller.AddDestination(new OutputDeviceInfo("e-1", "自分の耳", DestinationKind.Ear, true));
+                big.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true));
 
                 var bigWin = new MainWindow(big.Controller, isDemoMode: true, ownsController: false);
                 bigWin.StopPollingForTests();
@@ -1657,7 +1657,7 @@ public sealed class MainWindowTests
 
             Controller.AddMicrophoneSource(new Microphone("demo-mic-1", "自分のマイク"));
             Controller.AddDestination(new OutputDeviceInfo("demo-vmic-a", "通話Aへ", DestinationKind.VirtualMic, true));
-            Controller.AddDestination(new OutputDeviceInfo("demo-ear-1", "自分の耳", DestinationKind.Ear, true));
+            Controller.AddDestination(new OutputDeviceInfo("demo-ear-1", "モニター出力", DestinationKind.Ear, true));
         }
 
         public void TriggerError()
@@ -1792,7 +1792,7 @@ public sealed class MainWindowTests
                 Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryForTests);
                 Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
                 Assert.AreEqual(Visibility.Visible, realWin.OverlayEarOverlapAdvisoryForTests.Visibility);
-                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.OverlayEarOverlapAdvisoryTextForTests.Text);
+                Assert.IsTrue(realWin.OverlayEarOverlapAdvisoryTextForTests.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any());
                 Assert.AreEqual(
                     DestinationValidator.EarOverlapAdvisoryText,
                     AutomationProperties.GetName(realWin.OverlayEarOverlapAdvisoryTextForTests));
@@ -1816,7 +1816,10 @@ public sealed class MainWindowTests
                 Assert.IsTrue(SpinWait.SpinUntil(() => !realController.GetSnapshot().Overlay.IsLoading, 5_000));
                 realWin.ForceApplySnapshotForTests();
                 Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
-                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.OverlayEarOverlapAdvisoryTextForTests.Text);
+                Assert.IsTrue(realWin.OverlayEarOverlapAdvisoryTextForTests.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any());
+                Assert.AreEqual(
+                    DestinationValidator.EarOverlapAdvisoryText,
+                    AutomationProperties.GetName(realWin.OverlayEarOverlapAdvisoryTextForTests));
                 realController.CloseOverlay();
                 realWin.ForceApplySnapshotForTests();
 
@@ -1858,7 +1861,7 @@ public sealed class MainWindowTests
                 realController.SetCellMute(appId, earId, false);
                 realWin.ForceApplySnapshotForTests();
                 Assert.AreEqual(Visibility.Visible, realWin.EarOverlapBannerForTests.Visibility);
-                Assert.AreEqual(DestinationValidator.EarOverlapAdvisoryText, realWin.EarOverlapBannerTextForTests.Text);
+                Assert.IsTrue(realWin.EarOverlapBannerTextForTests.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any());
                 Assert.AreEqual(
                     DestinationValidator.EarOverlapAdvisoryText,
                     AutomationProperties.GetName(realWin.EarOverlapBannerTextForTests));
@@ -1979,16 +1982,24 @@ public sealed class MainWindowTests
                 Assert.Contains("受け手で仮想マイクを選んでください", announced, "WaitingForCapture must not be dropped.");
                 Assert.Contains(DestinationValidator.EarOverlapAdvisoryText, announced, "Ear overlap advisory must not be dropped.");
 
-                // Fix 1: Keyboard Tab / Shift+Tab reaches DismissEarOverlapButton and invoking it closes the banner!
+                // Fix 1: Keyboard Tab / Shift+Tab follows visual order: Table <-> OpenVolumeMixerButton <-> DismissEarOverlapButton <-> Footer!
                 AppSnapshot snap = controller.GetSnapshot();
                 TableCellControl cell = window.GetCellForTests(appId, vmicId)!;
-                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap),
-                    "Shift+Tab from table should move to top bar / DismissEarOverlapButton.");
-                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
-                    "Shift+Tab from table must land on DismissEarOverlapButton when EarOverlapBanner is visible.");
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: false, snap),
+                    "Tab from table should move to below-table OpenVolumeMixerButton.");
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests,
+                    "Tab from table must land on OpenVolumeMixerButton when EarOverlapBanner is visible.");
 
-                // Forward Tab from DismissEarOverlapButton moves into the table.
-                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: false, snap));
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
+                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests,
+                    "Tab from OpenVolumeMixerButton must land on DismissEarOverlapButton.");
+
+                // Reverse Shift+Tab: DismissEarOverlapButton -> OpenVolumeMixerButton -> Table.
+                Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: true, snap));
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: true, snap));
+                Assert.AreNotSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
                 Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 // Keyboard / UIA Invoke on DismissEarOverlapButton closes the banner (ButtonAutomationPeer.Invoke dispatches Click asynchronously).
@@ -2143,7 +2154,7 @@ public sealed class MainWindowTests
         {
             var destCatalog = new ScriptedDestinationCatalog
             {
-                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "モニター出力", DestinationKind.Ear, IsPlaceholder: false)],
                 VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
             };
             using var realController = new AppController(
@@ -2164,14 +2175,14 @@ public sealed class MainWindowTests
             try
             {
                 // 1. Button label, AutomationProperties.Name, HelpText == ToolTip (Normal mode, Ear missing)
-                Assert.AreEqual("自分の耳で確認", AutomationProperties.GetName(realWin.StartCheckButtonForTests));
+                Assert.AreEqual("モニター出力で確認", AutomationProperties.GetName(realWin.StartCheckButtonForTests));
                 string buttonText = string.Concat(FindAllTextBlocks(realWin.StartCheckButtonForTests).Select(tb => tb.Text));
-                Assert.AreEqual("自分の耳で確認", buttonText);
+                Assert.AreEqual("モニター出力で確認", buttonText);
 
                 string tipNoEar = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipNoEar, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません", tipNoEar);
-                Assert.Contains("［＋送り先］で『自分の耳』を選んでください", tipNoEar);
+                Assert.Contains("［＋送り先］で『モニター出力』を選んでください", tipNoEar);
 
                 // Add Ear (muted initially? ColumnMuted defaults to false, let's test both muted and unmuted, plus Lost)
                 int earId = realController.AddDestination(destCatalog.Playbacks[0]).ExistingId!.Value;
@@ -2213,7 +2224,7 @@ public sealed class MainWindowTests
 
                 // StopSendButton tooltip & HelpText in normal mode
                 string realStopSendTip = (string)realWin.StopSendButtonForTests.ToolTip;
-                Assert.AreEqual("自分の耳には引き続き聞こえます", realStopSendTip);
+                Assert.AreEqual("モニター出力には引き続き聞こえます", realStopSendTip);
                 Assert.AreEqual(realStopSendTip, AutomationProperties.GetHelpText(realWin.StopSendButtonForTests));
 
                 // Restore stopped baseline snapshot
@@ -2221,7 +2232,7 @@ public sealed class MainWindowTests
                 Assert.AreEqual("停止中", realWin.StatusTextBlockForTests.Text);
                 Assert.DoesNotContain("見本・", realWin.StatusTextBlockForTests.Text);
                 Assert.AreEqual(Visibility.Visible, realWin.StatusGuidanceBannerForTests.Visibility);
-                Assert.Contains("音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［自分の耳で確認］を押してください", realWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("音は取り込んでいません。音量だけ見るには［入力メーターを開始］、相手に送らずに聴くには［モニター出力で確認］を押してください", realWin.StatusGuidanceTextForTests.Text);
                 Assert.Contains("［＋音源］で音源を追加するか、行で選び直してください", realWin.StatusGuidanceTextForTests.Text);
 
                 // 2. Polite announcements: only on status change, never on repeated same-state updates, never duplicated with Assertive on Error.
@@ -2245,7 +2256,7 @@ public sealed class MainWindowTests
                 Assert.AreEqual(politeBefore + 2, realWin.PoliteAnnouncementCountForTests);
                 Assert.AreEqual("確認中（相手へは送っていません）", realWin.StatusTextBlockForTests.Text);
                 Assert.AreEqual("確認中（相手へは送っていません）", realWin.LastPoliteAnnouncementForTests);
-                Assert.Contains("入力の音量と『自分の耳』に流す音を確認できます", realWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("入力の音量と『モニター出力』に流す音を確認できます", realWin.StatusGuidanceTextForTests.Text);
                 Assert.Contains("相手へは送っていません", realWin.StatusGuidanceTextForTests.Text);
 
                 var sendingSnap = baseSnap with { Mode = AppMode.Sending, StatusText = "送信中" };
@@ -2254,7 +2265,7 @@ public sealed class MainWindowTests
                 Assert.AreEqual("送信中", realWin.StatusTextBlockForTests.Text);
                 Assert.AreEqual("送信中", realWin.LastPoliteAnnouncementForTests);
                 Assert.Contains("仮想マイクごとの状態を列で確認してください", realWin.StatusGuidanceTextForTests.Text);
-                Assert.Contains("送信を止めても入力と自分の耳は続きます", realWin.StatusGuidanceTextForTests.Text);
+                Assert.Contains("送信を止めても入力とモニター出力は続きます", realWin.StatusGuidanceTextForTests.Text);
 
                 var stoppingSendSnap = baseSnap with { Mode = AppMode.Sending, IsStoppingSend = true, StatusText = "送信を停止しています" };
                 applyReal(stoppingSendSnap);
@@ -2322,7 +2333,7 @@ public sealed class MainWindowTests
                 AppSnapshot demoBase = demo.Controller.GetSnapshot();
                 Assert.DoesNotContain("見本・", demoBase.StatusText, "AppSnapshot.StatusText must not include demo prefix.");
 
-                Assert.AreEqual("自分の耳で確認", AutomationProperties.GetName(demoWin.StartCheckButtonForTests));
+                Assert.AreEqual("モニター出力で確認", AutomationProperties.GetName(demoWin.StartCheckButtonForTests));
                 string demoTip = (string)demoWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(demoTip, AutomationProperties.GetHelpText(demoWin.StartCheckButtonForTests));
                 Assert.Contains("確認中の表示を試せます。実際の音は出ません", demoTip);
@@ -2510,7 +2521,7 @@ public sealed class MainWindowTests
         {
             var destCatalog = new ScriptedDestinationCatalog
             {
-                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "モニター出力", DestinationKind.Ear, IsPlaceholder: false)],
                 VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
             };
             var captureFactory = new ScriptedUiCaptureFactory();
@@ -2594,14 +2605,14 @@ public sealed class MainWindowTests
                 Assert.AreEqual("入力メーターを停止", string.Concat(FindAllTextBlocks(win.PreviewMeterButtonForTests).Select(tb => tb.Text)));
                 Assert.AreEqual("音の取り込みを止めます", (string)win.PreviewMeterButtonForTests.ToolTip);
                 Assert.AreEqual("音の取り込みを止めます", AutomationProperties.GetHelpText(win.PreviewMeterButtonForTests));
-                Assert.Contains("音量だけを表示しています。自分の耳にも相手にも送りません", win.StatusGuidanceTextForTests.Text);
+                Assert.Contains("音量だけを表示しています。モニター出力にも相手にも送りません", win.StatusGuidanceTextForTests.Text);
                 Assert.AreSame(win.PreviewMeterButtonForTests, GetFocused(win),
                     "Starting preview must keep focus on the same button position ([入力メーターを停止]).");
 
                 // Preview disables L / Shift+L with exact guidance!
                 TableCellControl cell = win.GetCellForTests(micId, vmicId)!;
                 Assert.IsFalse(ctrl.GetSnapshot().Cells[(micId, vmicId)].CanListen);
-                Assert.AreEqual("聴くには［自分の耳で確認］を押してください", ctrl.GetSnapshot().Cells[(micId, vmicId)].ListenDisabledReason);
+                Assert.AreEqual("聴くには［モニター出力で確認］を押してください", ctrl.GetSnapshot().Cells[(micId, vmicId)].ListenDisabledReason);
                 Assert.IsTrue(win.DispatchKeyDown(Key.L, ctrl: false, shift: false, cell));
                 Assert.AreEqual(ListeningTarget.None, ctrl.GetSnapshot().Listening);
                 Assert.IsTrue(win.DispatchKeyDown(Key.L, ctrl: false, shift: true, cell));
@@ -2635,7 +2646,7 @@ public sealed class MainWindowTests
                 Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Stopped && !ctrl.GetSnapshot().IsStopping, 5_000));
                 win.ForceApplySnapshotForTests();
 
-                // 3. Click [自分の耳で確認] from Preview -> focus moves to [すべて停止] (NEVER StartSendButton)!
+                // 3. Click [モニター出力で確認] from Preview -> focus moves to [すべて停止] (NEVER StartSendButton)!
                 ClickButton(win.PreviewMeterButtonForTests);
                 Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Preview && !ctrl.GetSnapshot().IsStarting, 5_000));
                 win.ForceApplySnapshotForTests();
@@ -2643,7 +2654,7 @@ public sealed class MainWindowTests
                 ClickButton(win.StartCheckButtonForTests);
                 StaTestRunner.PumpDispatcher();
                 Assert.AreSame(win.StopAllButtonForTests, GetFocused(win),
-                    "Clicking [自分の耳で確認] must move focus to [すべて停止], never to StartSendButton.");
+                    "Clicking [モニター出力で確認] must move focus to [すべて停止], never to StartSendButton.");
                 Assert.IsTrue(SpinWait.SpinUntil(() => ctrl.GetSnapshot().Mode == AppMode.Checking && !ctrl.GetSnapshot().IsStarting, 5_000));
                 win.ForceApplySnapshotForTests();
 
@@ -2862,7 +2873,7 @@ public sealed class MainWindowTests
         {
             var destCatalog = new ScriptedDestinationCatalog
             {
-                Playbacks = [new OutputDeviceInfo("real-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: false)],
+                Playbacks = [new OutputDeviceInfo("real-ear-1", "モニター出力", DestinationKind.Ear, IsPlaceholder: false)],
                 VirtualMics = [new OutputDeviceInfo("real-vmic-1", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: false)]
             };
             var captureFactory = new BlockingStopUiCaptureFactory();
