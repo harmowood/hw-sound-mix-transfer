@@ -71,9 +71,12 @@ foreach (uint value in new uint[] { 1, uint.MaxValue })
 Send("断られた後のSTATUS", Status, [], StatusSize, BadCommand);
 
 Send("CONNECT", Connect, ConnectRequest(), StatusSize, 0);
-uint generation = Field(12);
+uint initialGeneration = Field(12);
+uint generation = initialGeneration;
 if ((Field(8) == 1) != capture)
     Fail($"録音の状態が指定と違う（capturing={Field(8)}）");
+if (capture && initialGeneration == 0)
+    Fail("録音中なのに録音番号が0");
 Send("2回目のCONNECT", Connect, ConnectRequest(), StatusSize, BadCommand);
 foreach (int length in new[] { 1, 56, 4096 })
     Send($"STATUS 入力{length}バイト", Status, new byte[length], StatusSize, BadSize);
@@ -128,6 +131,8 @@ if (opened == 0)
     Send("最後のCONNECT", Connect, ConnectRequest(), StatusSize, 0);
     if ((Field(8) == 1) != capture)
         Fail($"最後に録音の状態が変わっていた（capturing={Field(8)}）");
+    if (Field(12) != initialGeneration)
+        Fail($"最後に録音番号が変わっていた（{Field(12)} != {initialGeneration}）");
     device.Dispose();
 }
 
@@ -154,7 +159,7 @@ void Send(string name, uint code, byte[] input, int outputLength, int expected)
 {
     int actual = Control(code, input, outputLength, out int returned);
     Expect(name, actual, expected);
-    CheckReply(name, actual, returned);
+    CheckReply(name, code, input, actual, returned);
 }
 
 int Control(uint code, byte[] input, int outputLength, out int returned)
@@ -164,35 +169,73 @@ int Control(uint code, byte[] input, int outputLength, out int returned)
 }
 
 // 成功なら56バイトの正しいStatus。失敗したときの長さは、Windowsが書き込まないことがあるため、ここでは確かめない。
-void CheckReply(string name, int code, int returned)
+void CheckReply(string name, uint command, byte[] input, int code, int returned)
 {
     if (code != 0)
         return;
     if (returned != StatusSize)
+    {
         Fail($"{name}: 応答が{returned}バイト");
-    else if (Field(0) != StatusSize || Field(4) != 1 || Field(8) > 1 || Field(16) > Capacity ||
-        Field(20) != Capacity || Field(24) > MaxFrames || Field(28) != 0)
+        return;
+    }
+    uint capturing = Field(8);
+    uint replyGeneration = Field(12);
+    uint queued = Field(16);
+    uint accepted = Field(24);
+    if (Field(0) != StatusSize || Field(4) != 1 || capturing > 1 ||
+        (capturing == 1 && replyGeneration == 0) ||
+        queued > Capacity || Field(20) != Capacity || Field(28) != 0)
+    {
         Fail($"{name}: 応答の内容が不正");
+        return;
+    }
+    if (command != Write)
+    {
+        if (accepted != 0)
+            Fail($"{name}: WRITE以外でacceptedFrames={accepted}");
+        return;
+    }
+    if (input.Length < 12)
+    {
+        Fail($"{name}: 入力{input.Length}バイトのWRITEが成功した");
+        return;
+    }
+    uint sentFrames = BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(4));
+    uint sentGeneration = BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(8));
+    if (accepted > sentFrames || accepted > MaxFrames)
+        Fail($"{name}: acceptedFrames={accepted}（送信 {sentFrames}）");
+    else if ((capturing == 0 || sentGeneration != replyGeneration) && accepted != 0)
+        Fail($"{name}: 条件外でacceptedFrames={accepted}（capturing={capturing}, gen={sentGeneration}/{replyGeneration}）");
 }
 
 uint Field(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(offset));
 ulong Long(int offset) => BinaryPrimitives.ReadUInt64LittleEndian(output.AsSpan(offset));
 
 // 4つのスレッドで開閉を争う。同時に開けるのは1つだけ。
+// 保持時間を確保して、重なりを検出できる時間を広げる。
 int OpenRace()
 {
     int holders = 0, wins = 0, overlaps = 0;
     var unexpected = new int[1];
+    var clock = Stopwatch.StartNew();
+    var duration = TimeSpan.FromSeconds(2);
     var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() =>
     {
-        for (int i = 0; i < 2000; i++)
+        while (clock.Elapsed < duration)
         {
             SafeFileHandle handle = Open(Path, ReadWrite, 0, out int code);
             if (code == 0)
             {
                 if (Interlocked.Increment(ref holders) != 1)
                     Interlocked.Increment(ref overlaps);
-                Interlocked.Increment(ref wins);
+                int win = Interlocked.Increment(ref wins);
+                Thread.SpinWait(500);
+                if ((win & 31) == 0)
+                    Thread.Sleep(1);
+                else
+                    Thread.Yield();
+                if (Volatile.Read(ref holders) != 1)
+                    Interlocked.Increment(ref overlaps);
                 Interlocked.Decrement(ref holders);
             }
             else if (code != Sharing)
@@ -241,11 +284,15 @@ int RandomCalls(TimeSpan duration)
             int actual = Control(command, input, outputLength, out int returned);
             if (actual != expected)
                 Fail($"乱数 {calls}件目 0x{command:X8} 入力{input.Length} 出力{outputLength}: {actual}（期待 {expected}）");
-            CheckReply($"乱数 {calls}件目 0x{command:X8}", actual, returned);
+            CheckReply($"乱数 {calls}件目 0x{command:X8}", command, input, actual, returned);
             if (command == Connect && actual == 0)
                 connected = true;
             if (actual == 0)
+            {
+                if (Field(12) != initialGeneration)
+                    Fail($"乱数 {calls}件目 録音番号が変わった（{Field(12)} != {initialGeneration}）");
                 generation = Field(12);
+            }
         }
         device.Dispose();
     }

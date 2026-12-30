@@ -362,7 +362,7 @@ dotnet run --no-build --project tests/driver-install/Recorder -- record "<list�
 - **目的**：制御デバイス `\\.\HwSoundMixMic1` に想定外の要求や壊れた入力を送っても、すべてエラーで弾かれ、OSが停止しないことを確認する。
 - **準備**：
   - 仮想マイクが有効で、`hwmicsend` が動いていないこと。
-  - 検査コマンドは `hwprobe`（`tests/driver-install/Probe`）。期待する番号は[受け渡し仕様の表](m1-mic-interface.md#ドライバーが検査する項目)から求める。接続枠を持たないハンドルへの命令は、ハンドルを作れないため対象外。
+  - 検査コマンドは `hwprobe`（`tests/driver-install/Probe`）。期待する番号は[受け渡し仕様の表](m1-mic-interface.md#ドライバーが検査する項目)から求める。接続枠を持たないハンドルへの命令はハンドルを作れないため対象外とし、「仮想マイクが停止中か取り外し中の作成」と「停止前に開いたハンドルへの命令（再開後を含む）」もデバイスの停止・取り外しを伴うため `hwprobe` からは送らない。
 - **操作**：
   1. 録音していない状態で検査コマンドを実行する。続けて、録音アプリで録音しながら `idle` を `capture` に替えて実行する：
      ```powershell
