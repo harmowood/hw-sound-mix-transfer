@@ -1,4 +1,4 @@
-# 使い捨てのGitHub Actions環境で、ビルド済みドライバーの導入、録音、削除を試す。
+﻿# 使い捨てのGitHub Actions環境で、ビルド済みドライバーの導入、録音、削除を試す。
 # 証明書とドライバーを入れるため、普段使うPCでは実行しない。
 param(
     [Parameter(Mandatory)] [string] $PackageRoot,  # .sys、.inf、.catを探すフォルダー
@@ -27,7 +27,15 @@ function Get-Endpoints { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -Erro
 function Get-PackageName { @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq $inf.Name } | ForEach-Object Driver) }
 function Get-DriverState { (Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like "*\$($sys.Name)" }).State }
 function Get-TestDevice { Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains $HardwareId } }
-function Get-RecordingNames { @(& "$Tools\hwrec.exe" list | Where-Object { $_ }) }
+function Try-GetRecordingNames {
+    $lines = @(& "$Tools\hwrec.exe" list 2>$null)
+    [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Names = @($lines | Where-Object { $_ }) }
+}
+function Get-RecordingNames {
+    $res = Try-GetRecordingNames
+    if (-not $res.Ok) { throw '録音デバイスの一覧を取得できない' }
+    $res.Names
+}
 
 $recordings = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\recordings"
 function Start-Tool([string] $Exe, [string[]] $Arguments) {
@@ -82,10 +90,21 @@ function Install-Driver([string] $Label) {
 }
 function Wait-Microphone {
     for ($i = 0; $i -lt 20; $i++) {
-        $name = Get-RecordingNames | Where-Object { $_ -notin $beforeNames } | Select-Object -First 1
-        if ($name) { return $name }
+        $res = Try-GetRecordingNames
+        if ($res.Ok) {
+            $name = $res.Names | Where-Object { $_ -notin $beforeNames } | Select-Object -First 1
+            if ($name) { return $name }
+        }
         Start-Sleep 1
     }
+}
+function Wait-MicrophoneGone([string] $Name = $script:micName) {
+    for ($i = 0; $i -lt 40; $i++) {
+        $res = Try-GetRecordingNames
+        if ($res.Ok -and $Name -notin $res.Names) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    $false
 }
 function Uninstall-Driver([string] $Label) {
     $codes = @()
@@ -95,7 +114,8 @@ function Uninstall-Driver([string] $Label) {
     $left = @(Get-TestDevice).Count
     $package = @(Get-PackageName).Count
     $state = Get-DriverState
-    $same = -not (Compare-Object @($before) @(Get-Endpoints)) -and -not (Compare-Object @($beforeNames) @(Get-RecordingNames))
+    $rec = Try-GetRecordingNames
+    $same = $rec.Ok -and -not (Compare-Object @($before) @(Get-Endpoints)) -and -not (Compare-Object @($beforeNames) @($rec.Names))
     $passed = -not ($codes | Where-Object { $_ -ne 0 }) -and $left -eq 0 -and $package -eq 0 -and $state -ne 'Running' -and $same
     # 録音中に無効化や削除をすると、Windowsの再起動まで完了しない。この環境では再起動できない。
     if ($rebootPending -and -not ($codes | Where-Object { $_ -notin 0, 3010 })) { $passed = $null }
@@ -163,9 +183,11 @@ function Test-Sender([string] $Suffix) {
     $sender.Kill()
     $exited = $sender.WaitForExit(5000)
     $record = Wait-Tool $recorder
-    # 録音側のバッファーの分だけ遅れる。上限の300 msは仮の値で、制御デバイスができたら実測で決め直す。
+    # 強制終了時点で録音側のバッファーへ渡済みの音は取り消せない。
+    # 5回の実行（計10件）の実測は 0〜5 ms。hwrec の waveIn 1ブロック（50 ms）と
+    # 共有モードの周期・終了処理の余裕（50 ms）を足した 100 ms を上限とする。
     $late = $record.Json.lastSoundMs - $killedMs
-    Add-Result "条件18$Suffix" ($running -and $exited -and $record.Code -eq 0 -and $null -ne $record.Json.lastSoundMs -and $late -gt -150 -and $late -lt 300) `
+    Add-Result "条件18$Suffix" ($running -and $exited -and $record.Code -eq 0 -and $null -ne $record.Json.lastSoundMs -and $late -gt -150 -and $late -lt 100) `
         "強制終了から最後の音まで $([Math]::Round($late)) ms, 録音 $($record.Json.result) $($record.Json.frames) フレーム"
 
     Test-Normal "条件19$Suffix" "case19$Suffix"
@@ -216,11 +238,12 @@ function Test-LostWhileWaiting {
     pnputil /disable-device $device.InstanceId | Out-Host
     $disabled = $LASTEXITCODE
     $sent = Wait-Tool $sender
+    $gone = Wait-MicrophoneGone
     pnputil /enable-device $device.InstanceId | Out-Host
     $enabled = $LASTEXITCODE
     $script:micName = Wait-Microphone
-    Add-Result '条件22の一部 録音を待つ間の無効化' ($waiting -and $disabled -eq 0 -and $sent.Code -eq 1 -and $sent.Json.error -eq 'DEVICE_LOST' -and $enabled -eq 0 -and $micName) `
-        "pnputil $disabled,$enabled, 送信 $($sent.Json.error), 有効化の後の録音デバイス $micName"
+    Add-Result '条件22の一部 録音を待つ間の無効化' ($waiting -and $disabled -eq 0 -and $gone -and $sent.Code -eq 1 -and $sent.Json.error -eq 'DEVICE_LOST' -and $enabled -eq 0 -and $micName) `
+        "pnputil $disabled,$enabled, 無効化で一覧から$(if ($gone) { '消えた' } else { '消えない' }), 送信 $($sent.Json.error), 有効化の後の録音デバイス $micName"
     if (-not $micName) { throw '録音デバイスが戻らないため、続けられない' }
     Test-Normal '条件22の一部 有効化の後の通常録音' 'case22_after'
 }
@@ -230,10 +253,11 @@ function Test-Repeated {
     for ($i = 1; $i -le $count; $i++) {
         pnputil /disable-device $device.InstanceId | Out-Null
         $disabled = $LASTEXITCODE
+        $gone = Wait-MicrophoneGone
         pnputil /enable-device $device.InstanceId | Out-Null
         $enabled = $LASTEXITCODE
         $script:micName = Wait-Microphone
-        if ($disabled -ne 0 -or $enabled -ne 0 -or -not $micName) { $failed += "$($i)回目 pnputil $disabled,$enabled 録音デバイス $micName" }
+        if ($disabled -ne 0 -or -not $gone -or $enabled -ne 0 -or -not $micName) { $failed += "$($i)回目 pnputil $disabled,$enabled 消去=$gone 録音デバイス $micName" }
         if (-not $micName) { break }
     }
     Add-Result "無効化と有効化を$($count)回" (-not $failed) "失敗 $($failed.Count)件 $($failed -join ' / ')"
@@ -257,8 +281,15 @@ function Test-Long {
     $sent = Wait-Tool $sender 150
     $record = Wait-Tool $recorder 150
     $expected = 25 * 144000 + 24 * 48000
+    # 振幅0.1の正弦波が計50秒（全体110秒中）入る。理論RMSは約 -26.5 dBFS、音の区間は約99秒。
+    $json = $record.Json
+    $spanMs = if ($null -ne $json.firstSoundMs -and $null -ne $json.lastSoundMs) { $json.lastSoundMs - $json.firstSoundMs } else { -1 }
+    $soundOk = $json.maxAbs -ge 0.08 -and $json.maxAbs -le 0.12 -and
+        $null -ne $json.rmsDbfs -and $json.rmsDbfs -ge -28.5 -and $json.rmsDbfs -le -24.5 -and
+        $spanMs -ge 95000
     Add-Result '約100秒の連続送信' ($sent.Code -eq 0 -and $sent.Json.sentFrames -eq $expected -and $sent.Json.silenceFrames -eq 0 -and $sent.Json.overrunFrames -eq 0 -and
-        $record.Code -eq 0 -and $record.Json.frames -eq 110 * 48000) "$(Format-Sent $sent), 録音 $($record.Json.result) $($record.Json.frames) フレーム"
+        $record.Code -eq 0 -and $json.frames -eq 110 * 48000 -and $soundOk) `
+        "$(Format-Sent $sent), 録音 $($json.result) $($json.frames) フレーム, 最大値 $([Math]::Round($json.maxAbs, 4)), $($json.rmsDbfs) dBFS, 音の区間 $($json.firstSoundMs)-$($json.lastSoundMs) ms"
 }
 # 再起動なしで使える標準の検査だけを指定する。デッドロック、DMA、WDFの検査には再起動が要る。
 # 読み込んだドライバーだけを指定でき、入れ直すと対象から外れるため、導入のたびに呼ぶ。
@@ -340,8 +371,7 @@ try {
     Write-Host '== 録音していないときの無効化、有効化、削除'
     pnputil /disable-device $device.InstanceId | Out-Host
     $disabled = $LASTEXITCODE
-    Start-Sleep 3
-    $gone = $micName -notin (Get-RecordingNames)
+    $gone = Wait-MicrophoneGone
     pnputil /enable-device $device.InstanceId | Out-Host
     $enabled = $LASTEXITCODE
     $back = Wait-Microphone

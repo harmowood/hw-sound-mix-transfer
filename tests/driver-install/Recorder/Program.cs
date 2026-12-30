@@ -14,7 +14,12 @@ const float SoundThreshold = 0.001f; // -60 dBFS
 
 if (args is ["list"])
 {
-    foreach (string name in DeviceNames())
+    if (!TryGetDeviceNames(out List<string> names, out string? listError))
+    {
+        Console.Error.WriteLine(listError);
+        return 1;
+    }
+    foreach (string name in names)
         Console.WriteLine(name);
     return 0;
 }
@@ -27,7 +32,9 @@ if (args is not ["record", var wanted, var secondsText, var path] ||
     return 2;
 }
 
-int device = DeviceNames().FindIndex(name => name == wanted);
+if (!TryGetDeviceNames(out List<string> deviceNames, out string? enumError))
+    return Report(new { result = "error", error = enumError }, 3);
+int device = deviceNames.FindIndex(name => name == wanted);
 if (device < 0)
     return Report(new { result = "error", error = "NO_DEVICE" }, 3);
 
@@ -161,13 +168,30 @@ static int Report(object value, int exitCode)
     return exitCode;
 }
 
-static List<string> DeviceNames()
+static bool TryGetDeviceNames(out List<string> names, out string? error)
 {
-    var names = new List<string>();
-    uint count = Native.waveInGetNumDevs();
-    for (uint i = 0; i < count; i++)
-        names.Add(Native.waveInGetDevCaps(i, out WaveInCaps caps, (uint)Marshal.SizeOf<WaveInCaps>()) == 0 ? caps.Name : "");
-    return names;
+    names = new List<string>();
+    error = null;
+    try
+    {
+        uint count = Native.waveInGetNumDevs();
+        for (uint i = 0; i < count; i++)
+        {
+            uint result = Native.waveInGetDevCaps(i, out WaveInCaps caps, (uint)Marshal.SizeOf<WaveInCaps>());
+            if (result != 0)
+            {
+                error = $"waveInGetDevCaps {result}";
+                return false;
+            }
+            names.Add(caps.Name);
+        }
+        return true;
+    }
+    catch (Exception ex)
+    {
+        error = ex.Message;
+        return false;
+    }
 }
 
 static void WriteWave(string path, List<float> samples)
