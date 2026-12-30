@@ -82,7 +82,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
         : this(
             deviceId,
             dosQuery,
-            openDevice is null ? () => new MicLinkClient() : () => new MicLinkClient(openDevice),
+            openDevice is null ? () => new MicLinkClient(MicPort.Mic1) : () => new MicLinkClient(MicPort.Mic1, openDevice),
             clock,
             waiter,
             targetQueuedFrames,

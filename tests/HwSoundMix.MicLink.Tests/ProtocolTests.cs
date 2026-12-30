@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using HwSoundMix.MicSend.Cli;
+using CliProgram = HwSoundMix.MicSend.Cli.Program;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using static System.Buffers.Binary.BinaryPrimitives;
 
@@ -148,7 +148,7 @@ public sealed class ProtocolTests
     public void OpenAndConnectFailures(int number, string error)
     {
         var expected = new SendResult(3, error);
-        var sender = new MicSender(() => throw new Win32Exception(number), mic);
+        var sender = new MicSender(MicPort.Mic1, () => throw new Win32Exception(number), mic);
         Assert.AreEqual(expected, sender.Send());
         mic.Before = _ => throw new Win32Exception(number);
         Assert.AreEqual(expected, mic.Sender.Send());
@@ -167,7 +167,7 @@ public sealed class ProtocolTests
                 throw new Win32Exception(number, "private-path");
         };
         using var output = new StringWriter();
-        Assert.AreEqual(1, Program.Run(["--json", "--delay", "0"], mic.Sender, output));
+        Assert.AreEqual(1, CliProgram.Run(["--json", "--delay", "0"], _ => mic.Sender, output));
         Assert.AreEqual($$"""{"schema":1,"result":"error","error":"{{error}}","sentFrames":4800,"silenceFrames":0,"overrunFrames":0}""" +
             output.NewLine, output.ToString());
         Assert.IsTrue(mic.Closed);

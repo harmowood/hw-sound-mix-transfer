@@ -4,6 +4,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HwSoundMix.MicLink;
 
+public enum MicPort
+{
+    Mic1 = 1,
+    Mic2 = 2
+}
+
 public interface IMicDevice : IDisposable
 {
     int Control(uint command, ReadOnlySpan<byte> input, Span<byte> output);
@@ -13,13 +19,21 @@ internal sealed partial class MicDevice : IMicDevice
 {
     private readonly SafeFileHandle handle;
 
-    public MicDevice()
+    internal static string DevicePath(MicPort port) => port switch
     {
+        MicPort.Mic1 => @"\\.\HwSoundMixMic1",
+        MicPort.Mic2 => @"\\.\HwSoundMixMic2",
+        _ => throw new ArgumentOutOfRangeException(nameof(port), port, null)
+    };
+
+    public MicDevice(MicPort port)
+    {
+        string path = DevicePath(port);
         if (!OperatingSystem.IsWindows())
             throw new Win32Exception(2, "NO_DEVICE");
 
         const uint readWrite = 0xC0000000, openExisting = 3;
-        handle = CreateFileW(@"\\.\HwSoundMixMic1", readWrite, 0, 0, openExisting, 0, 0);
+        handle = CreateFileW(path, readWrite, 0, 0, openExisting, 0, 0);
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastPInvokeError();
