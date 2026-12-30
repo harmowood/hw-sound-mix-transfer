@@ -191,8 +191,60 @@ public sealed class VirtualMicOutputPr4Tests
         DestinationSnapshot earSnap = snap.Destinations.Single(d => d.Id == earId);
         Assert.AreEqual(expectedState, vmicSnap.RuntimeState);
         Assert.AreEqual(CaptureState.Running, earSnap.RuntimeState);
-        if (win32Error == 1306)
-            Assert.AreEqual("仮想マイクのバージョンが対応していません", vmicSnap.StatusText);
+        if (expectedState == CaptureState.Failed)
+            Assert.AreEqual(expectedMessage, vmicSnap.StatusText);
+
+        controller.StopAll();
+        controller.WaitForReconcileIdle();
+    }
+
+    [TestMethod]
+    [DataRow(unchecked((int)0x80070020), "仮想マイクは他のアプリが使用中です")]
+    [DataRow(unchecked((int)0x80070005), "仮想マイクへのアクセスが拒否されました")]
+    [DataRow(unchecked((int)0x80070032), "仮想マイクの形式が対応していません")]
+    [DataRow(unchecked((int)0x8007051A), "仮想マイクのバージョンが対応していません")]
+    [DataRow(unchecked((int)0x8007000D), "仮想マイクの応答が正しくありません")]
+    [DataRow(unchecked((int)0x80004005), "出力できません")]
+    public void Cond02_AppControllerDestinationSnapshotDistinguishesVirtualMicFailureTexts(int errorCode, string expectedStatusText)
+    {
+        var clock = new FakeClock();
+        var timer = new FakeEngineTimer();
+        var vmicFailed = new ManualResetEventSlim(false);
+        var earFailed = new ManualResetEventSlim(false);
+
+        var factory = new DelegateOutputFactory(
+            createVirtualMic: _ => new FailingLiveOutput(clock, errorCode, vmicFailed),
+            createEar: _ => new FailingLiveOutput(clock, errorCode, earFailed));
+
+        using var controller = new AppController(
+            () => new MixEngine(() => timer),
+            new FakeCaptureFactory(),
+            factory,
+            new FakeSourceCatalog(),
+            new FakeDestinationCatalog(),
+            new InMemoryPresetStore(),
+            clock);
+
+        int vmicId = controller.AddDestination(new OutputDeviceInfo(
+            DestinationValidator.VirtualMicDeviceId, DestinationValidator.VirtualMicDisplayName, DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        int earId = controller.AddDestination(new OutputDeviceInfo("ear-1", "Ear", DestinationKind.Ear, false)).ExistingId!.Value;
+
+        controller.StartSend();
+        Assert.IsTrue(vmicFailed.Wait(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(earFailed.Wait(TimeSpan.FromSeconds(5)));
+        controller.Poll();
+        controller.WaitForReconcileIdle();
+
+        AppSnapshot snap = controller.GetSnapshot();
+        DestinationSnapshot vmicSnap = snap.Destinations.Single(d => d.Id == vmicId);
+        DestinationSnapshot earSnap = snap.Destinations.Single(d => d.Id == earId);
+
+        Assert.AreEqual(CaptureState.Failed, vmicSnap.RuntimeState);
+        Assert.AreEqual(errorCode, vmicSnap.ErrorCode);
+        Assert.AreEqual(expectedStatusText, vmicSnap.StatusText);
+
+        Assert.AreEqual(CaptureState.Failed, earSnap.RuntimeState);
+        Assert.AreEqual("出力できません", earSnap.StatusText);
 
         controller.StopAll();
         controller.WaitForReconcileIdle();
@@ -1586,6 +1638,17 @@ public sealed class VirtualMicOutputPr4Tests
             context.MarkRunningAndSignalStart();
             onRunning?.Set();
             context.StopWaitHandle.WaitOne();
+            return StopResult.Success;
+        }
+    }
+
+    private sealed class FailingLiveOutput(IClock clock, int errorCode, ManualResetEventSlim onFailed)
+        : LiveOutputBase(clock, "TestFailOutput")
+    {
+        protected override StopResult RunAfterRegistered(LiveOutputContext context)
+        {
+            context.MarkFailed(errorCode);
+            onFailed.Set();
             return StopResult.Success;
         }
     }
