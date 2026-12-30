@@ -65,6 +65,7 @@ public partial class MainWindow : Window
     private FocusTarget lastTableFocus = new(FocusArea.AddSourceButton);
 
     private bool modeActionsInWrapPanel;
+    private bool headerControlsInOverflowRow;
     private bool isMinimized;
     private bool closed;
     private bool shutdownCompleted;
@@ -86,6 +87,14 @@ public partial class MainWindow : Window
     internal Border InfoStripBannerForTests => InfoStripBanner;
     internal TextBlock DemoBadgeTextForTests => DemoBadgeText;
     internal TextBlock PlaceholderBannerTextForTests => PlaceholderBannerText;
+    internal ScrollViewer BannerScrollViewerForTests => BannerScrollViewer;
+    internal Border StatusGuidanceBannerForTests => StatusGuidanceBanner;
+    internal TextBlock StatusGuidanceTextForTests => StatusGuidanceText;
+    internal Button StartCheckButtonForTests => StartCheckButton;
+    internal Button StopSendButtonForTests => StopSendButton;
+    internal Button StopAllButtonForTests => StopAllButton;
+    internal TextBlock StatusTextBlockForTests => StatusTextBlock;
+    internal ScrollViewer DestHeaderScrollViewerForTests => DestHeaderScrollViewer;
     internal Border HeadphoneBannerForTests => HeadphoneBanner;
     internal Border EarOverlapBannerForTests => EarOverlapBanner;
     internal TextBlock EarOverlapBannerTextForTests => EarOverlapBannerText;
@@ -98,6 +107,8 @@ public partial class MainWindow : Window
     internal int ThemeApplyCountForTests { get; private set; }
     internal string LastPoliteAnnouncementForTests { get; private set; } = string.Empty;
     internal string LastAssertiveAnnouncementForTests { get; private set; } = string.Empty;
+    internal int PoliteAnnouncementCountForTests { get; private set; }
+    internal int AssertiveAnnouncementCountForTests { get; private set; }
     internal UIElement? LastRegionTabTargetForTests { get; private set; }
 
     public MainWindow(
@@ -146,6 +157,7 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) =>
         {
             UpdateResponsiveHeaderPlacement(ActualWidth);
+            UpdateBannerScrollMaxHeight();
             UpdateColumnWidths();
             UpdateTableCornerClip();
         };
@@ -313,6 +325,7 @@ public partial class MainWindow : Window
             SourceHeaderColDef.Width = new GridLength(srcW);
 
         UpdateResponsiveHeaderPlacement(ActualWidth > 0 ? ActualWidth : Width);
+        UpdateBannerScrollMaxHeight();
         SyncRowAndHeaderHeights();
         UpdateColumnWidths();
         if (rebuildOverlay && lastSnapshot is not null)
@@ -351,7 +364,8 @@ public partial class MainWindow : Window
         SetIconButtonContent(StopAllButton, Icons.StopSquare, "すべて停止", filled: true);
         SetIconButtonContent(StopSendButton, Icons.StopSquare, "送信を停止", filled: true);
         SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
-        SetIconButtonContent(StartCheckButton, Icons.Headphones, "音を確認", filled: false);
+        SetIconButtonContent(StartCheckButton, Icons.Headphones, "自分の耳で確認", filled: false);
+        AutomationProperties.SetName(StartCheckButton, "自分の耳で確認");
         SetIconButtonContent(SettingsButton, Icons.SettingsSliders, "設定", filled: false);
         SetIconButtonContent(AddSourceButton, Icons.Plus, "音源", filled: false);
         SetIconButtonContent(AddDestinationButton, Icons.Plus, "送り先", filled: false);
@@ -429,33 +443,118 @@ public partial class MainWindow : Window
 
     internal void UpdateResponsiveHeaderPlacement(double totalWidth)
     {
-        double textScale = TryFindResource("TextScaleFactor") is double s ? s : 1.0;
-        // Keep Settings/Check/Send on the right side (matching light.png) when wide enough; wrap them when narrow or at 200% text.
-        bool shouldWrap = totalWidth > 0 && totalWidth < 960.0 * (1.0 + (textScale - 1.0) * 0.55);
-        if (shouldWrap == modeActionsInWrapPanel)
+        double effectiveWidth = totalWidth > 0 ? totalWidth : Width;
+        if (effectiveWidth <= 0 || double.IsNaN(effectiveWidth))
             return;
 
-        modeActionsInWrapPanel = shouldWrap;
-        Button[] buttons = [SettingsButton, StartCheckButton, StartSendButton];
+        double textScale = TryFindResource("TextScaleFactor") is double s ? s : 1.0;
+        double headerPadding = HeaderBar.Padding.Left + HeaderBar.Padding.Right;
+        double usableWidth = Math.Max(0.0, effectiveWidth - headerPadding);
 
-        if (shouldWrap)
+        static double MeasureWidth(FrameworkElement element)
         {
-            foreach (Button b in buttons)
+            if (element.Visibility != Visibility.Visible)
+                return 0.0;
+            element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return element.DesiredSize.Width;
+        }
+
+        StatusBadgePanel.MaxWidth = double.PositiveInfinity;
+        double statusWidth = MeasureWidth(StatusBadgePanel);
+        double statusDividerWidth = MeasureWidth(StatusPresetDivider);
+        double presetGroupWidth = MeasureWidth(PresetPickerGroup);
+        double saveBtnWidth = MeasureWidth(PresetSaveMenuButton);
+        double leftNaturalWidth = statusWidth + statusDividerWidth + presetGroupWidth + saveBtnWidth;
+
+        double modeActionsWidth =
+            MeasureWidth(SettingsButton) +
+            MeasureWidth(StartCheckButton) +
+            MeasureWidth(StartSendButton);
+
+        double stopOnlyWidth =
+            MeasureWidth(StopSendButton) +
+            MeasureWidth(StopDivider) +
+            MeasureWidth(StopAllButton) +
+            StopAllPinnedPanel.Margin.Left +
+            StopAllPinnedPanel.Margin.Right;
+
+        // Keep Settings/Check/Send on the right side when everything fits on one row with comfortable breathing room.
+        const double safetyGap = 16.0;
+        double singleRowRequired = leftNaturalWidth + modeActionsWidth + stopOnlyWidth + safetyGap;
+        bool shouldWrap = singleRowRequired > usableWidth;
+
+        if (shouldWrap != modeActionsInWrapPanel)
+        {
+            modeActionsInWrapPanel = shouldWrap;
+            Button[] buttons = [SettingsButton, StartCheckButton, StartSendButton];
+
+            if (shouldWrap)
             {
-                RightModeActionsHost.Children.Remove(b);
-                b.Margin = new Thickness(0, 3, 8, 3);
-                HeaderControlsWrap.Children.Add(b);
+                foreach (Button b in buttons)
+                {
+                    RightModeActionsHost.Children.Remove(b);
+                    b.Margin = new Thickness(0, 3, 8, 3);
+                    HeaderControlsWrap.Children.Add(b);
+                }
+            }
+            else
+            {
+                foreach (Button b in buttons)
+                {
+                    HeaderControlsWrap.Children.Remove(b);
+                    b.Margin = ReferenceEquals(b, StartSendButton) ? new Thickness(0, 0, 4, 0) : new Thickness(0, 0, 8, 0);
+                    RightModeActionsHost.Children.Add(b);
+                }
             }
         }
-        else
+
+        // If the remaining space to the left of the pinned Stop controls cannot fit the widest control or status badge cleanly,
+        // pin the Stop controls on Row 0 right and move the rest to Row 1 full width.
+        double minButtonWidth = Math.Max(
+            Math.Max(MeasureWidth(SettingsButton), MeasureWidth(StartCheckButton)),
+            Math.Max(MeasureWidth(StartSendButton), 160.0 * textScale));
+        double minSingleControlWidth = Math.Max(minButtonWidth, Math.Min(statusWidth, usableWidth));
+
+        double remainingLeftWidth = usableWidth - stopOnlyWidth - safetyGap;
+        bool shouldStackBelowStop = shouldWrap && remainingLeftWidth < minSingleControlWidth;
+
+        if (shouldStackBelowStop != headerControlsInOverflowRow)
         {
-            foreach (Button b in buttons)
+            headerControlsInOverflowRow = shouldStackBelowStop;
+            if (shouldStackBelowStop)
             {
-                HeaderControlsWrap.Children.Remove(b);
-                b.Margin = ReferenceEquals(b, StartSendButton) ? new Thickness(0, 0, 4, 0) : new Thickness(0, 0, 8, 0);
-                RightModeActionsHost.Children.Add(b);
+                HeaderTopRowDock.Children.Remove(HeaderControlsWrap);
+                HeaderOverflowHost.Child = HeaderControlsWrap;
+                HeaderOverflowHost.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                HeaderOverflowHost.Child = null;
+                HeaderOverflowHost.Visibility = Visibility.Collapsed;
+                HeaderTopRowDock.Children.Add(HeaderControlsWrap);
             }
         }
+
+        // Constrain StatusBadgePanel to the actual available WrapPanel width so long status text wraps instead of clipping.
+        double availableWrapWidth = headerControlsInOverflowRow
+            ? usableWidth
+            : Math.Max(120.0, usableWidth - stopOnlyWidth - safetyGap);
+        double badgeHorizontalMargin = StatusBadgePanel.Margin.Left + StatusBadgePanel.Margin.Right;
+        StatusBadgePanel.MaxWidth = Math.Max(120.0, availableWrapWidth - badgeHorizontalMargin);
+
+        UpdateBannerScrollMaxHeight();
+    }
+
+    internal void UpdateBannerScrollMaxHeight()
+    {
+        double totalH = ActualHeight > 0 ? ActualHeight : Height;
+        if (totalH <= 0 || double.IsNaN(totalH))
+            return;
+
+        double headerH = HeaderBar.ActualHeight > 0 ? HeaderBar.ActualHeight : HeaderBar.DesiredSize.Height;
+        double footerH = FooterBar.ActualHeight > 0 ? FooterBar.ActualHeight : FooterBar.DesiredSize.Height;
+        double available = Math.Max(120.0, totalH - headerH - footerH);
+        BannerScrollViewer.MaxHeight = Math.Max(60.0, available * 0.5);
     }
 
     private void UpdateTableCornerClip()
@@ -575,16 +674,87 @@ public partial class MainWindow : Window
             : $"HW Sound Mix & Transfer ｜ {snap.PresetName}{suffix}";
     }
 
+    internal string FormatDisplayStatusText(string statusText) =>
+        isDemoMode ? $"見本・{statusText}" : statusText;
+
+    private string BuildStartCheckDescription(AppSnapshot snap)
+    {
+        if (isDemoMode)
+            return "確認中の表示を試せます。実際の音は出ません。";
+
+        const string baseText = "入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。";
+        DestinationSnapshot? ear = snap.Destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
+        if (ear is null)
+            return $"{baseText}聴くには［＋送り先］で『自分の耳』を選んでください。";
+        if (!ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            return $"{baseText}『自分の耳』の列で［選び直す］から機器を選んでください。";
+        if (ear.ColumnMuted)
+            return $"{baseText}『自分の耳』の列がミュート中です。聴くにはミュートを解除してください。";
+        return baseText;
+    }
+
+    private string BuildStopSendDescription() =>
+        isDemoMode
+            ? "確認中の表示に戻ります。実際の音は出ません。"
+            : "自分の耳には引き続き聞こえます";
+
+    private string BuildStatusGuidanceText(AppSnapshot snap)
+    {
+        string guidance;
+        if (isDemoMode)
+        {
+            const string demoPrefix = "合成音の見本です。実際の再生・送信はありません。";
+            guidance = snap.IsStopping
+                ? $"{demoPrefix}停止しています。"
+                : snap.IsStoppingSend
+                    ? $"{demoPrefix}送信を停止しています。"
+                    : snap.IsStarting
+                        ? $"{demoPrefix}開始しています。"
+                        : snap.Mode switch
+                        {
+                            AppMode.Error => $"{demoPrefix}エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
+                            AppMode.Checking => $"{demoPrefix}確認中の表示を試しています（相手へは送っていません）。",
+                            AppMode.Sending => $"{demoPrefix}仮想マイクごとの状態を列で確認してください。送信を止めても確認中の表示は続きます。",
+                            _ => $"{demoPrefix}確認中や送信中の表示を試せます。"
+                        };
+        }
+        else
+        {
+            guidance = snap.IsStopping
+                ? "停止しています。完了するまでお待ちください。"
+                : snap.IsStoppingSend
+                    ? "送信を停止しています。仮想マイクを外し終えるまでお待ちください。"
+                    : snap.IsStarting
+                        ? "開始しています。完了するまでお待ちください。"
+                        : snap.Mode switch
+                        {
+                            AppMode.Error => "エラーが発生しました。下の内容を確認し、［停止中に戻る］を押してください。",
+                            AppMode.Checking => "入力の音量と『自分の耳』に流す音を確認できます。相手へは送っていません。",
+                            AppMode.Sending => "仮想マイクごとの状態を列で確認してください。送信を止めても入力と自分の耳は続きます。",
+                            _ => "相手に送らずに入力と自分の耳を確認できます。"
+                        };
+        }
+
+        if (controller.IsPowerNotificationRegistrationFailed && snap.Mode != AppMode.Error)
+            guidance += " 電源通知の登録に失敗しています。下の［再登録］を押してください。";
+
+        return guidance;
+    }
+
     private void UpdateHeader(AppSnapshot snap, AppSnapshot? prev)
     {
-        if (prev is null ||
+        bool headerLayoutAffected = prev is null ||
             prev.Mode != snap.Mode ||
             prev.StatusText != snap.StatusText ||
             prev.IsStarting != snap.IsStarting ||
             prev.IsStopping != snap.IsStopping ||
-            prev.IsStoppingSend != snap.IsStoppingSend)
+            prev.IsStoppingSend != snap.IsStoppingSend;
+
+        if (headerLayoutAffected)
         {
-            StatusTextBlock.Text = snap.StatusText;
+            string displayStatus = FormatDisplayStatusText(snap.StatusText);
+            StatusTextBlock.Text = displayStatus;
+            AutomationProperties.SetName(StatusTextBlock, displayStatus);
             (Geometry icon, string brushKey) = snap.Mode switch
             {
                 AppMode.Sending when !snap.IsStopping && !snap.IsStoppingSend => (Icons.StatusSending, "OnBrush"),
@@ -607,18 +777,31 @@ public partial class MainWindow : Window
 
         StartCheckButton.Visibility = snap.Mode == AppMode.Stopped ? Visibility.Visible : Visibility.Collapsed;
         StartCheckButton.IsEnabled = snap.CanStartCheck && !overlayBlocking;
+        string checkDescription = BuildStartCheckDescription(snap);
+        StartCheckButton.ToolTip = checkDescription;
+        AutomationProperties.SetHelpText(StartCheckButton, checkDescription);
 
         StartSendButton.Visibility = snap.Mode is AppMode.Stopped or AppMode.Checking ? Visibility.Visible : Visibility.Collapsed;
         StartSendButton.IsEnabled = snap.CanStartSend && !overlayBlocking;
 
         StopSendButton.Visibility = snap.Mode == AppMode.Sending ? Visibility.Visible : Visibility.Collapsed;
         StopSendButton.IsEnabled = snap.CanStopSend;
+        string stopSendDescription = BuildStopSendDescription();
+        StopSendButton.ToolTip = stopSendDescription;
+        AutomationProperties.SetHelpText(StopSendButton, stopSendDescription);
 
         StopAllButton.IsEnabled = snap.CanStopAll;
+
+        if (headerLayoutAffected)
+            UpdateResponsiveHeaderPlacement(ActualWidth > 0 ? ActualWidth : Width);
     }
 
     private void UpdateBanners(AppSnapshot snap, AppSnapshot? prev)
     {
+        string guidance = BuildStatusGuidanceText(snap);
+        StatusGuidanceText.Text = guidance;
+        AutomationProperties.SetName(StatusGuidanceText, guidance);
+
         bool showDemo = isDemoMode;
         bool showPlaceholder = snap.UsingPlaceholderOutputs && !string.IsNullOrEmpty(snap.PlaceholderNotice);
         InfoStripBanner.Visibility = (showDemo || showPlaceholder) ? Visibility.Visible : Visibility.Collapsed;
@@ -631,20 +814,27 @@ public partial class MainWindow : Window
         if (showPlaceholder)
             PlaceholderBannerText.Text = snap.PlaceholderNotice!;
 
+        bool wasHeadphoneVisible = HeadphoneBanner.Visibility == Visibility.Visible;
         HeadphoneBanner.Visibility = snap.HeadphoneWarningPending ? Visibility.Visible : Visibility.Collapsed;
+        if (!wasHeadphoneVisible && HeadphoneBanner.Visibility == Visibility.Visible)
+            HeadphoneBanner.BringIntoView();
 
         bool hearingAppInEar = IsHearingAppAudioInEar(snap);
         if (!hearingAppInEar)
             earOverlapDismissedForCurrentSession = false;
 
+        bool wasEarOverlapVisible = EarOverlapBanner.Visibility == Visibility.Visible;
         bool showEarOverlap = hearingAppInEar && !earOverlapDismissedForCurrentSession;
         EarOverlapBanner.Visibility = showEarOverlap ? Visibility.Visible : Visibility.Collapsed;
         if (showEarOverlap)
         {
             EarOverlapBannerText.Text = DestinationValidator.EarOverlapAdvisoryText;
             AutomationProperties.SetName(EarOverlapBannerText, DestinationValidator.EarOverlapAdvisoryText);
+            if (!wasEarOverlapVisible)
+                EarOverlapBanner.BringIntoView();
         }
 
+        bool wasErrorVisible = ErrorBanner.Visibility == Visibility.Visible;
         if (snap.Mode == AppMode.Error)
         {
             ErrorBanner.Visibility = Visibility.Visible;
@@ -664,11 +854,16 @@ public partial class MainWindow : Window
             {
                 ErrorDetailExpander.Visibility = Visibility.Collapsed;
             }
+
+            if (!wasErrorVisible)
+                ErrorBanner.BringIntoView();
         }
         else
         {
             ErrorBanner.Visibility = Visibility.Collapsed;
         }
+
+        UpdateBannerScrollMaxHeight();
 
         AddSourceButton.IsEnabled = snap.CanAddSource && !isSaveAsOverlayOpen;
         AddSourceButton.ToolTip = snap.CanAddSource ? "音源を追加" : snap.AddSourceDisabledReason ?? "音源を追加できません";
@@ -1813,10 +2008,15 @@ public partial class MainWindow : Window
         if (prev is null)
             return;
 
-        // 1. Error entered (Assertive)
+        // 1. Error entered (Assertive; never duplicated to Polite)
         if (prev.Mode != AppMode.Error && snap.Mode == AppMode.Error)
         {
-            RaiseLiveAnnouncement(snap.ErrorMessage ?? "エラーが発生しました。", assertive: true);
+            string errorStatus = FormatDisplayStatusText(snap.StatusText);
+            string detail = snap.ErrorMessage ?? "エラーが発生しました。";
+            string msg = detail.StartsWith(errorStatus, StringComparison.Ordinal)
+                ? detail
+                : $"{errorStatus}。{detail}";
+            RaiseLiveAnnouncement(msg, assertive: true);
             return;
         }
 
@@ -1845,8 +2045,14 @@ public partial class MainWindow : Window
         if (lossMessages.Count > 0)
             RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
 
-        // 3-6. Collect all Polite announcements occurring in this tick so none are dropped.
+        // 3-7. Collect all Polite announcements occurring in this tick so none are dropped.
+        // Skip status-text transitions while remaining in Error (e.g. Error+IsStopping -> Error) to avoid double-announcing with Assertive.
         var politeMessages = new List<string>();
+        string prevDisplayStatus = FormatDisplayStatusText(prev.StatusText);
+        string currentDisplayStatus = FormatDisplayStatusText(snap.StatusText);
+        if (currentDisplayStatus != prevDisplayStatus && snap.Mode != AppMode.Error)
+            politeMessages.Add(currentDisplayStatus);
+
         var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
         var dstNames = snap.Destinations.ToDictionary(d => d.Id, d => d.Name);
 
@@ -1913,9 +2119,15 @@ public partial class MainWindow : Window
     private void RaiseLiveAnnouncement(string text, bool assertive)
     {
         if (assertive)
+        {
+            AssertiveAnnouncementCountForTests++;
             LastAssertiveAnnouncementForTests = text;
+        }
         else
+        {
+            PoliteAnnouncementCountForTests++;
             LastPoliteAnnouncementForTests = text;
+        }
 
         TextBlock target = assertive ? AssertiveLiveRegion : PoliteLiveRegion;
         target.Text = text;
