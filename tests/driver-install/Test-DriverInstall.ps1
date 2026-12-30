@@ -27,7 +27,15 @@ function Get-Endpoints { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -Erro
 function Get-PackageName { @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq $inf.Name } | ForEach-Object Driver) }
 function Get-DriverState { (Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like "*\$($sys.Name)" }).State }
 function Get-TestDevice { Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains $HardwareId } }
-function Get-RecordingNames { @(& "$Tools\hwrec.exe" list | Where-Object { $_ }) }
+function Try-GetRecordingNames {
+    $lines = @(& "$Tools\hwrec.exe" list 2>$null)
+    [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Names = @($lines | Where-Object { $_ }) }
+}
+function Get-RecordingNames {
+    $res = Try-GetRecordingNames
+    if (-not $res.Ok) { throw '録音デバイスの一覧を取得できない' }
+    $res.Names
+}
 
 $recordings = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\recordings"
 function Start-Tool([string] $Exe, [string[]] $Arguments) {
@@ -82,14 +90,18 @@ function Install-Driver([string] $Label) {
 }
 function Wait-Microphone {
     for ($i = 0; $i -lt 20; $i++) {
-        $name = Get-RecordingNames | Where-Object { $_ -notin $beforeNames } | Select-Object -First 1
-        if ($name) { return $name }
+        $res = Try-GetRecordingNames
+        if ($res.Ok) {
+            $name = $res.Names | Where-Object { $_ -notin $beforeNames } | Select-Object -First 1
+            if ($name) { return $name }
+        }
         Start-Sleep 1
     }
 }
 function Wait-MicrophoneGone([string] $Name = $script:micName) {
     for ($i = 0; $i -lt 40; $i++) {
-        if ($Name -notin (Get-RecordingNames)) { return $true }
+        $res = Try-GetRecordingNames
+        if ($res.Ok -and $Name -notin $res.Names) { return $true }
         Start-Sleep -Milliseconds 500
     }
     $false
@@ -102,7 +114,8 @@ function Uninstall-Driver([string] $Label) {
     $left = @(Get-TestDevice).Count
     $package = @(Get-PackageName).Count
     $state = Get-DriverState
-    $same = -not (Compare-Object @($before) @(Get-Endpoints)) -and -not (Compare-Object @($beforeNames) @(Get-RecordingNames))
+    $rec = Try-GetRecordingNames
+    $same = $rec.Ok -and -not (Compare-Object @($before) @(Get-Endpoints)) -and -not (Compare-Object @($beforeNames) @($rec.Names))
     $passed = -not ($codes | Where-Object { $_ -ne 0 }) -and $left -eq 0 -and $package -eq 0 -and $state -ne 'Running' -and $same
     # 録音中に無効化や削除をすると、Windowsの再起動まで完了しない。この環境では再起動できない。
     if ($rebootPending -and -not ($codes | Where-Object { $_ -notin 0, 3010 })) { $passed = $null }

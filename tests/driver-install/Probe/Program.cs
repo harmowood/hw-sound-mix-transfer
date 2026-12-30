@@ -26,6 +26,8 @@ if (args is not [("idle" or "capture") and var mode, var secondsText] ||
 bool capture = mode == "capture";
 var failures = new List<string>();
 int failureCount = 0, cases = 0;
+bool hasInitialGeneration = false;
+uint initialGeneration = 0;
 byte[] output = new byte[StatusSize + 8];
 
 SafeFileHandle device = Open(Path, ReadWrite, 0, out int opened);
@@ -71,7 +73,8 @@ foreach (uint value in new uint[] { 1, uint.MaxValue })
 Send("断られた後のSTATUS", Status, [], StatusSize, BadCommand);
 
 Send("CONNECT", Connect, ConnectRequest(), StatusSize, 0);
-uint initialGeneration = Field(12);
+initialGeneration = Field(12);
+hasInitialGeneration = true;
 uint generation = initialGeneration;
 if ((Field(8) == 1) != capture)
     Fail($"録音の状態が指定と違う（capturing={Field(8)}）");
@@ -189,6 +192,8 @@ void CheckReply(string name, uint command, byte[] input, int code, int returned)
         Fail($"{name}: 応答の内容が不正");
         return;
     }
+    if (hasInitialGeneration && replyGeneration != initialGeneration)
+        Fail($"{name}: 録音番号が変わった（{replyGeneration} != {initialGeneration}）");
     if (command != Write)
     {
         if (accepted != 0)
@@ -202,10 +207,14 @@ void CheckReply(string name, uint command, byte[] input, int code, int returned)
     }
     uint sentFrames = BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(4));
     uint sentGeneration = BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(8));
-    if (accepted > sentFrames || accepted > MaxFrames)
+    if (sentFrames is 0 or > MaxFrames)
+        Fail($"{name}: 不正なframeCount={sentFrames}のWRITEが成功した");
+    else if (accepted > sentFrames || accepted > MaxFrames)
         Fail($"{name}: acceptedFrames={accepted}（送信 {sentFrames}）");
     else if ((capturing == 0 || sentGeneration != replyGeneration) && accepted != 0)
         Fail($"{name}: 条件外でacceptedFrames={accepted}（capturing={capturing}, gen={sentGeneration}/{replyGeneration}）");
+    else if (capturing == 1 && sentGeneration == replyGeneration && queued < Capacity && accepted == 0)
+        Fail($"{name}: 空きがあるのにacceptedFrames=0（queued={queued}/{Capacity}）");
 }
 
 uint Field(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(offset));
@@ -288,11 +297,7 @@ int RandomCalls(TimeSpan duration)
             if (command == Connect && actual == 0)
                 connected = true;
             if (actual == 0)
-            {
-                if (Field(12) != initialGeneration)
-                    Fail($"乱数 {calls}件目 録音番号が変わった（{Field(12)} != {initialGeneration}）");
                 generation = Field(12);
-            }
         }
         device.Dispose();
     }
