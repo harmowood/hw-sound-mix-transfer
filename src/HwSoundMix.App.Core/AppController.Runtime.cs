@@ -731,12 +731,12 @@ public sealed partial class AppController
                 if (runtimeOutputs.ContainsKey(dest.Id)) continue;
                 if (!DestinationValidator.IsValidDeviceId(dest.Target.DeviceId))
                 {
-                    MarkDestinationFailed(dest.Id, dest.InstanceVersion, unchecked((int)0x80070057));
+                    MarkDestinationFailed(dest.Id, dest.InstanceVersion, RenderNative.EInvalidArg, FailureStage.InvalidTarget);
                     return false;
                 }
                 if (IsUnavailableLocked(dest.Target.Kind, dest.Target.DeviceId))
                 {
-                    MarkDestinationFailed(dest.Id, dest.InstanceVersion, unchecked((int)0x800705B4));
+                    MarkDestinationFailed(dest.Id, dest.InstanceVersion, RenderNative.ErrorTimeout, FailureStage.PreviousOutputPending);
                     return false;
                 }
                 p = ReserveLocked(PartKind.Output, dest.Id, dest.InstanceVersion,
@@ -922,7 +922,27 @@ public sealed partial class AppController
         }
     }
 
-    private void MarkDestinationFailed(int destId, int instanceVersion, int code)
+    private void CheckPreviousOutputLocked(DestinationEntry dest)
+    {
+        if (IsUnavailableLocked(dest.Kind, dest.Target.DeviceId ?? dest.Target.SavedDeviceId))
+            SetDestinationFailedLocked(dest, RenderNative.ErrorTimeout, FailureStage.PreviousOutputPending);
+    }
+
+    private void SetDestinationFailedLocked(DestinationEntry dest, int code, FailureStage? stage)
+    {
+        // Before reservation there is no Part to deduplicate by. Undo can restore an already failed row.
+        if (stage.HasValue && dest.RuntimeState != CaptureState.Failed)
+        {
+            var target = dest.Kind == DestinationKind.Ear ? DiagnosticTarget.Ear : DiagnosticTarget.VirtualMic;
+            diagnostics?.TryRecord(new FailureEvent(DateTime.UtcNow, target, CaptureState.Failed, stage.Value, code, mode));
+        }
+        dest.RuntimeState = CaptureState.Failed;
+        dest.ErrorCode = code;
+        dest.WaitReason = OutputWaitReason.None;
+    }
+
+    // Start errors on an existing Part have already been recorded by RecordTerminalLocked.
+    private void MarkDestinationFailed(int destId, int instanceVersion, int code, FailureStage? stage = null)
     {
         lock (stateLock)
         {
@@ -930,9 +950,7 @@ public sealed partial class AppController
             if (dest is null || dest.InstanceVersion != instanceVersion)
                 return;
 
-            dest.RuntimeState = CaptureState.Failed;
-            dest.ErrorCode = code;
-            dest.WaitReason = OutputWaitReason.None;
+            SetDestinationFailedLocked(dest, code, stage);
 
             if (destMeters.TryGetValue(destId, out MeterTracker? m))
                 m.Reset();

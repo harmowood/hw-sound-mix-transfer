@@ -10,7 +10,7 @@ internal enum FailureStage
 {
     Exception, Open, GetState, GetBufferSize, InitialPadding, InitialFill, Start,
     WaitError, StallTimeout, GetCurrentPadding, GetBuffer, ReleaseBuffer, StopReset,
-    ReleaseAll, BeforeFirstFrame, Capture, Output, Stop
+    ReleaseAll, BeforeFirstFrame, Capture, Output, Stop, PreviousOutputPending, InvalidTarget
 }
 
 // Only fixed names and numbers can cross the logging boundary.

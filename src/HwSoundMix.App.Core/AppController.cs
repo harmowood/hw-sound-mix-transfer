@@ -557,12 +557,7 @@ public sealed partial class AppController : IDisposable
             int id = nextRowColId++;
             string displayName = device.Kind == DestinationKind.Ear ? "モニター出力" : device.Name;
             var entry = new DestinationEntry(id, displayName, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
-            if (IsUnavailableLocked(device.Kind, device.Id))
-            {
-                entry.RuntimeState = CaptureState.Failed;
-                entry.ErrorCode = unchecked((int)0x800705B4);
-                entry.WaitReason = OutputWaitReason.None;
-            }
+            CheckPreviousOutputLocked(entry);
             destinations.Add(entry);
             destMeters[id] = new MeterTracker();
             foreach (SourceEntry s in sources)
@@ -990,11 +985,7 @@ public sealed partial class AppController : IDisposable
                 }
                 entry.WaitReason = OutputWaitReason.None;
                 entry.InstanceVersion++;
-                if (IsUnavailableLocked(entry.Kind, entry.Target.DeviceId ?? entry.Target.SavedDeviceId))
-                {
-                    entry.RuntimeState = CaptureState.Failed;
-                    entry.ErrorCode = unchecked((int)0x800705B4);
-                }
+                CheckPreviousOutputLocked(entry);
                 if (entry.TargetAppSourceId is int tid && sources.All(s => s.Id != tid || s.Target.Kind != SourceKind.App))
                     entry.TargetAppSourceId = null;
 
@@ -1502,11 +1493,7 @@ public sealed partial class AppController : IDisposable
                     ColumnMuted = pd.ColumnMuted,
                     TargetAppSourceId = targetAppId
                 };
-                if (IsUnavailableLocked(pd.Kind, target.DeviceId ?? target.SavedDeviceId))
-                {
-                    entry.RuntimeState = CaptureState.Failed;
-                    entry.ErrorCode = unchecked((int)0x800705B4);
-                }
+                CheckPreviousOutputLocked(entry);
                 destinations.Add(entry);
                 destMeters[id] = new MeterTracker();
             }

@@ -212,8 +212,122 @@ public sealed class DiagnosticLogTests
         StringAssert.EndsWith(File.ReadAllText(LogPath + ".1"), Line);
     }
 
-    private static AppController CreateController(ICaptureFactory captures, DiagnosticLog log) =>
-        new(() => new MixEngine(() => new FakeEngineTimer()), captures, new FakeOutputFactory(),
-            new FakeSourceCatalog(), new FakeDestinationCatalog(), new InMemoryPresetStore(),
+    [TestMethod]
+    [DataRow("Readd")]
+    [DataRow("Reselect")]
+    [DataRow("RestartSend")]
+    [DataRow("Undo")]
+    public void PendingOpen_RecordsOneFailurePerTransition(string operation)
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var outputs = new FakeOutputFactory
+        {
+            Configure = _ =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        bool sending = operation == "RestartSend";
+        var device = sending
+            ? new OutputDeviceInfo(DestinationValidator.VirtualMicDeviceId, "private", DestinationKind.VirtualMic, false)
+            : new OutputDeviceInfo("private-id", "private", DestinationKind.Ear, false);
+        using (var controller = CreateController(new FakeCaptureFactory(), new DiagnosticLog(directory), outputs))
+        {
+            int id = controller.AddDestination(device).ExistingId!.Value;
+            try
+            {
+                if (sending) controller.StartSend();
+                else controller.StartCheck();
+                Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+                switch (operation)
+                {
+                    case "Readd":
+                        controller.RemoveDestination(id);
+                        Assert.IsTrue(controller.AddDestination(device).Succeeded);
+                        break;
+                    case "Reselect":
+                        Assert.IsTrue(controller.ReselectDestination(id, device).Succeeded);
+                        break;
+                    case "RestartSend":
+                        controller.StopSend();
+                        controller.StartSend();
+                        break;
+                    case "Undo":
+                        controller.RemoveDestination(id);
+                        Assert.IsTrue(controller.Undo().Succeeded);
+                        // Restoring an already failed row is not another transition.
+                        controller.RemoveDestination(id);
+                        Assert.IsTrue(controller.Undo().Succeeded);
+                        break;
+                }
+                Assert.IsTrue(SpinWait.SpinUntil(
+                    () => controller.GetSnapshot().Destinations.Single().RuntimeState == CaptureState.Failed,
+                    TimeSpan.FromSeconds(5)));
+            }
+            finally { release.Set(); }
+
+            controller.WaitForReconcileIdle();
+            controller.Poll();
+            controller.Poll();
+            Assert.HasCount(1, outputs.Created);
+            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single().RuntimeState);
+        }
+        StringAssert.EndsWith(File.ReadAllLines(LogPath).Single(), sending
+            ? "|VirtualMic|Failed|PreviousOutputPending|0x800705B4|Sending"
+            : "|Ear|Failed|PreviousOutputPending|0x800705B4|Checking");
+    }
+
+    [TestMethod]
+    public async Task Preset_UnconfirmedOutputRecordsNewRowOnceAfterStopFailure()
+    {
+        var device = new OutputDeviceInfo("private-id", "private", DestinationKind.Ear, false);
+        var catalog = new FakeDestinationCatalog();
+        catalog.PlaybackDevices.Add(device);
+        var outputs = new FakeOutputFactory { Configure = h => h.Result = StopResult.Timeout };
+        using (var controller = CreateController(new FakeCaptureFactory(), new DiagnosticLog(directory), outputs, catalog))
+        {
+            controller.AddDestination(device);
+            await controller.SavePresetAsync("saved");
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            controller.StopAll();
+            controller.WaitForReconcileIdle();
+            Assert.AreEqual(AppMode.Error, controller.GetSnapshot().Mode);
+            controller.ReturnToStoppedFromError();
+            await controller.LoadPresetAsync("saved");
+            controller.Poll();
+            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single().RuntimeState);
+        }
+        string[] lines = File.ReadAllLines(LogPath);
+        Assert.HasCount(2, lines);
+        StringAssert.EndsWith(lines[0], "|Ear|Failed|Stop|0x800705B4|Stopped");
+        StringAssert.EndsWith(lines[1], "|Ear|Failed|PreviousOutputPending|0x800705B4|Stopped");
+    }
+
+    [TestMethod]
+    public void InvalidTarget_RecordsOnceBeforeOpeningOutput()
+    {
+        var outputs = new FakeOutputFactory();
+        using (var controller = CreateController(new FakeCaptureFactory(), new DiagnosticLog(directory), outputs))
+        {
+            controller.AddDestination(new OutputDeviceInfo("valid", "private", DestinationKind.Ear, false));
+            // Public selection rejects embedded NULs. Simulate a corrupt target before reconciliation.
+            var target = controller.GetSnapshot().Destinations.Single().Target;
+            typeof(DestinationTarget).GetProperty(nameof(DestinationTarget.DeviceId))!.SetValue(target, "bad\0id");
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            controller.Poll();
+            Assert.IsEmpty(outputs.Created);
+            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single().RuntimeState);
+        }
+        StringAssert.EndsWith(File.ReadAllLines(LogPath).Single(), "|Ear|Failed|InvalidTarget|0x80070057|Checking");
+    }
+
+    private static AppController CreateController(ICaptureFactory captures, DiagnosticLog log,
+        IOutputFactory? outputs = null, IDestinationCatalog? catalog = null) =>
+        new(() => new MixEngine(() => new FakeEngineTimer()), captures, outputs ?? new FakeOutputFactory(),
+            new FakeSourceCatalog(), catalog ?? new FakeDestinationCatalog(), new InMemoryPresetStore(),
             new FakeClock(), diagnostics: log);
 }
