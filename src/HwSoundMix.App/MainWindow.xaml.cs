@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private readonly IAppSettingsStore settingsStore;
     private readonly AppSettingsSaveQueue settingsSaveQueue;
     private readonly ISystemThemeReader systemThemeReader;
+    private readonly ISystemSettingsLauncher systemSettingsLauncher;
     private readonly DispatcherTimer pollTimer;
     private readonly PowerNotificationBridge powerBridge;
 
@@ -45,10 +46,16 @@ public partial class MainWindow : Window
     private TextBlock? overlayHighContrastNote;
     private Border? overlayEarOverlapAdvisory;
     private TextBlock? overlayEarOverlapAdvisoryText;
+    private Button? overlayOpenVolumeMixerButton;
+    private TextBlock? overlayEarOverlapErrorText;
     private Border? overlayPreviewNoticeBanner;
     private TextBlock? overlayPreviewNoticeText;
     private bool earOverlapDismissedForCurrentSession;
+    private string? volumeMixerLaunchErrorNotice;
     private bool? lastPreviewButtonIsStop;
+
+    internal const string VolumeMixerOpenFailedMessage =
+        "Windowsの音量ミキサーを開けませんでした。設定 → システム → サウンド → 音量ミキサー を開いてください。";
 
     private ThemePreference currentThemePreference;
     private AppThemeMode currentEffectiveTheme;
@@ -105,9 +112,14 @@ public partial class MainWindow : Window
     internal Border HeadphoneBannerForTests => HeadphoneBanner;
     internal Border EarOverlapBannerForTests => EarOverlapBanner;
     internal TextBlock EarOverlapBannerTextForTests => EarOverlapBannerText;
+    internal TextBlock EarOverlapLaunchErrorTextForTests => EarOverlapLaunchErrorText;
+    internal Button OpenVolumeMixerButtonForTests => OpenVolumeMixerButton;
     internal Button DismissEarOverlapButtonForTests => DismissEarOverlapButton;
     internal Border? OverlayEarOverlapAdvisoryForTests => overlayEarOverlapAdvisory;
     internal TextBlock? OverlayEarOverlapAdvisoryTextForTests => overlayEarOverlapAdvisoryText;
+    internal Button? OverlayOpenVolumeMixerButtonForTests => overlayOpenVolumeMixerButton;
+    internal TextBlock? OverlayEarOverlapErrorTextForTests => overlayEarOverlapErrorText;
+    internal UIElement? LastOverlayTabTargetForTests { get; private set; }
     internal Border? OverlayPreviewNoticeBannerForTests => overlayPreviewNoticeBanner;
     internal TextBlock? OverlayPreviewNoticeTextForTests => overlayPreviewNoticeText;
     internal ThemePreference CurrentThemePreference => currentThemePreference;
@@ -137,7 +149,8 @@ public partial class MainWindow : Window
         IPowerNotificationRegistrar? powerNotificationRegistrar = null,
         IAppSettingsStore? settingsStore = null,
         ThemePreference? initialThemePreference = null,
-        ISystemThemeReader? systemThemeReader = null)
+        ISystemThemeReader? systemThemeReader = null,
+        ISystemSettingsLauncher? systemSettingsLauncher = null)
     {
         this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
         this.isDemoMode = isDemoMode;
@@ -146,6 +159,7 @@ public partial class MainWindow : Window
         this.settingsStore = settingsStore ?? new InMemoryAppSettingsStore();
         settingsSaveQueue = new AppSettingsSaveQueue(this.settingsStore, OnSettingsSaveCompleted);
         this.systemThemeReader = systemThemeReader ?? WindowsSystemThemeReader.Instance;
+        this.systemSettingsLauncher = systemSettingsLauncher ?? WindowsSystemSettingsLauncher.Instance;
         currentThemePreference = initialThemePreference ?? this.settingsStore.Load().Theme;
         lastKnownSystemHighContrast = this.systemThemeReader.IsHighContrast;
         lastAppliedTextScale = this.systemThemeReader.TextScaleFactor;
@@ -371,6 +385,7 @@ public partial class MainWindow : Window
             ErrorReturnToStoppedButton.BringIntoView();
         };
         DismissHeadphoneButton.GotKeyboardFocus += (_, _) => DismissHeadphoneButton.BringIntoView();
+        OpenVolumeMixerButton.GotKeyboardFocus += (_, _) => OpenVolumeMixerButton.BringIntoView();
         DismissEarOverlapButton.GotKeyboardFocus += (_, _) => DismissEarOverlapButton.BringIntoView();
         PresetPickerButton.GotKeyboardFocus += (_, _) => PresetPickerButton.BringIntoView();
         PresetSaveMenuButton.GotKeyboardFocus += (_, _) => PresetSaveMenuButton.BringIntoView();
@@ -960,8 +975,14 @@ public partial class MainWindow : Window
         {
             EarOverlapBannerText.Text = DestinationValidator.EarOverlapAdvisoryText;
             AutomationProperties.SetName(EarOverlapBannerText, DestinationValidator.EarOverlapAdvisoryText);
+            UpdateVolumeMixerLaunchErrorUi();
             if (!wasEarOverlapVisible)
                 EarOverlapBanner.BringIntoView();
+        }
+        else if (!snap.Overlay.IsOpen)
+        {
+            volumeMixerLaunchErrorNotice = null;
+            UpdateVolumeMixerLaunchErrorUi();
         }
 
         bool wasErrorVisible = ErrorBanner.Visibility == Visibility.Visible;
@@ -1371,9 +1392,16 @@ public partial class MainWindow : Window
                 overlayHighContrastNote = null;
                 overlayEarOverlapAdvisory = null;
                 overlayEarOverlapAdvisoryText = null;
+                overlayOpenVolumeMixerButton = null;
+                overlayEarOverlapErrorText = null;
                 overlayPreviewNoticeBanner = null;
                 overlayPreviewNoticeText = null;
                 lastRenderedOverlay = null;
+                if (EarOverlapBanner.Visibility != Visibility.Visible)
+                {
+                    volumeMixerLaunchErrorNotice = null;
+                    UpdateVolumeMixerLaunchErrorUi();
+                }
             }
             return false;
         }
@@ -1402,6 +1430,8 @@ public partial class MainWindow : Window
         overlayHighContrastNote = null;
         overlayEarOverlapAdvisory = null;
         overlayEarOverlapAdvisoryText = null;
+        overlayOpenVolumeMixerButton = null;
+        overlayEarOverlapErrorText = null;
         overlayPreviewNoticeBanner = null;
         overlayPreviewNoticeText = null;
         OverlayBodyPanel.Children.Clear();
@@ -1794,9 +1824,16 @@ public partial class MainWindow : Window
             if (showEarSection)
             {
                 AddOverlaySectionHeader("再生機器（自分の耳）");
-                Border advisory = CreateOverlayInfoBanner(DestinationValidator.EarOverlapAdvisoryText, out TextBlock advisoryText);
+                Border advisory = CreateOverlayEarOverlapAdvisoryBanner(
+                    DestinationValidator.EarOverlapAdvisoryText,
+                    out TextBlock advisoryText,
+                    out Button openVolumeMixerBtn,
+                    out TextBlock launchErrorText);
                 overlayEarOverlapAdvisory = advisory;
                 overlayEarOverlapAdvisoryText = advisoryText;
+                overlayOpenVolumeMixerButton = openVolumeMixerBtn;
+                overlayEarOverlapErrorText = launchErrorText;
+                UpdateVolumeMixerLaunchErrorUi();
                 OverlayBodyPanel.Children.Add(advisory);
 
                 if (ears.Count == 0)
@@ -1858,6 +1895,67 @@ public partial class MainWindow : Window
             CornerRadius = new CornerRadius(6),
             BorderThickness = new Thickness(1),
             Child = text
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "BannerBgBrush");
+        border.SetResourceReference(Border.BorderBrushProperty, "BannerEdgeBrush");
+        return border;
+    }
+
+    private Border CreateOverlayEarOverlapAdvisoryBanner(
+        string message,
+        out TextBlock textBlock,
+        out Button openButton,
+        out TextBlock errorTextBlock)
+    {
+        var text = new TextBlock
+        {
+            Text = message,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        text.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        text.SetResourceReference(TextBlock.ForegroundProperty, "BannerFgBrush");
+        AutomationProperties.SetName(text, message);
+        textBlock = text;
+
+        var button = new Button
+        {
+            Content = "音量ミキサーを開く",
+            Padding = new Thickness(10, 0, 10, 0),
+            Margin = new Thickness(0, 8, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            ToolTip = "Windowsの音量ミキサーを開きます"
+        };
+        button.SetResourceReference(StyleProperty, "MixButtonStyle");
+        button.SetResourceReference(Control.ForegroundProperty, "InkBrush");
+        AutomationProperties.SetName(button, "Windowsの音量ミキサーを開く");
+        button.GotKeyboardFocus += (_, _) => button.BringIntoView();
+        button.Click += OnOpenVolumeMixerClick;
+        openButton = button;
+
+        var errorText = new TextBlock
+        {
+            Visibility = Visibility.Collapsed,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        errorText.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        errorText.SetResourceReference(TextBlock.ForegroundProperty, "MuteBrush");
+        errorTextBlock = errorText;
+
+        var stack = new StackPanel();
+        stack.Children.Add(text);
+        stack.Children.Add(button);
+        stack.Children.Add(errorText);
+
+        var border = new Border
+        {
+            Margin = new Thickness(20, 4, 20, 8),
+            Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Child = stack
         };
         border.SetResourceReference(Border.BackgroundProperty, "BannerBgBrush");
         border.SetResourceReference(Border.BorderBrushProperty, "BannerEdgeBrush");
@@ -2048,6 +2146,8 @@ public partial class MainWindow : Window
         overlayHighContrastNote = null;
         overlayEarOverlapAdvisory = null;
         overlayEarOverlapAdvisoryText = null;
+        overlayOpenVolumeMixerButton = null;
+        overlayEarOverlapErrorText = null;
         overlayPreviewNoticeBanner = null;
         overlayPreviewNoticeText = null;
         OverlayBodyPanel.Children.Clear();
@@ -2544,10 +2644,60 @@ public partial class MainWindow : Window
         ApplySnapshot(controller.GetSnapshot());
     }
 
+    private void OnOpenVolumeMixerClick(object sender, RoutedEventArgs e)
+    {
+        OpenVolumeMixer();
+    }
+
+    internal bool OpenVolumeMixer()
+    {
+        SystemSettingsLaunchResult result = systemSettingsLauncher.OpenVolumeMixer();
+        if (result.Succeeded)
+        {
+            volumeMixerLaunchErrorNotice = null;
+            UpdateVolumeMixerLaunchErrorUi();
+            return true;
+        }
+
+        volumeMixerLaunchErrorNotice = VolumeMixerOpenFailedMessage;
+        UpdateVolumeMixerLaunchErrorUi();
+        RaiseLiveAnnouncement(VolumeMixerOpenFailedMessage, assertive: false);
+        return false;
+    }
+
+    private void UpdateVolumeMixerLaunchErrorUi()
+    {
+        bool hasError = !string.IsNullOrEmpty(volumeMixerLaunchErrorNotice);
+        string text = volumeMixerLaunchErrorNotice ?? string.Empty;
+
+        EarOverlapLaunchErrorText.Text = text;
+        EarOverlapLaunchErrorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(EarOverlapLaunchErrorText, text);
+
+        if (overlayEarOverlapErrorText is not null)
+        {
+            overlayEarOverlapErrorText.Text = text;
+            overlayEarOverlapErrorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(overlayEarOverlapErrorText, text);
+        }
+
+        if (hasError)
+        {
+            if (overlayEarOverlapErrorText is not null)
+                overlayEarOverlapErrorText.BringIntoView();
+            else if (EarOverlapBanner.Visibility == Visibility.Visible)
+                EarOverlapLaunchErrorText.BringIntoView();
+        }
+    }
+
     private void OnDismissEarOverlapClick(object sender, RoutedEventArgs e)
     {
-        bool hadFocus = ReferenceEquals(Keyboard.FocusedElement, DismissEarOverlapButton) || DismissEarOverlapButton.IsKeyboardFocusWithin;
+        bool hadFocus = ReferenceEquals(Keyboard.FocusedElement, DismissEarOverlapButton) ||
+            ReferenceEquals(Keyboard.FocusedElement, OpenVolumeMixerButton) ||
+            EarOverlapBanner.IsKeyboardFocusWithin;
         earOverlapDismissedForCurrentSession = true;
+        volumeMixerLaunchErrorNotice = null;
+        UpdateVolumeMixerLaunchErrorUi();
         if (lastSnapshot is not null)
             UpdateBanners(lastSnapshot, lastSnapshot);
         if (hadFocus && lastSnapshot is not null)
@@ -2776,7 +2926,7 @@ public partial class MainWindow : Window
         RoutedKeyAction action = TableKeyboardRouter.RouteKeyDown(
             key, ctrl, shift, actualFocus, snap.Mode, snap.Overlay.Kind, isSaveAsOverlayOpen, isRepeat, imeProcessedKey);
 
-        return ExecuteRoutedKeyAction(action, actualFocus, snap);
+        return ExecuteRoutedKeyAction(action, actualFocus, snap, actualFocusedElement);
     }
 
     internal bool DispatchTextInput(string? text, object? actualFocusedElement)
@@ -2787,10 +2937,14 @@ public partial class MainWindow : Window
         RoutedKeyAction action = TableKeyboardRouter.RouteTextInput(
             text, actualFocus, snap.Mode, snap.Overlay.Kind, isSaveAsOverlayOpen);
 
-        return ExecuteRoutedKeyAction(action, actualFocus, snap);
+        return ExecuteRoutedKeyAction(action, actualFocus, snap, actualFocusedElement);
     }
 
-    private bool ExecuteRoutedKeyAction(RoutedKeyAction action, FocusedUiTarget actualFocus, AppSnapshot snap)
+    private bool ExecuteRoutedKeyAction(
+        RoutedKeyAction action,
+        FocusedUiTarget actualFocus,
+        AppSnapshot snap,
+        object? actualFocusedElement = null)
     {
         switch (action.Kind)
         {
@@ -2820,6 +2974,10 @@ public partial class MainWindow : Window
                 if (isSaveAsOverlayOpen)
                 {
                     MoveSaveAsOverlayTab(reverse: action.Shift);
+                }
+                else if (overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true })
+                {
+                    MoveOverlayTabWithVolumeMixer(reverse: action.Shift, snap, actualFocusedElement);
                 }
                 else
                 {
@@ -2936,6 +3094,74 @@ public partial class MainWindow : Window
             ? (reverse ? ring.Count - 1 : 0)
             : (reverse ? (idx - 1 + ring.Count) % ring.Count : (idx + 1) % ring.Count);
         ring[next].Focus();
+    }
+
+    private void MoveOverlayTabWithVolumeMixer(bool reverse, AppSnapshot snap, object? actualFocusedElement)
+    {
+        var ring = new List<(UIElement Element, FocusTarget? Target)>();
+        if (OverlayRefreshButton.Visibility == Visibility.Visible && OverlayRefreshButton.IsEnabled)
+            ring.Add((OverlayRefreshButton, new FocusTarget(FocusArea.OverlayRefreshButton)));
+
+        foreach (OverlayCandidateSnapshot c in snap.Overlay.Candidates)
+        {
+            if (c.CanSelect &&
+                c.IsVirtualMic &&
+                overlayCandidateButtons.TryGetValue(c.CandidateKey, out Button? vmicBtn) &&
+                vmicBtn.Visibility == Visibility.Visible &&
+                vmicBtn.IsEnabled)
+            {
+                ring.Add((vmicBtn, new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: c.CandidateKey)));
+            }
+        }
+
+        if (overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true })
+            ring.Add((overlayOpenVolumeMixerButton, null));
+
+        foreach (OverlayCandidateSnapshot c in snap.Overlay.Candidates)
+        {
+            if (c.CanSelect &&
+                c.IsPlaybackDevice &&
+                overlayCandidateButtons.TryGetValue(c.CandidateKey, out Button? earBtn) &&
+                earBtn.Visibility == Visibility.Visible &&
+                earBtn.IsEnabled)
+            {
+                ring.Add((earBtn, new FocusTarget(FocusArea.OverlayCandidate, CandidateKey: c.CandidateKey)));
+            }
+        }
+
+        if (OverlayCloseButton.Visibility == Visibility.Visible && OverlayCloseButton.IsEnabled)
+            ring.Add((OverlayCloseButton, new FocusTarget(FocusArea.OverlayCloseButton)));
+        if (snap.Mode == AppMode.Sending && StopSendButton.Visibility == Visibility.Visible && StopSendButton.IsEnabled)
+            ring.Add((StopSendButton, new FocusTarget(FocusArea.StopSendingButton)));
+        if (StopAllButton.Visibility == Visibility.Visible && StopAllButton.IsEnabled)
+            ring.Add((StopAllButton, new FocusTarget(FocusArea.StopAllButton)));
+
+        if (ring.Count == 0)
+            return;
+
+        object? current = actualFocusedElement
+            ?? Keyboard.FocusedElement
+            ?? (AllowFocusSyncForTests ? FocusManager.GetFocusedElement(this) : null);
+        int idx = current is null ? -1 : ring.FindIndex(item => ReferenceEquals(item.Element, current));
+        if (idx < 0)
+        {
+            UIElement? snapshotEl = ResolveFocusElementForSnapshot(snap);
+            if (snapshotEl is not null)
+                idx = ring.FindIndex(item => ReferenceEquals(item.Element, snapshotEl));
+        }
+
+        int next = idx < 0
+            ? (reverse ? ring.Count - 1 : 0)
+            : (reverse ? (idx - 1 + ring.Count) % ring.Count : (idx + 1) % ring.Count);
+
+        (UIElement nextEl, FocusTarget? nextTarget) = ring[next];
+        if (nextTarget is { } target)
+            controller.SetFocus(target);
+
+        LastOverlayTabTargetForTests = nextEl;
+        nextEl.Focus();
+        if (nextEl is FrameworkElement fe)
+            fe.BringIntoView();
     }
 
     /// <summary>
@@ -3071,8 +3297,13 @@ public partial class MainWindow : Window
         }
         if (HeadphoneBanner.Visibility == Visibility.Visible && DismissHeadphoneButton.IsEnabled)
             list.Add(DismissHeadphoneButton);
-        if (EarOverlapBanner.Visibility == Visibility.Visible && DismissEarOverlapButton.IsEnabled)
-            list.Add(DismissEarOverlapButton);
+        if (EarOverlapBanner.Visibility == Visibility.Visible)
+        {
+            if (OpenVolumeMixerButton.IsEnabled)
+                list.Add(OpenVolumeMixerButton);
+            if (DismissEarOverlapButton.IsEnabled)
+                list.Add(DismissEarOverlapButton);
+        }
         return list;
     }
 
@@ -3152,6 +3383,13 @@ public partial class MainWindow : Window
             currentFocused is RadioButton focusedThemeButton &&
             focusedThemeButton is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
             overlayThemeButtons.ContainsValue(focusedThemeButton))
+        {
+            return;
+        }
+
+        if (snap.Overlay.IsOpen &&
+            overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
+            ReferenceEquals(currentFocused, overlayOpenVolumeMixerButton))
         {
             return;
         }
