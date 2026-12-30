@@ -103,7 +103,8 @@
                                 Visibility="Collapsed"
                                 Margin="0,0,4,0"
                                 ToolTip="自分の耳には引き続き聞こえます"
-                                a:AutomationProperties.Name="送信を停止" />
+                                a:AutomationProperties.Name="送信を停止"
+                                a:AutomationProperties.HelpText="自分の耳には引き続き聞こえます" />
                         <Border x:Name="StopDivider"
                                 Width="1"
                                 Height="30"
@@ -121,21 +122,27 @@
                     <WrapPanel x:Name="HeaderControlsWrap"
                                Orientation="Horizontal"
                                VerticalAlignment="Center">
-                        <!-- Status Indicator (never clipped) -->
-                        <StackPanel x:Name="StatusBadgePanel"
-                                    Orientation="Horizontal"
-                                    VerticalAlignment="Center"
-                                    Margin="0,3,16,3">
+                        <!-- Status Indicator (wraps cleanly within available width, never clipped) -->
+                        <Grid x:Name="StatusBadgePanel"
+                              VerticalAlignment="Center"
+                              Margin="0,3,16,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
                             <ContentPresenter x:Name="StatusIconHost"
+                                              Grid.Column="0"
                                               VerticalAlignment="Center"
                                               Margin="0,0,8,0" />
                             <TextBlock x:Name="StatusTextBlock"
+                                       Grid.Column="1"
                                        Text="停止中"
                                        FontSize="{DynamicResource FontStatus}"
                                        FontWeight="Bold"
                                        Foreground="{DynamicResource SubBrush}"
+                                       TextWrapping="Wrap"
                                        VerticalAlignment="Center" />
-                        </StackPanel>
+                        </Grid>
 
                         <Border x:Name="StatusPresetDivider"
                                 Width="1"

@@ -91,8 +91,10 @@ public partial class MainWindow : Window
     internal Border StatusGuidanceBannerForTests => StatusGuidanceBanner;
     internal TextBlock StatusGuidanceTextForTests => StatusGuidanceText;
     internal Button StartCheckButtonForTests => StartCheckButton;
+    internal Button StopSendButtonForTests => StopSendButton;
     internal Button StopAllButtonForTests => StopAllButton;
     internal TextBlock StatusTextBlockForTests => StatusTextBlock;
+    internal ScrollViewer DestHeaderScrollViewerForTests => DestHeaderScrollViewer;
     internal Border HeadphoneBannerForTests => HeadphoneBanner;
     internal Border EarOverlapBannerForTests => EarOverlapBanner;
     internal TextBlock EarOverlapBannerTextForTests => EarOverlapBannerText;
@@ -457,6 +459,7 @@ public partial class MainWindow : Window
             return element.DesiredSize.Width;
         }
 
+        StatusBadgePanel.MaxWidth = double.PositiveInfinity;
         double statusWidth = MeasureWidth(StatusBadgePanel);
         double statusDividerWidth = MeasureWidth(StatusPresetDivider);
         double presetGroupWidth = MeasureWidth(PresetPickerGroup);
@@ -505,12 +508,12 @@ public partial class MainWindow : Window
             }
         }
 
-        // If the remaining space to the left of the pinned Stop controls cannot fit a single control cleanly,
+        // If the remaining space to the left of the pinned Stop controls cannot fit the widest control or status badge cleanly,
         // pin the Stop controls on Row 0 right and move the rest to Row 1 full width.
-        double minSingleControlWidth = Math.Max(
+        double minButtonWidth = Math.Max(
             Math.Max(MeasureWidth(SettingsButton), MeasureWidth(StartCheckButton)),
-            Math.Max(MeasureWidth(StartSendButton), Math.Min(statusWidth, 240.0 * textScale)));
-        minSingleControlWidth = Math.Max(minSingleControlWidth, 160.0 * textScale);
+            Math.Max(MeasureWidth(StartSendButton), 160.0 * textScale));
+        double minSingleControlWidth = Math.Max(minButtonWidth, Math.Min(statusWidth, usableWidth));
 
         double remainingLeftWidth = usableWidth - stopOnlyWidth - safetyGap;
         bool shouldStackBelowStop = shouldWrap && remainingLeftWidth < minSingleControlWidth;
@@ -531,6 +534,13 @@ public partial class MainWindow : Window
                 HeaderTopRowDock.Children.Add(HeaderControlsWrap);
             }
         }
+
+        // Constrain StatusBadgePanel to the actual available WrapPanel width so long status text wraps instead of clipping.
+        double availableWrapWidth = headerControlsInOverflowRow
+            ? usableWidth
+            : Math.Max(120.0, usableWidth - stopOnlyWidth - safetyGap);
+        double badgeHorizontalMargin = StatusBadgePanel.Margin.Left + StatusBadgePanel.Margin.Right;
+        StatusBadgePanel.MaxWidth = Math.Max(120.0, availableWrapWidth - badgeHorizontalMargin);
 
         UpdateBannerScrollMaxHeight();
     }
@@ -674,14 +684,19 @@ public partial class MainWindow : Window
 
         const string baseText = "入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。";
         DestinationSnapshot? ear = snap.Destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
-        if (ear is null || !ear.Target.IsAssigned)
+        if (ear is null)
             return $"{baseText}聴くには［＋送り先］で『自分の耳』を選んでください。";
-        if (ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
-            return $"{baseText}『自分の耳』の機器を選び直してください。";
+        if (!ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            return $"{baseText}『自分の耳』の列で［選び直す］から機器を選んでください。";
         if (ear.ColumnMuted)
             return $"{baseText}『自分の耳』の列がミュート中です。聴くにはミュートを解除してください。";
         return baseText;
     }
+
+    private string BuildStopSendDescription() =>
+        isDemoMode
+            ? "確認中の表示に戻ります。実際の音は出ません。"
+            : "自分の耳には引き続き聞こえます";
 
     private string BuildStatusGuidanceText(AppSnapshot snap)
     {
@@ -771,6 +786,9 @@ public partial class MainWindow : Window
 
         StopSendButton.Visibility = snap.Mode == AppMode.Sending ? Visibility.Visible : Visibility.Collapsed;
         StopSendButton.IsEnabled = snap.CanStopSend;
+        string stopSendDescription = BuildStopSendDescription();
+        StopSendButton.ToolTip = stopSendDescription;
+        AutomationProperties.SetHelpText(StopSendButton, stopSendDescription);
 
         StopAllButton.IsEnabled = snap.CanStopAll;
 
@@ -1993,7 +2011,7 @@ public partial class MainWindow : Window
         // 1. Error entered (Assertive; never duplicated to Polite)
         if (prev.Mode != AppMode.Error && snap.Mode == AppMode.Error)
         {
-            string errorStatus = FormatDisplayStatusText(snap.StatusText);
+            string errorStatus = FormatDisplayStatusText("エラー");
             string detail = snap.ErrorMessage ?? "エラーが発生しました。";
             string msg = detail.StartsWith(errorStatus, StringComparison.Ordinal)
                 ? detail
@@ -2028,10 +2046,11 @@ public partial class MainWindow : Window
             RaiseLiveAnnouncement(string.Join("。", lossMessages), assertive: true);
 
         // 3-7. Collect all Polite announcements occurring in this tick so none are dropped.
+        // Skip status-text transitions while remaining in Error (e.g. Error+IsStopping -> Error) to avoid double-announcing with Assertive.
         var politeMessages = new List<string>();
         string prevDisplayStatus = FormatDisplayStatusText(prev.StatusText);
         string currentDisplayStatus = FormatDisplayStatusText(snap.StatusText);
-        if (currentDisplayStatus != prevDisplayStatus)
+        if (currentDisplayStatus != prevDisplayStatus && snap.Mode != AppMode.Error)
             politeMessages.Add(currentDisplayStatus);
 
         var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
