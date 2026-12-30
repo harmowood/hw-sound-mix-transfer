@@ -295,6 +295,35 @@ public sealed class UiPolishIssue88Tests
     }
 
     [TestMethod]
+    public void MinWindowSize_At100PercentTextScale_KeepsSourceRowViewportVisible()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: false);
+            var window = new MainWindow(demo.Controller, isDemoMode: false, ownsController: false);
+            window.StopPollingForTests();
+            window.ApplyTheme(AppThemeMode.Light, 1.0);
+            window.ForceApplySnapshotForTests();
+
+            try
+            {
+                double vpAtMin = 0;
+                StaTestRunner.RunInOffscreenHost(window, window.MinWidth, window.MinHeight, (host, _) =>
+                {
+                    vpAtMin = window.BodyScrollViewerForTests.ViewportHeight;
+                });
+
+                Assert.IsGreaterThanOrEqualTo(50.0, vpAtMin,
+                    $"At min size ({window.MinWidth}x{window.MinHeight}, 100% text), BodyScrollViewer.ViewportHeight must be >= 50px (actual: {vpAtMin:F2}px).");
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [TestMethod]
     public void MonitorOutputWording_UnifiedAcrossUiAndCore()
     {
         StaTestRunner.Run(() =>

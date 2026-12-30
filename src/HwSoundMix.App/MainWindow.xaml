@@ -6,7 +6,7 @@
         Width="1280"
         Height="780"
         MinWidth="540"
-        MinHeight="420"
+        MinHeight="600"
         Background="{DynamicResource BgBrush}"
         Foreground="{DynamicResource InkBrush}"
         FontFamily="Segoe UI, Yu Gothic UI, Meiryo"
