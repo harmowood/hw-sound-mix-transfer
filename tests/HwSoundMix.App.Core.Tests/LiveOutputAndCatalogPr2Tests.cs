@@ -201,6 +201,122 @@ public sealed class LiveOutputAndCatalogPr2Tests
     }
 
     [TestMethod]
+    public async Task Cond01_PresetMatchingRejectsLegacyPlaceholderAndDemoIdsEvenWhenPresentInCatalog()
+    {
+        // Both real (IsPlaceholder=false) and placeholder (IsPlaceholder=true) candidates share the legacy/demo IDs.
+        var playbackCandidates = new OutputDeviceInfo[]
+        {
+            new("placeholder-ear-1", "Legacy Ear RealFlag", DestinationKind.Ear, IsPlaceholder: false),
+            new("demo-ear-1", "Demo Ear RealFlag", DestinationKind.Ear, IsPlaceholder: false),
+            new("real-placeholder-flag-ear", "PlaceholderFlag Ear", DestinationKind.Ear, IsPlaceholder: true),
+        };
+        var vmicCandidates = new OutputDeviceInfo[]
+        {
+            new("placeholder-vmic-1", "Legacy VMic RealFlag", DestinationKind.VirtualMic, IsPlaceholder: false),
+            new("demo-vmic-a", "Demo VMic RealFlag", DestinationKind.VirtualMic, IsPlaceholder: false),
+            new("real-placeholder-flag-vmic", "PlaceholderFlag VMic", DestinationKind.VirtualMic, IsPlaceholder: true),
+        };
+
+        // Direct validator rejects placeholder-* and demo-* (case-insensitive, including surrounding whitespace) and IsPlaceholder=true candidates for both kinds.
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "placeholder-ear-1", playbackCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "PLACEHOLDER-EAR-1", playbackCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "Demo-Ear-1", playbackCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "  placeholder-ear-1  ",
+            [new OutputDeviceInfo("  placeholder-ear-1  ", "Spaced Legacy Ear", DestinationKind.Ear, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, " demo-ear-1 ",
+            [new OutputDeviceInfo(" demo-ear-1 ", "Spaced Demo Ear", DestinationKind.Ear, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "real-placeholder-flag-ear", playbackCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "placeholder-vmic-1", vmicCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "Placeholder-VMic-1", vmicCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "DEMO-VMIC-A", vmicCandidates));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "  PLACEHOLDER-VMIC-1 ",
+            [new OutputDeviceInfo("  PLACEHOLDER-VMIC-1 ", "Spaced Legacy VMic", DestinationKind.VirtualMic, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "\tdemo-vmic-a\t",
+            [new OutputDeviceInfo("\tdemo-vmic-a\t", "Spaced Demo VMic", DestinationKind.VirtualMic, IsPlaceholder: false)]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "real-placeholder-flag-vmic", vmicCandidates));
+
+        // Duplicate check runs BEFORE IsPlaceholder filtering: mixed real + placeholder candidates with the same ID must return null in BOTH orders!
+        var realEar = new OutputDeviceInfo("ear-1", "Real Headphones", DestinationKind.Ear, IsPlaceholder: false);
+        var placeholderEar = new OutputDeviceInfo("EAR-1", "Placeholder Headphones", DestinationKind.Ear, IsPlaceholder: true);
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "ear-1", [realEar, placeholderEar]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.Ear, "ear-1", [placeholderEar, realEar]));
+
+        var realVmic = new OutputDeviceInfo("HwSoundMixMic1", "Real Virtual Mic", DestinationKind.VirtualMic, IsPlaceholder: false);
+        var placeholderVmic = new OutputDeviceInfo("hwsoundmixmic1", "Placeholder Virtual Mic", DestinationKind.VirtualMic, IsPlaceholder: true);
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "HwSoundMixMic1", [realVmic, placeholderVmic]));
+        Assert.IsNull(DestinationValidator.MatchPresetDestination(DestinationKind.VirtualMic, "HwSoundMixMic1", [placeholderVmic, realVmic]));
+
+        // End-to-end v1 preset restore for both Ear and VirtualMic (mixed-case placeholder-* and demo-* IDs).
+        var cases = new (string Name, DestinationKind Kind, string SavedId, bool ColMuted, int Volume, bool CellMuted, bool Locked)[]
+        {
+            ("LegacyEar", DestinationKind.Ear, "PLACEHOLDER-EAR-1", true, 80, false, true),
+            ("DemoEar", DestinationKind.Ear, "Demo-Ear-1", false, 65, true, false),
+            ("LegacyVmic", DestinationKind.VirtualMic, "Placeholder-Vmic-1", false, 120, false, true),
+            ("DemoVmic", DestinationKind.VirtualMic, "DEMO-VMIC-A", true, 45, false, false),
+        };
+
+        foreach (var tc in cases)
+        {
+            var store = new InMemoryPresetStore();
+            var preset = new PresetData(
+                "legacy-v1",
+                AutoReduce: true,
+                Sources: [new PresetSourceData("Mic", SourceKind.Microphone, false, "mic-1", null)],
+                Destinations: [new PresetDestinationData(tc.Name, tc.Kind, tc.ColMuted, tc.SavedId, null)],
+                Cells: [new PresetCellData(0, 0, tc.Volume, tc.CellMuted, tc.Locked)]);
+            store.WriteJsonAtomic("legacy-v1", PresetSerializer.Serialize(preset));
+
+            var srcCatalog = new FakeSourceCatalog();
+            srcCatalog.Microphones.Add(new Microphone("mic-1", "Mic"));
+
+            var destCatalog = new FakeDestinationCatalog();
+            destCatalog.PlaybackDevices.AddRange(playbackCandidates);
+            destCatalog.VirtualMics.AddRange(vmicCandidates);
+
+            var outputFactory = new RecordingLiveOutputFactory();
+            using var controller = new AppController(
+                () => new MixEngine(() => new FakeEngineTimer()),
+                new FakeCaptureFactory(),
+                outputFactory,
+                srcCatalog,
+                destCatalog,
+                store,
+                new FakeClock());
+
+            await controller.LoadPresetAsync("legacy-v1");
+            controller.WaitForReconcileIdle();
+
+            AppSnapshot loaded = controller.GetSnapshot();
+            DestinationSnapshot dest = loaded.Destinations.Single();
+            SourceSnapshot src = loaded.Sources.Single();
+            CellSnapshot cell = loaded.Cells[(src.Id, dest.Id)];
+
+            Assert.IsFalse(dest.Target.IsAssigned, $"{tc.Name}: must stay unassigned even when ID exists in catalog.");
+            Assert.IsNull(dest.Target.DeviceId);
+            Assert.AreEqual("機器を選んでください", dest.StatusText);
+            Assert.IsTrue(dest.NeedsReselect);
+
+            // Saved routes, volume, mute, and lock must be preserved!
+            Assert.AreEqual(tc.ColMuted, dest.ColumnMuted);
+            Assert.AreEqual(tc.Volume, cell.VolumePercent);
+            Assert.AreEqual(tc.CellMuted, cell.CellMuted);
+            Assert.AreEqual(tc.Locked, cell.Locked);
+
+            // Starting Check and Send must create 0 outputs for the unassigned legacy/demo column!
+            controller.StartCheck();
+            controller.WaitForReconcileIdle();
+            Assert.IsEmpty(outputFactory.Created, $"{tc.Name}: StartCheck must create 0 outputs.");
+
+            controller.StartSend();
+            controller.WaitForReconcileIdle();
+            Assert.IsEmpty(outputFactory.Created, $"{tc.Name}: StartSend must create 0 outputs.");
+
+            controller.StopAll();
+            controller.WaitForReconcileIdle();
+        }
+    }
+
+    [TestMethod]
     public void Cond01_DirectAddAndUndoOfUnavailableOrDetachedIdImmediatelyMarksFailedAndNeverOpensFactory()
     {
         var clock = new FakeClock();

@@ -46,13 +46,27 @@ public static class DestinationValidator
     public static bool IsValidVirtualMicId(string? id) =>
         IsValidDeviceId(id) && string.Equals(id, VirtualMicDeviceId, StringComparison.OrdinalIgnoreCase);
 
+    public static bool IsLegacyOrDemoDestinationId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+
+        ReadOnlySpan<char> span = id.AsSpan().Trim();
+        return span.StartsWith("placeholder-", StringComparison.OrdinalIgnoreCase) ||
+               span.StartsWith("demo-", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static OutputDeviceInfo? MatchPresetDestination(
         DestinationKind kind,
         string? savedDeviceId,
         IReadOnlyList<OutputDeviceInfo> candidates)
     {
-        if (!IsValidDeviceId(savedDeviceId) || candidates.Count == 0)
+        if (!IsValidDeviceId(savedDeviceId) ||
+            IsLegacyOrDemoDestinationId(savedDeviceId) ||
+            candidates.Count == 0)
+        {
             return null;
+        }
 
         OutputDeviceInfo? matched = null;
         for (int i = 0; i < candidates.Count; i++)
@@ -65,10 +79,13 @@ public static class DestinationValidator
                 continue;
 
             if (matched is not null)
-                return null; // Multiple matches -> do not open.
+                return null; // Multiple matches (including mixed real and placeholder) -> do not open.
 
             matched = candidate;
         }
+
+        if (matched is null || matched.IsPlaceholder || IsLegacyOrDemoDestinationId(matched.Id))
+            return null;
 
         return matched;
     }
