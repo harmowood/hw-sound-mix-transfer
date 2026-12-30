@@ -93,6 +93,7 @@ dotnet run --no-build --project src/HwSoundMix.MicSend.Cli -- --delay 3 --wait 6
 - [ ] ミュート、音量変更、複数音源の同時ピーク、入力形式の違いでクリッピングや古いバッファの再生がないか確認する。[#13](https://github.com/harmowood/hw-sound-mix-transfer/issues/13)
 - [ ] 物理マイクと、選んだアプリの再生音を取り込み、待ち行列へ渡す。選んでいない音を取り込まず、機器やアプリが失われたら止める。設計は[音の取得](specs/m2-capture.md)にまとめ、部品と単体テストを実装し、合成音で確認した。機器を使わない[受け入れテスト](specs/m2-acceptance-test.md)にも合格した。実際のマイクとアプリでの確認は未着手。[#32](https://github.com/harmowood/hw-sound-mix-transfer/issues/32)
 - [ ] 取得した音を10 msごとに合成し、送り先ごとの出力へ渡す。1つの音源や出力が止まっても、ほかの経路を止めない。設計は[取得、合成、送り出しをつなぐ](specs/m2-engine.md)にまとめ、部品と単体テストを実装し、合成音で確認した。機器を使わない[受け入れテスト](specs/m2-acceptance-test.md)にも合格した。実際の出力機器と仮想マイクでの検証は未実施。[#36](https://github.com/harmowood/hw-sound-mix-transfer/issues/36)
+- [ ] 2つのアプリへ別々のミックスを送れるよう、仮想マイクを2本にする。設計は[2本目の仮想マイク](specs/m2-second-virtual-mic.md)にまとめた。実装と実機確認は未着手。[#58](https://github.com/harmowood/hw-sound-mix-transfer/issues/58)
 
 ### M3　操作画面と復旧
 
