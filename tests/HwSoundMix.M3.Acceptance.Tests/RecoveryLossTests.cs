@@ -135,7 +135,7 @@ public sealed class RecoveryLossTests
         }
         Ok(column ? r.Ui.ReselectDestination(r.V, Virtual(3)) : r.Ui.ReselectSourceToMicrophone(r.A, Mic(3)));
         bool mute = mode == AppMode.Sending;
-        Assert.AreEqual(mute, column ? r.S.Destinations[0].ColumnMuted : r.S.Sources[0].RowMuted);
+        Assert.AreEqual(mute, column ? r.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).ColumnMuted : r.S.Sources[0].RowMuted);
         Assert.IsFalse(r.S.Cells[(r.A, r.V)].CellMuted);
         detach?.Release();
         stale?.Release();
