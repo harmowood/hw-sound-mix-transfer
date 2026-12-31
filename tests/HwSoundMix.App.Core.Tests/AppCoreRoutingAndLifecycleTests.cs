@@ -385,6 +385,12 @@ public sealed class AppCoreRoutingAndLifecycleTests
         Assert.IsFalse(h.Controller.GetSnapshot().Destinations.First(d => d.Id == vmicId).ColumnMuted);
         Assert.IsTrue(h.Controller.ReselectDestination(vmicId, new OutputDeviceInfo("vmic-1", "通話Bへ", DestinationKind.VirtualMic, false)).Succeeded);
         Assert.IsTrue(h.Controller.GetSnapshot().Destinations.First(d => d.Id == vmicId).ColumnMuted);
+        Assert.AreEqual("ミュートを解除すると送信します", h.Controller.GetSnapshot().Notice);
+
+        int monitorId = h.Controller.GetSnapshot().Destinations.Single(d => d.Kind == DestinationKind.Ear).Id;
+        Assert.IsTrue(h.Controller.ReselectDestination(monitorId, new OutputDeviceInfo("ear", "Ear", DestinationKind.Ear, false)).Succeeded);
+        Assert.IsTrue(h.Controller.GetSnapshot().Destinations.Single(d => d.Id == monitorId).ColumnMuted);
+        Assert.AreEqual("ミュートを解除するとモニター出力で聴こえます", h.Controller.GetSnapshot().Notice);
 
         h.Controller.StopAll();
         h.Controller.WaitForReconcileIdle();

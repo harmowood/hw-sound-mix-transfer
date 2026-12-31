@@ -53,6 +53,11 @@ public sealed class MainWindowTests
                 Assert.IsTrue(window.TryHandleRegionTab(window.StopAllButton, false, ui.GetSnapshot()));
                 Assert.AreSame(window.AddSourceButton, window.LastRegionTabTargetForTests);
 
+                var monitorFocus = new FocusTarget(FocusArea.DestinationHeader, id);
+                ui.SetFocus(monitorFocus);
+                window.ForceApplySnapshotForTests();
+                Assert.AreEqual(monitorFocus, window.ResolveTableEntryFocus(ui.GetSnapshot()));
+
                 Assert.IsTrue(ui.AddDestination(new OutputDeviceInfo("ear", "Ear", DestinationKind.Ear, true)).Succeeded);
                 window.ForceApplySnapshotForTests();
                 Assert.IsTrue(window.DispatchKeyDown(Key.Delete, ctrl: false, shift: false, header));
@@ -61,6 +66,7 @@ public sealed class MainWindowTests
                 var clear = ClearItem();
                 Assert.IsTrue(clear.IsEnabled);
                 clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.AreEqual("モニター出力の機器の選択を解除しました", window.FooterNoticeTextForTests.Text);
                 Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), ui.GetSnapshot().Destinations.Single().Target);
                 Assert.IsFalse(ClearItem().IsEnabled);
             }

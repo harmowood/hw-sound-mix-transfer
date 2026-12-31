@@ -753,7 +753,9 @@ public sealed partial class AppController : IDisposable
             if (mode == AppMode.Sending || isStoppingSend)
             {
                 entry.ColumnMuted = true;
-                notice = "ミュートを解除すると送信します";
+                notice = entry.Kind == DestinationKind.Ear
+                    ? "ミュートを解除するとモニター出力で聴こえます"
+                    : "ミュートを解除すると送信します";
             }
 
             undoRecord = null;
@@ -894,6 +896,7 @@ public sealed partial class AppController : IDisposable
 
             listening = ListeningTarget.None;
             ChangeOutputLocked(monitor, DestinationTarget.Unassigned(DestinationKind.Ear, null));
+            notice = "モニター出力の機器の選択を解除しました";
             undoRecord = null;
             presetRequestGen++;
             MarkTopologyChangedLocked();

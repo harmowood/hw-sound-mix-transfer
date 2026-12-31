@@ -3315,10 +3315,6 @@ public partial class MainWindow : Window
 
     internal FocusTarget ResolveTableEntryFocus(AppSnapshot snap)
     {
-        // Per m3-ui.md: Empty table enters [＋音源]; otherwise restores last focused cell/header if still valid, else first cell!
-        if (snap.Sources.Count == 0 && !snap.Destinations.Any(d => d.Kind == DestinationKind.VirtualMic))
-            return new FocusTarget(FocusArea.AddSourceButton);
-
         if (lastTableFocus.Area == FocusArea.Cell && snap.Cells.ContainsKey((lastTableFocus.PrimaryId, lastTableFocus.SecondaryId)))
             return lastTableFocus;
         if (lastTableFocus.Area == FocusArea.SourceHeader && snap.Sources.Any(s => s.Id == lastTableFocus.PrimaryId))
@@ -3326,6 +3322,8 @@ public partial class MainWindow : Window
         if (lastTableFocus.Area == FocusArea.DestinationHeader && snap.Destinations.Any(d => d.Id == lastTableFocus.PrimaryId))
             return lastTableFocus;
 
+        if (snap.Sources.Count == 0 && !snap.Destinations.Any(d => d.Kind == DestinationKind.VirtualMic))
+            return new FocusTarget(FocusArea.AddSourceButton);
         if (snap.Sources.Count > 0 && snap.Destinations.Count > 0)
             return new FocusTarget(FocusArea.Cell, snap.Sources[0].Id, snap.Destinations[0].Id);
         if (snap.Sources.Count > 0)
