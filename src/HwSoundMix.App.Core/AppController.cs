@@ -554,7 +554,7 @@ public sealed partial class AppController : IDisposable
             }
 
             int id = nextRowColId++;
-            var entry = new DestinationEntry(id, device.Name, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
+            var entry = new DestinationEntry(id, device.Name, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder, DeviceName: device.Name));
             CheckPreviousOutputLocked(entry);
             destinations.Add(entry);
             destMeters[id] = new MeterTracker();
@@ -748,7 +748,7 @@ public sealed partial class AppController : IDisposable
                 }
             }
 
-            ChangeOutputLocked(entry, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
+            ChangeOutputLocked(entry, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder, DeviceName: device.Name));
 
             if (mode == AppMode.Sending || isStoppingSend)
             {
@@ -1513,7 +1513,7 @@ public sealed partial class AppController : IDisposable
                     pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks);
 
                 DestinationTarget target = matched is not null
-                    ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
+                    ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder, DeviceName: matched.Name)
                     : DestinationTarget.Unassigned(pd.Kind, pd.DeviceId);
 
                 int? targetAppId = pd.TargetAppSourceIndex is int idx ? newSourceIds[idx] : null;

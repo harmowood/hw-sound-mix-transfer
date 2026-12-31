@@ -10,6 +10,22 @@ public sealed class TableTests
     }
 
     [TestMethod]
+    public void RenamedDeviceCannotDuplicateOrRestartRunningOutput()
+    {
+        using var b = new Bench();
+        b.Table();
+        b.Start();
+        foreach (var device in new[] { Ear(1), Virtual(1) })
+        {
+            var port = b[device.Id];
+            Refused(b.Ui.AddDestination(device with { Name = "Renamed" }));
+            b.Idle();
+            Assert.AreSame(port, b[device.Id]);
+            Assert.AreEqual(device.Name, b.S.Destinations.Single(d => d.Kind == device.Kind).Target.DeviceName);
+        }
+    }
+
+    [TestMethod]
     public async Task UniqueTargets()
     {
         using var b = new Bench();

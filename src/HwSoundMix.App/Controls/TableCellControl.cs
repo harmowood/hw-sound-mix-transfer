@@ -23,6 +23,8 @@ internal sealed class TableCellControl : Border
 
     private CellSnapshot? lastCell;
     private string lastSourceName = string.Empty;
+    private bool lastMonitor;
+    private bool lastWarning;
     private string lastDestName = string.Empty;
     private string? lastUnavailableText;
     private bool lastIsFocusedCell;
@@ -197,7 +199,10 @@ internal sealed class TableCellControl : Border
         bool isFocusedCell)
     {
         string? unavailable = BuildUnavailableShortText(source, dest);
+        bool monitor = dest.Kind == DestinationKind.Ear;
+        bool warning = dest.NeedsReselect && !DestinationHeaderControl.IsUnselectedMonitor(dest);
         bool cellChanged = lastCell != cell ||
+            lastMonitor != monitor || lastWarning != warning ||
             lastSourceName != sourceName ||
             lastDestName != destName ||
             lastUnavailableText != unavailable ||
@@ -212,6 +217,13 @@ internal sealed class TableCellControl : Border
         bool prevCanListen = lastCell?.CanListen ?? !cell.CanListen;
         string? prevListenReason = lastCell?.ListenDisabledReason;
 
+        if (lastCell is null || lastMonitor != monitor)
+        {
+            BorderThickness = new Thickness(0, 0, monitor ? 3 : 1, 1);
+            SetResourceReference(BorderBrushProperty, monitor ? "MonitorEdgeBrush" : "EdgeBrush");
+        }
+        lastMonitor = monitor;
+        lastWarning = warning;
         lastCell = cell;
         lastSourceName = sourceName;
         lastDestName = destName;
@@ -230,18 +242,12 @@ internal sealed class TableCellControl : Border
             else
                 innerFocusRing.BorderBrush = Brushes.Transparent;
         }
-        else if (isDim)
-        {
-            SetResourceReference(BackgroundProperty, "OffBrush");
-            innerFocusRing.BorderBrush = Brushes.Transparent;
-            if (isFocusedCell)
-                focusRing.SetResourceReference(BorderBrushProperty, "OnBrush");
-            else
-                focusRing.BorderBrush = Brushes.Transparent;
-        }
         else
         {
-            SetResourceReference(BackgroundProperty, "PaperBrush");
+            string background = warning ? "GoldBrush"
+                : isDim ? (monitor ? "MonitorOffBrush" : "OffBrush")
+                : monitor ? "MonitorCellBrush" : "PaperBrush";
+            SetResourceReference(BackgroundProperty, background);
             innerFocusRing.BorderBrush = Brushes.Transparent;
             if (isFocusedCell)
                 focusRing.SetResourceReference(BorderBrushProperty, "OnBrush");

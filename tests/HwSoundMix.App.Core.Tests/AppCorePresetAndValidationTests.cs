@@ -8,6 +8,41 @@ namespace HwSoundMix.App.Core.Tests;
 public sealed class AppCorePresetAndValidationTests
 {
     [TestMethod]
+    public async Task DeviceNamesComeFromCurrentCatalogAndNeverIdentifyOrPersistTargets()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        var ear = new OutputDeviceInfo("e", "OldHeadphones", DestinationKind.Ear, false);
+        var mic = new OutputDeviceInfo("v", "OldInput", DestinationKind.VirtualMic, false);
+        Assert.IsTrue(ui.AddDestination(ear).Succeeded);
+        int id = ui.AddDestination(mic).ExistingId!.Value;
+        ui.RenameDestination(id, "Call");
+        var before = ui.GetSnapshot().Destinations;
+        Assert.AreEqual(ear.Name, before[0].Target.DeviceName);
+        Assert.AreEqual(mic.Name, before[1].Target.DeviceName);
+        await ui.SavePresetAsync("names");
+        string json = h.Presets.GetRaw("names")!;
+        Assert.DoesNotContain("devicename", json.ToLowerInvariant());
+        Assert.DoesNotContain(ear.Name, json);
+        Assert.DoesNotContain(mic.Name, json);
+
+        h.DestCatalog.PlaybackDevices.Add(ear with { Name = "NewHeadphones" });
+        h.DestCatalog.VirtualMics.Add(mic with { Name = "NewInput" });
+        await ui.LoadPresetAsync("names");
+        var after = ui.GetSnapshot().Destinations;
+        Assert.AreEqual("NewHeadphones", after[0].Target.DeviceName);
+        Assert.AreEqual("NewInput", after[1].Target.DeviceName);
+        Assert.AreEqual("Call", after[1].Name);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.AreEqual(before[i].Target, after[i].Target);
+            Assert.AreEqual(before[i].Target.GetHashCode(), after[i].Target.GetHashCode());
+        }
+        ui.ClearMonitorDevice(after[0].Id);
+        Assert.IsNull(ui.GetSnapshot().Destinations[0].Target.DeviceName);
+    }
+
+    [TestMethod]
     public async Task MonitorStartsSilentAndSurvivesDeleteAndBrokenPreset()
     {
         using var h = new TestHarness();
