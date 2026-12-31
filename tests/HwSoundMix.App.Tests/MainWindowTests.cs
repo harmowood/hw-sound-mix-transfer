@@ -26,6 +26,37 @@ public sealed class MainWindowTests
     private const string ScreenshotEnvVar = "HW_UI_SCREENSHOT_DIR";
 
     [TestMethod]
+    public void VirtualMicTooltipsSeparateColumnNameFromDeviceGuidance()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            int id = ui.AddDestination(new("v", "Input", DestinationKind.VirtualMic, true)).ExistingId!.Value;
+            string name = "通話Aの配信用に付けた長い列名（機器名とは異なります）";
+            ui.RenameDestination(id, name);
+            var mic = ui.GetSnapshot().Destinations.Single(d => d.Id == id);
+            var header = new DestinationHeaderControl(id, mic.Kind);
+            void Check(DestinationSnapshot snapshot, string expected)
+            {
+                header.Update(snapshot, false, false, []);
+                var labels = FindAllTextBlocks(header).ToList();
+                Assert.AreEqual(name, labels.Single(t => t.Text == name).ToolTip);
+                Assert.AreEqual(header.ToolTip, labels.Single(t => t.Text == "通話・配信アプリのマイクに選ぶ").ToolTip);
+                Assert.Contains(expected, (string)header.ToolTip);
+                Assert.DoesNotContain(name, (string)header.ToolTip);
+            }
+            Check(mic, "「Input」");
+            Check(mic with { Target = mic.Target with { DeviceName = "  " } }, "この仮想マイク");
+            Check(mic with
+            {
+                Target = DestinationTarget.Unassigned(mic.Kind, "v"),
+                NeedsReselect = true
+            }, "［選び直す］");
+        });
+    }
+
+    [TestMethod]
     public void MonitorColumnGuidanceAndLayoutAtDoubleTextScale()
     {
         StaTestRunner.Run(() =>
@@ -116,6 +147,9 @@ public sealed class MainWindowTests
                     cell.Update(state, "Mic", dest.Name, snap.Sources.Single(), dest, false);
                 var ready = ear with { Target = new DestinationTarget(DestinationKind.Ear, "e", false), NeedsReselect = false, StatusText = null };
                 var active = muted with { CellMuted = false, EffectivelyMuted = false };
+                static Border RightEdge(Border owner) =>
+                    ((DockPanel)owner.Child).Children.OfType<Border>().Single(b => DockPanel.GetDock(b) == Dock.Right);
+
                 foreach (var (theme, head, normal, dim, edge) in new[]
                 {
                     (AppThemeMode.Light, "#E3EEFA", "#F3F8FE", "#EEF4FB", "#1557A0"),
@@ -126,7 +160,15 @@ public sealed class MainWindowTests
                     win.ApplyTheme(theme);
                     header.Update(ear, false, false, []);
                     Show(muted, ear);
-                    Assert.AreEqual(new Thickness(0, 0, 3, 1), header.BorderThickness);
+                    Assert.AreEqual(new Thickness(0, 0, 0, 1), header.BorderThickness);
+                    Assert.AreSame(win.FindResource("EdgeBrush"), header.BorderBrush);
+                    foreach (var strip in new[] { RightEdge(header), RightEdge(cell) })
+                    {
+                        Assert.AreEqual(3.0, strip.Width);
+                        Assert.AreEqual(Visibility.Visible, strip.Visibility);
+                        Assert.IsFalse(strip.IsHitTestVisible);
+                        Assert.AreSame(win.FindResource("MonitorEdgeBrush"), strip.Background);
+                    }
                     Assert.AreEqual(header.BorderThickness, cell.BorderThickness);
                     Assert.AreSame(header.BorderBrush, cell.BorderBrush);
                     Assert.AreSame(win.FindResource("MonitorHeadBrush"), header.Background);
@@ -134,7 +176,7 @@ public sealed class MainWindowTests
                     if (!SystemParameters.HighContrast)
                     {
                         Assert.AreEqual(ColorConverter.ConvertFromString(head), ((SolidColorBrush)header.Background).Color);
-                        Assert.AreEqual(ColorConverter.ConvertFromString(edge), ((SolidColorBrush)cell.BorderBrush).Color);
+                        Assert.AreEqual(ColorConverter.ConvertFromString(edge), ((SolidColorBrush)RightEdge(cell).Background).Color);
                         Assert.AreEqual(ColorConverter.ConvertFromString(dim), ((SolidColorBrush)cell.Background).Color);
                     }
                     if (theme == AppThemeMode.HighContrast || SystemParameters.HighContrast)
@@ -154,6 +196,7 @@ public sealed class MainWindowTests
                     Show(muted with { IsListening = true }, lost);
                     Assert.AreSame(win.FindResource("LavBrush"), cell.Background);
                     Show(active, ready with { Kind = DestinationKind.VirtualMic });
+                    Assert.AreEqual(Visibility.Collapsed, RightEdge(cell).Visibility);
                     Assert.AreEqual(new Thickness(0, 0, 1, 1), cell.BorderThickness);
                     Assert.AreSame(win.FindResource("EdgeBrush"), cell.BorderBrush);
                 }

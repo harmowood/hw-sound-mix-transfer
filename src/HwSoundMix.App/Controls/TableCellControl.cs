@@ -18,6 +18,7 @@ internal sealed class TableCellControl : Border
     private readonly Button muteButton;
     private readonly Button listenButton;
     private readonly TextBlock subLabelText;
+    private readonly Border monitorEdge;
     private readonly Border focusRing;
     private readonly Border innerFocusRing;
 
@@ -178,7 +179,7 @@ internal sealed class TableCellControl : Border
 
         innerFocusRing.Child = root;
         focusRing.Child = innerFocusRing;
-        Child = focusRing;
+        monitorEdge = InstallMonitorEdge(this, focusRing);
 
         MouseLeftButtonDown += (_, _) => FocusSelf();
         GotKeyboardFocus += (_, _) => CellFocused?.Invoke(SourceId, DestinationId);
@@ -188,6 +189,23 @@ internal sealed class TableCellControl : Border
     {
         Focus();
         CellFocused?.Invoke(SourceId, DestinationId);
+    }
+
+    internal static Border InstallMonitorEdge(Border owner, Border content)
+    {
+        // Reserve the right strip inside the outer border so the bottom rule stays neutral.
+        var edge = new Border
+        {
+            Width = 3,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed
+        };
+        edge.SetResourceReference(BackgroundProperty, "MonitorEdgeBrush");
+        DockPanel.SetDock(edge, Dock.Right);
+        owner.Child = new DockPanel { Children = { edge, content } };
+        return edge;
     }
 
     public void Update(
@@ -219,8 +237,8 @@ internal sealed class TableCellControl : Border
 
         if (lastCell is null || lastMonitor != monitor)
         {
-            BorderThickness = new Thickness(0, 0, monitor ? 3 : 1, 1);
-            SetResourceReference(BorderBrushProperty, monitor ? "MonitorEdgeBrush" : "EdgeBrush");
+            BorderThickness = new Thickness(0, 0, monitor ? 0 : 1, 1);
+            monitorEdge.Visibility = monitor ? Visibility.Visible : Visibility.Collapsed;
         }
         lastMonitor = monitor;
         lastWarning = warning;

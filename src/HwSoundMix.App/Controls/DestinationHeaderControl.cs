@@ -76,8 +76,8 @@ internal sealed class DestinationHeaderControl : Border
 
         SetResourceReference(BackgroundProperty, "HeadBrush");
         bool monitor = kind == DestinationKind.Ear;
-        SetResourceReference(BorderBrushProperty, monitor ? "MonitorEdgeBrush" : "EdgeBrush");
-        BorderThickness = new Thickness(0, 0, monitor ? 3 : 1, 1);
+        SetResourceReference(BorderBrushProperty, "EdgeBrush");
+        BorderThickness = new Thickness(0, 0, monitor ? 0 : 1, 1);
         SetResourceReference(MinHeightProperty, "DestHeaderMinHeight");
 
         focusRing = new Border
@@ -313,7 +313,10 @@ internal sealed class DestinationHeaderControl : Border
 
         innerFocusRing.Child = root;
         focusRing.Child = innerFocusRing;
-        Child = focusRing;
+        if (monitor)
+            TableCellControl.InstallMonitorEdge(this, focusRing).Visibility = Visibility.Visible;
+        else
+            Child = focusRing;
 
         MouseLeftButtonDown += (_, _) => FocusSelf();
         GotKeyboardFocus += (_, _) =>
@@ -558,10 +561,8 @@ internal sealed class DestinationHeaderControl : Border
             nameText.Text = snap.Name;
             description.Text = Describe(snap);
             description.Visibility = description.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            ToolTip = snap.Kind == DestinationKind.VirtualMic
-                ? $"通話・配信アプリのマイク（入力）に「{snap.Target.DeviceName ?? snap.Name}」を選んでください。"
-                : null;
-            nameText.ToolTip = ToolTip ?? snap.Name;
+            nameText.ToolTip = snap.Name;
+            ToolTip = description.ToolTip = VirtualMicGuidance(snap);
 
             if (isListeningDest)
             {
@@ -689,6 +690,17 @@ internal sealed class DestinationHeaderControl : Border
     }
 
     internal ContentPresenter IconHostForTests => iconHost;
+
+    private static string? VirtualMicGuidance(DestinationSnapshot snap)
+    {
+        if (snap.Kind != DestinationKind.VirtualMic)
+            return null;
+        if (snap.NeedsReselect || !snap.Target.IsAssigned)
+            return "先に［選び直す］で仮想マイクを選んでください。";
+        return string.IsNullOrWhiteSpace(snap.Target.DeviceName)
+            ? "通話・配信アプリのマイク（入力）にこの仮想マイクを選んでください。"
+            : $"通話・配信アプリのマイク（入力）に「{snap.Target.DeviceName}」を選んでください。";
+    }
 
     private static string Describe(DestinationSnapshot snap)
     {
