@@ -119,8 +119,16 @@ public sealed record DestinationTarget(
     DestinationKind Kind,
     string? DeviceId,
     bool IsPlaceholder,
-    string? SavedDeviceId = null)
+    string? SavedDeviceId = null,
+    string? DeviceName = null)
 {
+    // Catalog labels are presentation data, not part of the connection identity.
+    public bool Equals(DestinationTarget? other) =>
+        other is not null && Kind == other.Kind && DeviceId == other.DeviceId &&
+        IsPlaceholder == other.IsPlaceholder && SavedDeviceId == other.SavedDeviceId;
+
+    public override int GetHashCode() => HashCode.Combine(Kind, DeviceId, IsPlaceholder, SavedDeviceId);
+
     public bool IsAssigned => !string.IsNullOrWhiteSpace(DeviceId);
 
     public static DestinationTarget Unassigned(DestinationKind kind, string? expectedDeviceId) =>

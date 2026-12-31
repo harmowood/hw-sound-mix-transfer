@@ -425,7 +425,7 @@ public partial class MainWindow : Window
         lastPreviewButtonIsStop = false;
         SetIconButtonContent(SettingsButton, Icons.SettingsSliders, "設定", filled: false);
         SetIconButtonContent(AddSourceButton, Icons.Plus, "音源", filled: false);
-        SetIconButtonContent(AddDestinationButton, Icons.Plus, "送り先", filled: false);
+        SetIconButtonContent(AddDestinationButton, Icons.Plus, "仮想マイク", filled: false);
         SetIconButtonContent(UndoButton, Icons.UndoArrow, "元に戻す", filled: false);
 
         ErrorIconHost.Content = Icons.CreateResourceBound(Icons.WarningTriangle, "MuteBrush", "IconSizeMedium");
@@ -609,16 +609,21 @@ public partial class MainWindow : Window
         if (totalH <= 0 || double.IsNaN(totalH))
             return;
 
+        // Share the remaining height between the two scrolling panels after reserving
+        // room for the pinned controls, table headings and footer at large text sizes.
+        double textScale = TryFindResource("TextScaleFactor") is double ts && ts > 0 ? ts : 1.0;
+        double panelLimit = headerControlsInOverflowRow
+            ? Math.Max(64.0, (totalH - 260 * textScale) / 2)
+            : double.PositiveInfinity;
         if (headerControlsInOverflowRow)
-            HeaderOverflowScrollViewer.MaxHeight = Math.Max(56.0, totalH * 0.30);
+            HeaderOverflowScrollViewer.MaxHeight = Math.Min(panelLimit, Math.Max(56.0, totalH * 0.30));
         else
             HeaderOverflowScrollViewer.MaxHeight = double.PositiveInfinity;
 
         double headerH = HeaderBar.ActualHeight > 0 ? HeaderBar.ActualHeight : HeaderBar.DesiredSize.Height;
         double footerH = FooterBar.ActualHeight > 0 ? FooterBar.ActualHeight : FooterBar.DesiredSize.Height;
         double available = Math.Max(120.0, totalH - headerH - footerH);
-        BannerScrollViewer.MaxHeight = Math.Max(60.0, available * 0.45);
-        double textScale = TryFindResource("TextScaleFactor") is double ts && ts > 0 ? ts : 1.0;
+        BannerScrollViewer.MaxHeight = Math.Min(panelLimit, Math.Max(60.0, available * 0.45));
         double idealEarOverlapHeight = Math.Round(68.0 * textScale);
         double maxEarOverlapHeight = Math.Max(56.0, Math.Floor(available * 0.22));
         EarOverlapScrollViewer.Height = Math.Min(idealEarOverlapHeight, maxEarOverlapHeight);
@@ -1040,7 +1045,7 @@ public partial class MainWindow : Window
         AddSourceButton.IsEnabled = snap.CanAddSource && !isSaveAsOverlayOpen;
         AddSourceButton.ToolTip = snap.CanAddSource ? "音源を追加" : snap.AddSourceDisabledReason ?? "音源を追加できません";
         AddDestinationButton.IsEnabled = snap.CanAddDestination && !isSaveAsOverlayOpen;
-        AddDestinationButton.ToolTip = snap.CanAddDestination ? "送り先を追加" : snap.AddDestinationDisabledReason ?? "送り先を追加できません";
+        AddDestinationButton.ToolTip = snap.CanAddDestination ? "仮想マイクを追加" : snap.AddDestinationDisabledReason ?? "仮想マイクを追加できません";
     }
 
     private void UpdateTableStructureIfNeeded(AppSnapshot snap)
@@ -1462,11 +1467,17 @@ public partial class MainWindow : Window
         overlayPreviewNoticeText = null;
         OverlayBodyPanel.Children.Clear();
 
+        DestinationSnapshot? reselectTarget = ov.Kind == OverlayKind.ReselectDestination && ov.TargetId is int tid
+            ? snap.Destinations.FirstOrDefault(d => d.Id == tid)
+            : null;
+
         OverlayTitleText.Text = ov.Kind switch
         {
             OverlayKind.AddSource => "音源を追加",
             OverlayKind.ReselectSource => "音源を選び直す",
-            OverlayKind.AddDestination => "送り先を追加",
+            OverlayKind.AddDestination => "仮想マイクを追加",
+            OverlayKind.ReselectDestination when reselectTarget is not null &&
+                DestinationHeaderControl.IsUnselectedMonitor(reselectTarget) => "機器を選ぶ",
             OverlayKind.ReselectDestination => "送り先を選び直す",
             OverlayKind.Settings => "設定",
             _ => string.Empty
@@ -1490,7 +1501,7 @@ public partial class MainWindow : Window
         else
         {
             OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
-            BuildCandidateOverlayBody(ov, snap);
+            BuildCandidateOverlayBody(ov, snap, reselectTarget);
         }
 
         return true;
@@ -1742,7 +1753,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BuildCandidateOverlayBody(OverlaySnapshot ov, AppSnapshot snap)
+    private void BuildCandidateOverlayBody(OverlaySnapshot ov, AppSnapshot snap, DestinationSnapshot? reselectTarget)
     {
         if (!string.IsNullOrEmpty(ov.LoadErrorMessage))
             OverlayBodyPanel.Children.Add(CreateOverlayBanner(ov.LoadErrorMessage, isError: true));
@@ -1817,10 +1828,6 @@ public partial class MainWindow : Window
         {
             var vmics = ov.Candidates.Where(c => c.IsVirtualMic).ToList();
             var ears = ov.Candidates.Where(c => c.IsPlaybackDevice).ToList();
-            DestinationSnapshot? reselectTarget = ov.Kind == OverlayKind.ReselectDestination && ov.TargetId is int tid
-                ? snap.Destinations.FirstOrDefault(d => d.Id == tid)
-                : null;
-
             bool showVmicSection = ov.Kind == OverlayKind.AddDestination ||
                 vmics.Count > 0 ||
                 ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics) ||

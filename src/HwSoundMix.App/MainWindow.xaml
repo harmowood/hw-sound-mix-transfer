@@ -358,30 +358,29 @@
                             Background="{DynamicResource HeadBrush}"
                             BorderBrush="{DynamicResource EdgeBrush}"
                             BorderThickness="0,0,1,1"
-                            Padding="14,10,14,10">
+                            Padding="14,5,14,5">
                         <Grid VerticalAlignment="Center">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="10" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <DockPanel Grid.Row="0">
-                                <TextBlock Text="音源 ↓"
-                                           FontWeight="Bold"
-                                           FontSize="{DynamicResource FontBody}"
+                            <StackPanel Grid.Row="0">
+                                <TextBlock x:Name="SourceAxisLabel" Text="音源（取り込む音）↓"
+                                           a:AutomationProperties.Name="音源（取り込む音）"
+                                           FontWeight="Bold" FontSize="{DynamicResource FontBody}"
                                            Foreground="{DynamicResource InkBrush}" />
-                                <TextBlock Text="送り先 →"
-                                           DockPanel.Dock="Right"
+                                <TextBlock x:Name="DestinationAxisLabel" Text="送り先（届ける先）→"
+                                           a:AutomationProperties.Name="送り先（届ける先）"
                                            HorizontalAlignment="Right"
-                                           FontWeight="Bold"
-                                           FontSize="{DynamicResource FontBody}"
+                                           FontWeight="Bold" FontSize="{DynamicResource FontBody}"
                                            Foreground="{DynamicResource InkBrush}" />
-                            </DockPanel>
+                            </StackPanel>
                             <Grid Grid.Row="2">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="2*" />
                                     <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="3*" />
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="AddSourceButton"
                                         Grid.Column="0"
@@ -400,7 +399,7 @@
                                         FontSize="{DynamicResource FontButton}"
                                         Padding="6,2,6,2"
                                         Click="OnAddDestinationClick"
-                                        a:AutomationProperties.Name="送り先を追加" />
+                                        a:AutomationProperties.Name="仮想マイクを追加" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -447,7 +446,7 @@
                             <Grid x:Name="CellGrid" />
                         </ScrollViewer>
                         <TextBlock x:Name="EmptyTableHint"
-                                   Text="左上の［＋音源］と［＋送り先］から追加してください。&#x0a;新しく追加したマスはすべてミュートで始まります。"
+                                   Text="左上の［＋音源］と［＋仮想マイク］から追加してください。&#x0a;新しく追加したマスはすべてミュートで始まります。"
                                    Visibility="Collapsed"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"

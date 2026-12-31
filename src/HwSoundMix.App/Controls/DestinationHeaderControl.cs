@@ -20,6 +20,7 @@ internal sealed class DestinationHeaderControl : Border
     private readonly TextBox renameBox;
     private readonly Border tagBadge;
     private readonly TextBlock tagText;
+    private readonly TextBlock description = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock statusText;
     private readonly SegmentedMeter meter;
     private readonly TextBlock dbText;
@@ -45,7 +46,7 @@ internal sealed class DestinationHeaderControl : Border
     public event Action<int>? RemoveRequested;
     public event Action<int>? ClearMonitorRequested;
 
-    private static bool IsUnselectedMonitor(DestinationSnapshot snap) =>
+    internal static bool IsUnselectedMonitor(DestinationSnapshot snap) =>
         snap.Kind == DestinationKind.Ear && !snap.Target.IsAssigned && string.IsNullOrEmpty(snap.Target.SavedDeviceId);
     public event Action<int, string>? RenameCommitted;
     public event Action<int, int?>? TargetAppSelected;
@@ -74,8 +75,9 @@ internal sealed class DestinationHeaderControl : Border
         InputMethod.SetIsInputMethodEnabled(this, false);
 
         SetResourceReference(BackgroundProperty, "HeadBrush");
+        bool monitor = kind == DestinationKind.Ear;
         SetResourceReference(BorderBrushProperty, "EdgeBrush");
-        BorderThickness = new Thickness(0, 0, 1, 1);
+        BorderThickness = new Thickness(0, 0, monitor ? 0 : 1, 1);
         SetResourceReference(MinHeightProperty, "DestHeaderMinHeight");
 
         focusRing = new Border
@@ -88,7 +90,7 @@ internal sealed class DestinationHeaderControl : Border
 
         innerFocusRing = new Border
         {
-            Padding = new Thickness(10, 5, 10, 5),
+            Padding = new Thickness(10, 2, 10, 2),
             BorderThickness = new Thickness(2),
             BorderBrush = Brushes.Transparent,
             CornerRadius = new CornerRadius(3),
@@ -98,9 +100,9 @@ internal sealed class DestinationHeaderControl : Border
         var root = new Grid { VerticalAlignment = VerticalAlignment.Center };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(7) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(7) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         // Row 0: Icon + Name + Tag (自動調整中 / 音割れ / 状態)
@@ -189,8 +191,13 @@ internal sealed class DestinationHeaderControl : Border
         };
         statusText.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
         statusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnBrush");
-        Grid.SetRow(statusText, 1);
-        root.Children.Add(statusText);
+        description.SetResourceReference(TextBlock.FontSizeProperty, "FontSmall");
+        description.SetResourceReference(TextBlock.ForegroundProperty, "SubBrush");
+        var details = new StackPanel();
+        details.Children.Add(description);
+        details.Children.Add(statusText);
+        Grid.SetRow(details, 1);
+        root.Children.Add(details);
 
         // Row 3: Meter + dB
         var meterRow = new Grid();
@@ -306,7 +313,10 @@ internal sealed class DestinationHeaderControl : Border
 
         innerFocusRing.Child = root;
         focusRing.Child = innerFocusRing;
-        Child = focusRing;
+        if (monitor)
+            TableCellControl.InstallMonitorEdge(this, focusRing).Visibility = Visibility.Visible;
+        else
+            Child = focusRing;
 
         MouseLeftButtonDown += (_, _) => FocusSelf();
         GotKeyboardFocus += (_, _) =>
@@ -509,6 +519,7 @@ internal sealed class DestinationHeaderControl : Border
 
         bool structuralChanged = lastSnap is null ||
             lastSnap.Target != snap.Target ||
+            lastSnap.Target.DeviceName != snap.Target.DeviceName ||
             lastSnap.Name != snap.Name ||
             lastSnap.ColumnMuted != snap.ColumnMuted ||
             lastSnap.RuntimeState != snap.RuntimeState ||
@@ -548,7 +559,10 @@ internal sealed class DestinationHeaderControl : Border
                     "IconSizeMedium");
             }
             nameText.Text = snap.Name;
+            description.Text = Describe(snap);
+            description.Visibility = description.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             nameText.ToolTip = snap.Name;
+            ToolTip = description.ToolTip = VirtualMicGuidance(snap);
 
             if (isListeningDest)
             {
@@ -570,7 +584,7 @@ internal sealed class DestinationHeaderControl : Border
             }
             else
             {
-                SetResourceReference(BackgroundProperty, "HeadBrush");
+                SetResourceReference(BackgroundProperty, snap.Kind == DestinationKind.Ear ? "MonitorHeadBrush" : "HeadBrush");
                 innerFocusRing.BorderBrush = Brushes.Transparent;
                 if (isFocused)
                     focusRing.SetResourceReference(BorderBrushProperty, "OnBrush");
@@ -677,13 +691,35 @@ internal sealed class DestinationHeaderControl : Border
 
     internal ContentPresenter IconHostForTests => iconHost;
 
+    private static string? VirtualMicGuidance(DestinationSnapshot snap)
+    {
+        if (snap.Kind != DestinationKind.VirtualMic)
+            return null;
+        if (snap.NeedsReselect || !snap.Target.IsAssigned)
+            return "先に［選び直す］で仮想マイクを選んでください。";
+        return string.IsNullOrWhiteSpace(snap.Target.DeviceName)
+            ? "通話・配信アプリのマイク（入力）にこの仮想マイクを選んでください。"
+            : $"通話・配信アプリのマイク（入力）に「{snap.Target.DeviceName}」を選んでください。";
+    }
+
+    private static string Describe(DestinationSnapshot snap)
+    {
+        if (snap.Kind == DestinationKind.VirtualMic)
+            return "通話・配信アプリのマイクに選ぶ";
+        if (!snap.Target.IsAssigned || snap.RuntimeState is CaptureState.Lost or CaptureState.Failed)
+            return string.Empty;
+        return string.IsNullOrEmpty(snap.Target.DeviceName) ? string.Empty : $"自分で聴く：{snap.Target.DeviceName}";
+    }
+
     public static string BuildAccessibleName(DestinationSnapshot snap, bool isListening, string? dbOverride = null)
     {
-        var parts = new List<string>
-        {
-            snap.Name,
-            snap.Kind == DestinationKind.Ear ? "モニター出力" : "仮想マイク"
-        };
+        var parts = new List<string> { snap.Name };
+        string kind = snap.Kind == DestinationKind.Ear ? "モニター出力" : "仮想マイク";
+        if (!snap.Name.Contains(kind, StringComparison.Ordinal))
+            parts.Add(kind);
+        string detail = Describe(snap);
+        if (detail.Length > 0)
+            parts.Add(detail);
         if (snap.ColumnMuted)
             parts.Add("列でミュート中");
         if (isListening)
