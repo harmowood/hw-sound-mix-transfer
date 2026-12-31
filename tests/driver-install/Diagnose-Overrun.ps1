@@ -30,6 +30,9 @@ $conditions = 'A','B','C','D','E','F'
 $owned = $false
 $failed = $false
 $verifying = $false
+$rebootRequired = $false
+$statusByCase = @{}
+foreach ($case in $conditions) { $statusByCase[$case] = 'not run' }
 
 function Initialize-DefaultCapture {
     # IMMDeviceEnumerator.GetDefaultAudioEndpoint(eCapture, eConsole).
@@ -74,33 +77,41 @@ function Get-CaptureAlias {
     } catch { return 'unknown' }
 }
 function Read-Verifier {
-    $text = (& verifier.exe /query 2>$null | Out-String)
+    $text = (& verifier.exe /query 2>&1 | Out-String)
     $code = $LASTEXITCODE
     $trims = 'N/A'
     $flags = 'N/A'
     $irql = 'unknown'
-    if ($code -eq 0) {
+    if ($text.Trim()) {
         if ($text -match '(?im)^[ \t]*(?:[a-z ]+ )?Trims[ \t]*[:=]?[ \t]+([\d,]+)\b') {
             $trims = [long]($Matches[1] -replace ',', '')
         }
-        if ($text -match '(?im)^\s*(?:[a-z ]*flags(?: level)?|verify level)\s*[:=]?\s*0x([0-9a-f]+)') {
+        if ($text -match '(?im)^\s*(?:[a-z ]*flags(?: level)?|verify level)[\s.:=]*0x([0-9a-f]+)') {
             $flags = "0x$($Matches[1])"
             $irql = [bool]([Convert]::ToUInt64($Matches[1], 16) -band 2)
         } elseif ($text -match '(?im)^\s*\[([ X])\].*Force IRQL checking') {
             $irql = $Matches[1] -eq 'X'
         }
     }
-    [pscustomobject]@{ Code = $code; Listed = $text -match [regex]::Escape($sys)
+    $listed = $text -match [regex]::Escape($sys)
+    $noDrivers = $text -match '(?i)no drivers (are )?(currently )?(being )?(verified|selected)' -or
+        $text -match '(?i)verifier is (currently )?(not (enabled|active|running)|disabled)' -or
+        $text -match '(?i)number of drivers currently verified\s*:\s*0\b'
+    $disabled = -not $listed -and ($flags -match '^0x0+$' -or ($flags -eq 'N/A' -and $noDrivers))
+    [pscustomobject]@{ Code = $code; Listed = $listed; Disabled = $disabled
         Flags = $flags; ForceIRQL = $irql; Trims = $trims }
 }
 function Reset-Checks {
     if ($script:verifying) {
         verifier.exe /stop | Out-Null
         $stopCode = $LASTEXITCODE
-        if ($stopCode -eq 0) { $script:verifying = $false }
+        Write-Host "Verifier /stop exit=$stopCode"
+        if ($stopCode -notin 0,2) { throw "Verifier stop failed ($stopCode)" }
+        $state = Read-Verifier
+        Write-Host "After stop query=$($state.Code) flags=$($state.Flags) listed=$($state.Listed)"
+        if (-not $state.Disabled) { throw 'Cannot confirm Verifier stopped' }
+        $script:verifying = $false
     }
-    verifier.exe /reset | Out-Null
-    if ($LASTEXITCODE -ne 0 -or $script:verifying) { throw "Verifier stop/reset failed ($stopCode/$LASTEXITCODE)" }
 }
 function Set-Checks([string] $Case) {
     $rules = @(1,2,4,5,9,12,18)
@@ -108,14 +119,17 @@ function Set-Checks([string] $Case) {
     if ($Case -eq 'C') { $rules = @() }
     if ($rules.Count) {
         verifier.exe /dif @rules /now /driver $sys | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Verifier activation failed ($LASTEXITCODE)" }
         $script:verifying = $true
+        Write-Host "Verifier /dif exit=$LASTEXITCODE"
+        if ($LASTEXITCODE -eq 3010) { $script:rebootRequired = $true }
+        if ($LASTEXITCODE -notin 0,2) { throw "Verifier activation failed ($LASTEXITCODE)" }
     }
     $state = Read-Verifier
     $settings = [pscustomobject]@{ Rules = $rules; Query = $state }
     $settings | ConvertTo-Json -Depth 4 | Set-Content "$OutDir/verifier-$Case.json"
     Write-Host "$Case DIF [$($rules -join ',')] query flags=$($state.Flags) ForceIRQL=$($state.ForceIRQL) listed=$($state.Listed)"
-    if ($state.Listed -ne $script:verifying -or ($script:verifying -and $state.Code -ne 0)) {
+    if (($script:verifying -and (-not $state.Listed -or $state.Flags -match '^0x0+$')) -or
+        (-not $script:verifying -and -not $state.Disabled)) {
         throw 'Verifier driver selection mismatch'
     }
     if ($script:verifying -and $state.ForceIRQL -is [bool] -and $state.ForceIRQL -ne ($rules -contains 2)) {
@@ -133,6 +147,7 @@ function Get-PublishedPackages {
 function Install-Target([string] $Key) {
     $kind = if ($Key -eq 'sample') { 'sample' } else { 'virtual' }
     & $DevCon install $infs[$kind].FullName $ids[$Key] | Out-Null
+    if ($LASTEXITCODE -eq 3010) { $script:rebootRequired = $true }
     if ($LASTEXITCODE -ne 0) { throw "devcon install $Key failed ($LASTEXITCODE)" }
 }
 function Wait-Endpoints([int] $Extra) {
@@ -196,9 +211,13 @@ function Clear-Installation {
         if (@(Get-Devices $key).Count) { throw "Device $key remains" }
     }
     if (@(Get-PublishedPackages).Count) { throw 'Package remains' }
-    if (Get-CimInstance Win32_SystemDriver | Where-Object {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (Get-CimInstance Win32_SystemDriver | Where-Object {
         $_.State -eq 'Running' -and $_.Name -in 'HwSoundMixVirtualMic','SimpleAudioSample'
-    }) { throw 'Driver still loaded' }
+    }) {
+        if ($timer.Elapsed.TotalSeconds -ge 10) { throw 'Driver still loaded' }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 function Start-Tool([string] $Exe, [string[]] $Arguments) {
@@ -242,7 +261,7 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
         defaultBefore = 'unknown'; defaultAfter = 'unknown'
         startUtc = $null; endUtc = $null; elapsedMs = $null; pnpCode = $null
         flagsBefore = 'N/A'; flagsAfter = 'N/A'; irqlBefore = 'unknown'; irqlAfter = 'unknown'
-        trimsBefore = 'N/A'; trimsAfter = 'N/A'; trimsDelta = 'N/A'
+        trimsBefore = 'N/A'; trimsAfter = 'N/A'; trimsDelta = 'N/A'; trimsPerSec = 'N/A'
     }
     $wave = "$env:RUNNER_TEMP/diag-$Case-$Trial.wav"
     try {
@@ -256,8 +275,9 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
         $rec = Start-Tool 'hwrec' @('record', $Pair[$peer], '25', $wave)
         $line = $rec.StandardOutput.ReadLineAsync()
         if (-not $line.Wait(15000)) { throw 'Recording start timeout' }
-        $row.recordingStartUtc = ($line.Result | ConvertFrom-Json).startedUtc
-        if (-not $row.recordingStartUtc) { throw 'Recording failed to start' }
+        $started = ($line.Result | ConvertFrom-Json).startedUtc
+        if (-not $started) { throw 'Recording failed to start' }
+        $row.recordingStartUtc = ([DateTime]$started).ToUniversalTime().ToString('o')
         Start-Sleep 2
         # Match condition 13: the idle mic has a sender waiting for capture.
         $waiting = if ($target -in '1','2') { Start-Sender $target 1 }
@@ -275,6 +295,7 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
         } else {
             pnputil.exe /remove-device $instance | Out-Null
             $row.pnpCode = $LASTEXITCODE
+            if ($row.pnpCode -eq 3010) { $script:rebootRequired = $true }
         }
         $timer.Stop()
         $row.endUtc = [DateTime]::UtcNow.ToString('o')
@@ -287,6 +308,7 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
         $row.irqlAfter = $after.ForceIRQL
         if ($row.trimsBefore -is [long] -and $row.trimsAfter -is [long] -and $row.trimsAfter -ge $row.trimsBefore) {
             $row.trimsDelta = $row.trimsAfter - $row.trimsBefore
+            if ($row.elapsedMs -gt 0) { $row.trimsPerSec = 1000.0 * $row.trimsDelta / $row.elapsedMs }
         }
         if ($null -ne $row.pnpCode -and $row.pnpCode -ne 0) { throw "remove-device failed ($($row.pnpCode))" }
         if ($waiting) { $row.waitingError = (Read-Result $waiting).error }
@@ -327,11 +349,14 @@ function Export-Diagnostics {
     ConvertTo-Json -InputObject $rows.ToArray() -Depth 4 | Set-Content "$OutDir/trials.json"
     if ($rows.Count) { $rows | Export-Csv "$OutDir/trials.csv" -NoTypeInformation }
     else { 'condition,order,trial,result' | Set-Content "$OutDir/trials.csv" }
-    $table = @('| Condition | Order | Trials | OVERRUN | Other failures | Trims n | Median | Sum |',
-               '|---|---|---:|---:|---:|---:|---:|---:|')
+    $table = @('| Condition | Order | Status | Trials | OVERRUN before | OVERRUN since start | Other failures | Trims n | Median | Sum | trimsPerSec (mean) |',
+               '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|')
     foreach ($case in $conditions) {
         $group = @($rows | Where-Object condition -eq $case)
-        $over = @($group | Where-Object overrun).Count
+        $pre = @($group | Where-Object { $_.overrun -and -not $_.activeBefore }).Count
+        $during = @($group | Where-Object { $_.overrun -and $_.activeBefore }).Count
+        $rates = @($group | Where-Object { $_.trimsPerSec -ne 'N/A' })
+        $mean = if ($rates.Count) { [Math]::Round(($rates | Measure-Object trimsPerSec -Average).Average, 3) } else { 'N/A' }
         $other = @($group | Where-Object otherFailure).Count
         $values = @($group | Where-Object { $_.trimsDelta -is [long] } | ForEach-Object trimsDelta | Sort-Object)
         $n = $values.Count
@@ -340,7 +365,7 @@ function Export-Diagnostics {
             $median = ($values[[Math]::Floor(($n-1)/2)] + $values[[Math]::Floor($n/2)]) / 2
             $sum = ($values | Measure-Object -Sum).Sum
         }
-        $table += "| $case | $InstallOrder | $($group.Count) | $over | $other | $n | $median | $sum |"
+        $table += "| $case | $InstallOrder | $($statusByCase[$case]) | $($group.Count) | $pre | $during | $other | $n | $median | $sum | $mean |"
     }
     $table += '', "Diagnostic only. Infrastructure failure: $failed. Endpoint aliases are local to this job."
     $table | Set-Content "$OutDir/summary.md"
@@ -390,19 +415,34 @@ try {
         }
     }
 
-    Reset-Checks
     foreach ($case in $conditions) {
-        foreach ($key in $InstallOrder.Split('-')) { Install-Target $key }
-        $extra = 2
-        if ($case -eq 'F') { Install-Target 'sample'; ++$extra }
-        $pair = Wait-Endpoints $extra
-        $rules = Set-Checks $case
-        for ($trial = 1; $trial -le $TrialsPerCondition; ++$trial) {
-            Invoke-Trial $case $trial $rules $pair
+        $statusByCase[$case] = 'running'
+        try {
+            foreach ($key in $InstallOrder.Split('-')) { Install-Target $key }
+            $extra = 2
+            if ($case -eq 'F') { Install-Target 'sample'; ++$extra }
             $pair = Wait-Endpoints $extra
+            $rules = Set-Checks $case
+            for ($trial = 1; $trial -le $TrialsPerCondition; ++$trial) {
+                Invoke-Trial $case $trial $rules $pair
+                $pair = Wait-Endpoints $extra
+            }
+        } catch {
+            $failed = $true
+            $statusByCase[$case] = "failed at line $($_.InvocationInfo.ScriptLineNumber)"
+            Write-Host "$case $($statusByCase[$case]) ($($_.Exception.GetType().Name))"
         }
-        Clear-Installation
-        Reset-Checks
+        # Recover the baseline before attempting another condition, even after a partial install.
+        try {
+            Close-Tools
+            Clear-Installation
+            Reset-Checks
+        } catch {
+            $statusByCase[$case] = 'cleanup failed'
+            throw
+        }
+        if ($rebootRequired) { throw 'Reboot required (3010)' }
+        if ($statusByCase[$case] -eq 'running') { $statusByCase[$case] = 'completed' }
     }
 } catch {
     $failed = $true
