@@ -229,7 +229,7 @@ public sealed class DiagnosticLogTests
                 release.Wait(TimeSpan.FromSeconds(10));
             }
         };
-        bool sending = operation == "RestartSend";
+        bool sending = operation is "RestartSend" or "Readd" or "Undo";
         var device = sending
             ? new OutputDeviceInfo(DestinationValidator.VirtualMicDeviceId, "private", DestinationKind.VirtualMic, false)
             : new OutputDeviceInfo("private-id", "private", DestinationKind.Ear, false);
@@ -263,7 +263,7 @@ public sealed class DiagnosticLogTests
                         break;
                 }
                 Assert.IsTrue(SpinWait.SpinUntil(
-                    () => controller.GetSnapshot().Destinations.Single().RuntimeState == CaptureState.Failed,
+                    () => controller.GetSnapshot().Destinations.Single(d => d.Kind == device.Kind).RuntimeState == CaptureState.Failed,
                     TimeSpan.FromSeconds(5)));
             }
             finally { release.Set(); }
@@ -272,7 +272,7 @@ public sealed class DiagnosticLogTests
             controller.Poll();
             controller.Poll();
             Assert.HasCount(1, outputs.Created);
-            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single().RuntimeState);
+            Assert.AreEqual(CaptureState.Failed, controller.GetSnapshot().Destinations.Single(d => d.Kind == device.Kind).RuntimeState);
         }
         StringAssert.EndsWith(File.ReadAllLines(LogPath).Single(), sending
             ? "|VirtualMic|Failed|PreviousOutputPending|0x800705B4|Sending"

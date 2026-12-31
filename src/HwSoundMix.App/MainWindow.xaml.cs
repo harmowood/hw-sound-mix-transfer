@@ -780,8 +780,8 @@ public partial class MainWindow : Window
 
         const string baseText = "入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。";
         DestinationSnapshot? ear = snap.Destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
-        if (ear is null)
-            return $"{baseText}聴くには［＋送り先］で『モニター出力』を選んでください。";
+        if (ear is null || (!ear.Target.IsAssigned && string.IsNullOrEmpty(ear.Target.SavedDeviceId)))
+            return $"{baseText}聴くには『モニター出力』の列で［機器を選ぶ］を押してください。";
         if (!ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
             return $"{baseText}『モニター出力』の列で［選び直す］から機器を選んでください。";
         if (ear.ColumnMuted)
@@ -1135,6 +1135,7 @@ public partial class MainWindow : Window
                 dh.MuteToggled += id => { controller.ToggleColumnMute(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.ListenToggled += id => { controller.ToggleListenDestination(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.ReselectRequested += id => { controller.OpenReselectDestinationOverlay(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.ClearMonitorRequested += id => { controller.ClearMonitorDevice(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.RemoveRequested += id => { controller.RemoveDestination(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.RenameCommitted += (id, name) => { controller.RenameDestination(id, name); ApplySnapshot(controller.GetSnapshot()); };
                 dh.TargetAppSelected += (id, appId) => { controller.SetDestinationTargetApp(id, appId); ApplySnapshot(controller.GetSnapshot()); };
@@ -1182,7 +1183,7 @@ public partial class MainWindow : Window
             }
         }
 
-        EmptyTableHint.Visibility = (snap.Sources.Count == 0 && snap.Destinations.Count == 0)
+        EmptyTableHint.Visibility = (snap.Sources.Count == 0 && !snap.Destinations.Any(d => d.Kind == DestinationKind.VirtualMic))
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -1841,12 +1842,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            bool showEarSection = ov.Kind == OverlayKind.AddDestination ||
-                ears.Count > 0 ||
-                ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices) ||
-                reselectTarget?.Kind == DestinationKind.Ear;
-
-            if (showEarSection)
+            if (reselectTarget?.Kind == DestinationKind.Ear)
             {
                 AddOverlaySectionHeader("再生機器（モニター出力）");
                 Border advisory = CreateOverlayEarOverlapAdvisoryBanner(
@@ -3320,7 +3316,7 @@ public partial class MainWindow : Window
     internal FocusTarget ResolveTableEntryFocus(AppSnapshot snap)
     {
         // Per m3-ui.md: Empty table enters [＋音源]; otherwise restores last focused cell/header if still valid, else first cell!
-        if (snap.Sources.Count == 0 && snap.Destinations.Count == 0)
+        if (snap.Sources.Count == 0 && !snap.Destinations.Any(d => d.Kind == DestinationKind.VirtualMic))
             return new FocusTarget(FocusArea.AddSourceButton);
 
         if (lastTableFocus.Area == FocusArea.Cell && snap.Cells.ContainsKey((lastTableFocus.PrimaryId, lastTableFocus.SecondaryId)))

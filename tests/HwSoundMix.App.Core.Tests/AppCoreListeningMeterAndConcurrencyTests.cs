@@ -282,7 +282,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         int s2 = h.Controller.AddMicrophoneSource(new Microphone("mic-2", "マイク2")).ExistingId!.Value;
         h.Controller.WaitForReconcileIdle();
         Assert.IsTrue(h.Controller.ToggleListenCell(s2, v1).Succeeded);
-        h.Controller.RemoveDestination(ear);
+        h.Controller.ClearMonitorDevice(ear);
         Assert.AreEqual(ListeningKind.None, h.Controller.GetSnapshot().Listening.Kind);
 
         h.Controller.AddDestination(new OutputDeviceInfo("ear-1", "モニター出力", DestinationKind.Ear, false));
@@ -320,7 +320,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
 
         AppSnapshot snap1 = h.Controller.GetSnapshot();
         Assert.AreEqual("−6 dB", snap1.Sources[0].Meter.DisplayDb);
-        Assert.AreEqual("無音", snap1.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("無音", snap1.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
         float initialBarDb = snap1.Sources[0].Meter.BarDb;
         Assert.AreEqual(-6.02f, initialBarDb, 0.2f);
 
@@ -369,8 +369,8 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         }
         h.Clock.AdvanceMs(500);
         h.Controller.Poll();
-        Assert.IsTrue(h.Controller.GetSnapshot().Destinations[0].Meter.IsAutoReducing);
-        Assert.IsFalse(h.Controller.GetSnapshot().Destinations[0].Meter.IsClipping);
+        Assert.IsTrue(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsAutoReducing);
+        Assert.IsFalse(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
 
         // 6. AutoReduce OFF with loud input -> IsClipping = true for 2 seconds, then clears!
         h.Controller.SetAutoReduce(false);
@@ -385,17 +385,17 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.CurrentTimer.StepOneBlock();
         h.Clock.AdvanceMs(50);
         h.Controller.Poll();
-        Assert.IsTrue(h.Controller.GetSnapshot().Destinations[0].Meter.IsClipping);
+        Assert.IsTrue(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
 
         // With silence continuing: after 1.5s still clipping; after >= 2.0s clears!
         h.CurrentTimer.StepOneBlock();
         h.Clock.AdvanceMs(1_500);
         h.Controller.Poll();
-        Assert.IsTrue(h.Controller.GetSnapshot().Destinations[0].Meter.IsClipping);
+        Assert.IsTrue(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
 
         h.Clock.AdvanceMs(600);
         h.Controller.Poll();
-        Assert.IsFalse(h.Controller.GetSnapshot().Destinations[0].Meter.IsClipping);
+        Assert.IsFalse(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
 
         // 7. Re-register / Lost / Stopped clears dB history and displays empty!
         cap.SimulateLost();
@@ -405,7 +405,7 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.Controller.StopAll();
         h.Controller.WaitForReconcileIdle();
         h.Controller.Poll();
-        Assert.AreEqual(string.Empty, h.Controller.GetSnapshot().Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual(string.Empty, h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
     }
 
     [TestMethod]
@@ -853,17 +853,22 @@ public sealed class AppCoreListeningMeterAndConcurrencyTests
         h.Controller.OpenAddDestinationOverlay();
         h.Controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
         Assert.IsTrue(h.Controller.SelectOverlayCandidate("vmic:vmic-1").Succeeded);
-        int d1Id = h.Controller.GetSnapshot().Destinations[0].Id;
+        int d1Id = h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
         h.Controller.CloseOverlay();
         Assert.AreEqual(new FocusTarget(FocusArea.DestinationHeader, d1Id), h.Controller.GetSnapshot().Focus);
 
-        // Arrow navigation: DestinationHeader -> Left -> AddDestinationButton -> Left -> AddSourceButton -> Down -> s1 -> Right -> Cell(s1, d1)
+        // The monitor sits between the add button and the virtual mic.
+        int monitorId = h.Controller.GetSnapshot().Destinations[0].Id;
+        h.Controller.MoveTableFocus(ArrowDirection.Left);
+        Assert.AreEqual(new FocusTarget(FocusArea.DestinationHeader, monitorId), h.Controller.GetSnapshot().Focus);
         h.Controller.MoveTableFocus(ArrowDirection.Left);
         Assert.AreEqual(FocusArea.AddDestinationButton, h.Controller.GetSnapshot().Focus.Area);
         h.Controller.MoveTableFocus(ArrowDirection.Left);
         Assert.AreEqual(FocusArea.AddSourceButton, h.Controller.GetSnapshot().Focus.Area);
         h.Controller.MoveTableFocus(ArrowDirection.Down);
         Assert.AreEqual(new FocusTarget(FocusArea.SourceHeader, s1Id), h.Controller.GetSnapshot().Focus);
+        h.Controller.MoveTableFocus(ArrowDirection.Right);
+        Assert.AreEqual(new FocusTarget(FocusArea.Cell, s1Id, monitorId), h.Controller.GetSnapshot().Focus);
         h.Controller.MoveTableFocus(ArrowDirection.Right);
         Assert.AreEqual(new FocusTarget(FocusArea.Cell, s1Id, d1Id), h.Controller.GetSnapshot().Focus);
 

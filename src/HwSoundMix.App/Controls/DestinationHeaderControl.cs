@@ -43,6 +43,10 @@ internal sealed class DestinationHeaderControl : Border
     public event Action<int>? ListenToggled;
     public event Action<int>? ReselectRequested;
     public event Action<int>? RemoveRequested;
+    public event Action<int>? ClearMonitorRequested;
+
+    private static bool IsUnselectedMonitor(DestinationSnapshot snap) =>
+        snap.Kind == DestinationKind.Ear && !snap.Target.IsAssigned && string.IsNullOrEmpty(snap.Target.SavedDeviceId);
     public event Action<int, string>? RenameCommitted;
     public event Action<int, int?>? TargetAppSelected;
     public event Action? StopAllRequested;
@@ -365,14 +369,11 @@ internal sealed class DestinationHeaderControl : Border
             }
         };
 
-        var reselectItem = new MenuItem { Header = "選び直す" };
+        var reselectItem = new MenuItem { Header = IsUnselectedMonitor(lastSnap) ? "機器を選ぶ" : "選び直す" };
         reselectItem.Click += (_, _) => ReselectRequested?.Invoke(DestinationId);
 
         var renameItem = new MenuItem { Header = "名前の変更（F2）" };
         renameItem.Click += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, BeginRename);
-
-        var removeItem = new MenuItem { Header = "削除（Delete）" };
-        removeItem.Click += (_, _) => RemoveRequested?.Invoke(DestinationId);
 
         if (lastSnap.NeedsReselect)
         {
@@ -419,7 +420,22 @@ internal sealed class DestinationHeaderControl : Border
         }
 
         menu.Items.Add(new Separator());
-        menu.Items.Add(removeItem);
+        if (lastSnap.Kind == DestinationKind.Ear)
+        {
+            var clearItem = new MenuItem
+            {
+                Header = "機器の選択を解除（音を止める）",
+                IsEnabled = !IsUnselectedMonitor(lastSnap)
+            };
+            clearItem.Click += (_, _) => ClearMonitorRequested?.Invoke(DestinationId);
+            menu.Items.Add(clearItem);
+        }
+        else
+        {
+            var removeItem = new MenuItem { Header = "削除（Delete）" };
+            removeItem.Click += (_, _) => RemoveRequested?.Invoke(DestinationId);
+            menu.Items.Add(removeItem);
+        }
 
         return menu;
     }
@@ -492,6 +508,7 @@ internal sealed class DestinationHeaderControl : Border
         latestSources = allSources;
 
         bool structuralChanged = lastSnap is null ||
+            lastSnap.Target != snap.Target ||
             lastSnap.Name != snap.Name ||
             lastSnap.ColumnMuted != snap.ColumnMuted ||
             lastSnap.RuntimeState != snap.RuntimeState ||
@@ -513,7 +530,9 @@ internal sealed class DestinationHeaderControl : Border
         bool prevListening = lastIsListening;
         bool prevCanListen = lastSnap?.CanListen ?? !snap.CanListen;
         string? prevListenReason = lastSnap?.ListenDisabledReason;
-        bool prevNeedsReselect = lastSnap?.NeedsReselect ?? !snap.NeedsReselect;
+        bool unselected = IsUnselectedMonitor(snap);
+        bool warning = snap.NeedsReselect && !unselected;
+        bool previousWarning = lastSnap is { NeedsReselect: true } && !IsUnselectedMonitor(lastSnap);
 
         lastSnap = snap;
         lastIsListening = isListeningDest;
@@ -521,11 +540,11 @@ internal sealed class DestinationHeaderControl : Border
 
         if (structuralChanged)
         {
-            if (prevNeedsReselect != snap.NeedsReselect || iconHost.Content is null)
+            if (previousWarning != warning || iconHost.Content is null)
             {
                 iconHost.Content = Icons.CreateResourceBound(
                     snap.Kind == DestinationKind.Ear ? Icons.Headphones : Icons.VirtualMicArrow,
-                    snap.NeedsReselect ? "WarnBrush" : "SubBrush",
+                    warning ? "WarnBrush" : "SubBrush",
                     "IconSizeMedium");
             }
             nameText.Text = snap.Name;
@@ -540,7 +559,7 @@ internal sealed class DestinationHeaderControl : Border
                 else
                     innerFocusRing.BorderBrush = Brushes.Transparent;
             }
-            else if (snap.NeedsReselect)
+            else if (warning)
             {
                 SetResourceReference(BackgroundProperty, "GoldBrush");
                 innerFocusRing.BorderBrush = Brushes.Transparent;
@@ -559,12 +578,12 @@ internal sealed class DestinationHeaderControl : Border
                     focusRing.BorderBrush = Brushes.Transparent;
             }
 
-            nameText.SetResourceReference(TextBlock.ForegroundProperty, snap.NeedsReselect ? "WarnBrush" : "InkBrush");
+            nameText.SetResourceReference(TextBlock.ForegroundProperty, warning ? "WarnBrush" : "InkBrush");
 
             if (!string.IsNullOrEmpty(snap.StatusText))
             {
                 statusText.Text = snap.StatusText;
-                string statusBrush = snap.RuntimeState == CaptureState.Starting
+                string statusBrush = unselected ? "SubBrush" : snap.RuntimeState == CaptureState.Starting
                     ? (snap.WaitReason == OutputWaitReason.WaitingForCapture ? "EarBrush" : "SubBrush")
                     : "WarnBrush";
                 statusText.SetResourceReference(TextBlock.ForegroundProperty, statusBrush);
@@ -576,6 +595,7 @@ internal sealed class DestinationHeaderControl : Border
                 statusText.Visibility = Visibility.Collapsed;
             }
 
+            reselectButton.Content = unselected ? "機器を選ぶ" : "選び直す";
             reselectButton.Visibility = snap.NeedsReselect ? Visibility.Visible : Visibility.Collapsed;
 
             if (prevMuted != snap.ColumnMuted)
@@ -611,7 +631,7 @@ internal sealed class DestinationHeaderControl : Border
             }
 
             AutomationProperties.SetName(moreButton, $"{snap.Name}のメニュー");
-            AutomationProperties.SetName(reselectButton, $"{snap.Name}を選び直す");
+            AutomationProperties.SetName(reselectButton, unselected ? $"{snap.Name}の機器を選ぶ" : $"{snap.Name}を選び直す");
         }
 
         if (meterChanged || structuralChanged)

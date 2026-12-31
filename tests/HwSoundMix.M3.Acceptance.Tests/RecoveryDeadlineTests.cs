@@ -6,6 +6,28 @@ namespace HwSoundMix.M3.Acceptance.Tests;
 public sealed class RecoveryDeadlineTests
 {
     [TestMethod]
+    public void ClearedMonitorCannotReopenUnconfirmedDevice()
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Start();
+        var old = r["e1"];
+        var hold = r.Hold("stop:e1");
+        r.Ui.ClearMonitorDevice(r.E);
+        hold.Wait();
+        r.Advance(5000);
+        Assert.AreEqual(StopOutcome.Unconfirmed, r.Result(old));
+        r.Idle();
+        r.Ui.ReturnToStoppedFromError();
+        Assert.IsFalse(r.Ui.AddDestination(Ear(1)).Succeeded);
+        Assert.IsFalse(r.Ui.ReselectDestination(r.E, Ear(1)).Succeeded);
+        Assert.IsNull(r.S.Destinations[0].Target.DeviceId);
+        Assert.AreEqual(1, r.Creates("e1"));
+        hold.Release();
+        Assert.IsTrue(old.StopThread!.Join(Watchdog));
+    }
+
+    [TestMethod]
     [DataRow("start:v1")]
     [DataRow("stop:v1")]
     [DataRow("dispose:v1")]

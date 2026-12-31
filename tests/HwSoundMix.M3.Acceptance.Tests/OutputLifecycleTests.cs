@@ -49,7 +49,7 @@ public sealed class OutputLifecycleTests
         var old = factory.Current;
         Await(old.Ready);
         ui.Poll();
-        var d = ui.GetSnapshot().Destinations.Single();
+        var d = ui.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
         Assert.AreEqual(phase, d.WaitReason);
         Assert.AreEqual(phase switch
         {
@@ -69,10 +69,10 @@ public sealed class OutputLifecycleTests
             if (stop == "remove") ui.RemoveDestination(d.Id);
             Until(() => !old.HasActiveWorker);
             ui.WaitForReconcileIdle();
-            if (stop == "remove") Assert.IsEmpty(ui.GetSnapshot().Destinations);
+            if (stop == "remove") Assert.AreEqual(DestinationKind.Ear, ui.GetSnapshot().Destinations.Single().Kind);
             else
             {
-                var stopped = ui.GetSnapshot().Destinations.Single();
+                var stopped = ui.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
                 Assert.AreEqual((CaptureState.Stopped, OutputWaitReason.None), (stopped.RuntimeState, stopped.WaitReason));
             }
             if (stop == "remove") Ok(ui.AddDestination(Virtual(1)));
@@ -87,7 +87,7 @@ public sealed class OutputLifecycleTests
         }
         finally { pause.Release(); }
         await poll.WaitAsync(Watchdog);
-        var after = ui.GetSnapshot().Destinations.Single();
+        var after = ui.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
         Assert.AreEqual(stop == "all" ? CaptureState.Stopped : CaptureState.Running, after.RuntimeState);
         Assert.AreEqual(OutputWaitReason.None, after.WaitReason);
     }

@@ -67,7 +67,7 @@ public sealed class TableTests
         else b.Ui.OpenAddDestinationOverlay();
         await b.Tasks();
         int max = sources ? 16 : 8;
-        for (int i = 0; i < max; i++)
+        for (int i = 0; i < max - (sources ? 0 : 1); i++)
         {
             var next = b.S.Overlay.Candidates.First(c => c.CanSelect);
             Assert.AreEqual(next.CandidateKey, b.S.Focus.CandidateKey);
@@ -157,15 +157,15 @@ public sealed class TableTests
         Assert.IsTrue(b.S.Cells[(b.A, b.V)].HasSelfLoopbackWarning);
         Assert.IsFalse(b.S.Cells[(b.A, b.V)].CellMuted);
         Ok(b.Ui.ReselectSourceToApp(b.A, Call(3)));
-        Assert.AreEqual(b.A, b.S.Destinations[0].TargetAppSourceId);
+        Assert.AreEqual(b.A, b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
         Ok(b.Ui.ReselectSourceToMicrophone(b.A, Mic(1)));
-        Assert.IsNull(b.S.Destinations[0].TargetAppSourceId);
+        Assert.IsNull(b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
         Assert.IsFalse(b.Ui.SetDestinationTargetApp(b.V, b.A).Succeeded);
         b.Ui.SetCellMute(b.A, b.V, false);
         Assert.IsFalse(b.S.Cells[(b.A, b.V)].HasSelfLoopbackWarning);
         Ok(b.Ui.SetDestinationTargetApp(b.V, b.B));
         b.Ui.RemoveSource(b.B);
-        Assert.IsNull(b.S.Destinations[0].TargetAppSourceId);
+        Assert.IsNull(b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
     }
 
     [TestMethod]
@@ -194,12 +194,14 @@ public sealed class TableTests
         Choose();
         Choose();
         b.Ui.CloseOverlay();
-        int left = b.V, right = b.S.Destinations[1].Id;
+        int left = b.V, right = b.S.Destinations.Last().Id;
         At(FocusArea.DestinationHeader, right);
         b.Ui.MoveTableFocus(ArrowDirection.Down);
         At(FocusArea.Cell, first, right);
         b.Ui.MoveTableFocus(ArrowDirection.Left);
         At(FocusArea.Cell, first, left);
+        b.Ui.MoveTableFocus(ArrowDirection.Left);
+        At(FocusArea.Cell, first, b.E);
         b.Ui.MoveTableFocus(ArrowDirection.Left);
         At(FocusArea.SourceHeader, first);
         b.Ui.OpenReselectSourceOverlay(first);
@@ -213,12 +215,14 @@ public sealed class TableTests
         At(FocusArea.AddSourceButton);
         b.Ui.MoveTableFocus(ArrowDirection.Right);
         b.Ui.MoveTableFocus(ArrowDirection.Right);
+        At(FocusArea.DestinationHeader, b.E);
+        b.Ui.MoveTableFocus(ArrowDirection.Right);
         At(FocusArea.DestinationHeader, left);
         b.Ui.MoveTableFocus(ArrowDirection.Right);
         b.Ui.HandleTableShortcut("Delete");
         At(FocusArea.DestinationHeader, left);
         b.Ui.HandleTableShortcut("Delete");
-        At(FocusArea.AddDestinationButton);
+        At(FocusArea.DestinationHeader, b.E);
     }
 
     [TestMethod]
@@ -347,14 +351,12 @@ public sealed class TableTests
         var next = b.S.Overlay.Candidates.Single(c => c.DeviceId == "v2");
         Ok(b.Ui.SelectOverlayCandidate(next.CandidateKey));
         Assert.IsFalse(b.S.Overlay.IsOpen);
-        Assert.AreEqual("v2", b.S.Destinations[0].Target.DeviceId);
+        Assert.AreEqual("v2", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.DeviceId);
         var header = new FocusTarget(FocusArea.DestinationHeader, b.V);
         Assert.AreEqual(header, b.S.Focus);
         b.Ui.OpenAddDestinationOverlay();
         await b.Tasks();
-        var otherEar = b.S.Overlay.Candidates.Single(c => c.DeviceId == "e2");
-        Assert.IsFalse(otherEar.CanSelect);
-        Assert.IsFalse(string.IsNullOrEmpty(otherEar.DisabledReason));
+        Assert.IsTrue(b.S.Overlay.Candidates.All(c => c.IsVirtualMic));
         b.Ui.HandleTableShortcut("Escape");
         Assert.AreEqual(header, b.S.Focus);
         b.Ui.OpenSettingsOverlay();

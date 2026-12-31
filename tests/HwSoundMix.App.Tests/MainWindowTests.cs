@@ -26,6 +26,49 @@ public sealed class MainWindowTests
     private const string ScreenshotEnvVar = "HW_UI_SCREENSHOT_DIR";
 
     [TestMethod]
+    public void MonitorHeaderOffersSelectionAndClearButRejectsDelete()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            var window = new MainWindow(ui, isDemoMode: true, ownsController: false);
+            window.StopPollingForTests();
+            try
+            {
+                window.ForceApplySnapshotForTests();
+                int id = ui.GetSnapshot().Destinations.Single().Id;
+                var header = window.GetDestHeaderForTests(id)!;
+                MenuItem ClearItem()
+                {
+                    var items = header.BuildMenu()!.Items.OfType<MenuItem>().ToList();
+                    Assert.IsFalse(items.Any(item => item.Header.ToString()!.Contains("削除")));
+                    return items.Single(item => (string)item.Header == "機器の選択を解除（音を止める）");
+                }
+
+                Assert.IsFalse(ClearItem().IsEnabled);
+                Assert.AreEqual("機器を選ぶ", header.ReselectButton.Content);
+                Assert.AreEqual(Visibility.Visible, header.ReselectButton.Visibility);
+                Assert.AreEqual(Visibility.Visible, window.EmptyTableHint.Visibility);
+                Assert.IsTrue(window.TryHandleRegionTab(window.StopAllButton, false, ui.GetSnapshot()));
+                Assert.AreSame(window.AddSourceButton, window.LastRegionTabTargetForTests);
+
+                Assert.IsTrue(ui.AddDestination(new OutputDeviceInfo("ear", "Ear", DestinationKind.Ear, true)).Succeeded);
+                window.ForceApplySnapshotForTests();
+                Assert.IsTrue(window.DispatchKeyDown(Key.Delete, ctrl: false, shift: false, header));
+                Assert.Contains("モニター出力の列は削除できません", window.FooterNoticeTextForTests.Text);
+                Assert.AreEqual("ear", ui.GetSnapshot().Destinations.Single().Target.DeviceId);
+                var clear = ClearItem();
+                Assert.IsTrue(clear.IsEnabled);
+                clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), ui.GetSnapshot().Destinations.Single().Target);
+                Assert.IsFalse(ClearItem().IsEnabled);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [TestMethod]
     public void RendersAllModesOverlaysErrorAndMax16x8WithoutException()
     {
         StaTestRunner.Run(() =>
@@ -53,8 +96,8 @@ public sealed class MainWindowTests
             AppSnapshot snap = demo.Controller.GetSnapshot();
             int micId = snap.Sources[0].Id;
             int callBId = snap.Sources[2].Id;
-            int vAId = snap.Destinations[0].Id;
-            int vBId = snap.Destinations[1].Id;
+            int vAId = snap.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
+            int vBId = snap.Destinations.Last().Id;
 
             demo.Controller.SetColumnMute(vBId, true);
             Assert.IsTrue(demo.Controller.ToggleListenCell(callBId, vAId).Succeeded);
@@ -149,8 +192,8 @@ public sealed class MainWindowTests
 
             int[] dstIds = new int[MixFormat.MaxOutputs];
             for (int j = 0; j < MixFormat.MaxOutputs - 1; j++)
-                dstIds[j] = demo.Controller.AddDestination(new OutputDeviceInfo($"v-{j + 1}", $"通話 {j + 1} へ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
-            dstIds[^1] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
+                dstIds[j + 1] = demo.Controller.AddDestination(new OutputDeviceInfo($"v-{j + 1}", $"通話 {j + 1} へ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
+            dstIds[0] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
 
             var win = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false);
             win.StopPollingForTests();
@@ -504,7 +547,7 @@ public sealed class MainWindowTests
             AppSnapshot snap0 = demo.Controller.GetSnapshot();
             int mic = snap0.Sources[0].Id;
             int callB = snap0.Sources[2].Id;
-            int v1 = snap0.Destinations[0].Id;
+            int v1 = snap0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
             demo.Controller.SetCellVolume(mic, v1, 125);
             demo.Controller.ToggleCellLock(mic, v1); // unlock first
@@ -644,7 +687,7 @@ public sealed class MainWindowTests
                     Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
                     AppSnapshot snap0 = demo.Controller.GetSnapshot();
                     int callBId = snap0.Sources[2].Id;
-                    int vAId = snap0.Destinations[0].Id;
+                    int vAId = snap0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
                     Assert.IsTrue(demo.Controller.ToggleListenCell(callBId, vAId).Succeeded);
                     demo.Controller.OpenSettingsOverlay();
 
@@ -1122,7 +1165,7 @@ public sealed class MainWindowTests
 
             // 1. Verify DestinationHeader menu real ControlTemplate in High Contrast:
             //    normal background/foreground, highlighted background+border+foreground+SubArrow, and submenu items!
-            int vAId = demo.Controller.GetSnapshot().Destinations[0].Id;
+            int vAId = demo.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
             DestinationHeaderControl dh = win.GetDestHeaderForTests(vAId)!;
             ContextMenu destMenu = dh.BuildMenu()!;
             destMenu.Resources.MergedDictionaries.Add(win.Resources);
@@ -1442,7 +1485,7 @@ public sealed class MainWindowTests
 
                 AppSnapshot s0 = demo.Controller.GetSnapshot();
                 int callBId = s0.Sources[2].Id;
-                int vAId = s0.Destinations[0].Id;
+                int vAId = s0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
                 DemoCaptureHandle micCap = demo.Captures.LatestFor("mic:demo-mic-1")!;
                 DemoCaptureHandle callACap = demo.Captures.LatestFor($"app:{DemoSourceCatalog.CallAKey.ProcessId}:{DemoSourceCatalog.CallAKey.StartTime}")!;
@@ -1784,18 +1827,14 @@ public sealed class MainWindowTests
                     demoWin.Close();
                 }
 
-                // 2. AddDestination overlay: virtual mic NotFound message + Ear overlap advisory with AutomationProperties!
+                // 2. AddDestination overlay: virtual mic only.
                 realController.OpenAddDestinationOverlay();
                 Assert.IsTrue(SpinWait.SpinUntil(() => !realController.GetSnapshot().Overlay.IsLoading, 5_000));
                 realWin.ForceApplySnapshotForTests();
 
-                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryForTests);
-                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
-                Assert.AreEqual(Visibility.Visible, realWin.OverlayEarOverlapAdvisoryForTests.Visibility);
-                Assert.IsTrue(realWin.OverlayEarOverlapAdvisoryTextForTests.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any());
-                Assert.AreEqual(
-                    DestinationValidator.EarOverlapAdvisoryText,
-                    AutomationProperties.GetName(realWin.OverlayEarOverlapAdvisoryTextForTests));
+                Assert.IsNull(realWin.OverlayEarOverlapAdvisoryForTests);
+                Assert.IsFalse(FindAllTextBlocks(realWin).Any(tb => tb.Text == "再生機器（モニター出力）"));
+                Assert.IsFalse(realController.GetSnapshot().Overlay.Candidates.Any(c => c.IsPlaybackDevice));
 
                 // Check virtual mic empty message text inside OverlayBodyPanel.
                 bool foundNotFoundMsg = FindAllTextBlocks(realWin).Any(tb => tb.Text == DestinationValidator.VirtualMicNotFoundMessage);
@@ -2182,7 +2221,7 @@ public sealed class MainWindowTests
                 string tipNoEar = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipNoEar, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません", tipNoEar);
-                Assert.Contains("［＋送り先］で『モニター出力』を選んでください", tipNoEar);
+                Assert.Contains("『モニター出力』の列で［機器を選ぶ］", tipNoEar);
 
                 // Add Ear (muted initially? ColumnMuted defaults to false, let's test both muted and unmuted, plus Lost)
                 int earId = realController.AddDestination(destCatalog.Playbacks[0]).ExistingId!.Value;
@@ -2203,10 +2242,12 @@ public sealed class MainWindowTests
                 AppSnapshot baseSnap = realController.GetSnapshot();
                 DestinationSnapshot unassignedEar = baseSnap.Destinations.Single(d => d.Id == earId) with
                 {
+                    NeedsReselect = true,
                     Target = DestinationTarget.Unassigned(DestinationKind.Ear, "missing-ear-id"),
                     StatusText = "機器を選んでください"
                 };
                 applyReal(baseSnap with { Destinations = [unassignedEar] });
+                Assert.AreEqual("選び直す", realWin.GetDestHeaderForTests(earId)!.ReselectButton.Content);
                 string tipEarUnassigned = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipEarUnassigned, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("［選び直す］", tipEarUnassigned);
@@ -2215,9 +2256,11 @@ public sealed class MainWindowTests
                 DestinationSnapshot lostEar = baseSnap.Destinations.Single(d => d.Id == earId) with
                 {
                     RuntimeState = CaptureState.Lost,
+                    NeedsReselect = true,
                     StatusText = "機器がありません"
                 };
                 applyReal(baseSnap with { Destinations = [lostEar] });
+                Assert.AreEqual("選び直す", realWin.GetDestHeaderForTests(earId)!.ReselectButton.Content);
                 string tipEarLost = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipEarLost, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("［選び直す］", tipEarLost);

@@ -137,9 +137,9 @@ public sealed class RoutingTests
         source.State = output.State = state;
         b.Ui.Poll();
         b.Idle();
-        Assert.IsTrue(b.S.Sources.Last().NeedsReselect && b.S.Destinations[0].NeedsReselect);
+        Assert.IsTrue(b.S.Sources.Last().NeedsReselect && b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).NeedsReselect);
         Assert.AreEqual("", b.S.Sources.Last().Meter.DisplayDb);
-        Assert.AreEqual("", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
         b.Expect("e1", -.125f);
         b.Apps = [Call(2)];
         b.Ui.StopAll();
@@ -179,7 +179,7 @@ public sealed class RoutingTests
             b.Outputs = [Virtual(2)];
             await b.Ui.LoadPresetAsync("saved");
             b.Idle();
-            Assert.IsFalse(b.S.Sources[0].Target.IsAssigned || b.S.Destinations[0].Target.IsAssigned);
+            Assert.IsFalse(b.S.Sources[0].Target.IsAssigned || b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.IsAssigned);
         }
         if (origin == "lost")
         {
@@ -198,7 +198,7 @@ public sealed class RoutingTests
         if (sending && origin == "live") b.Expect("v1", 0);
         Ok(b.Ui.ReselectDestination(b.V, Virtual(2)));
         b.Idle();
-        Assert.AreEqual(sending, b.S.Destinations[0].ColumnMuted);
+        Assert.AreEqual(sending, b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).ColumnMuted);
         Assert.IsFalse(b.S.Cells[(b.A, b.V)].CellMuted);
         Assert.AreEqual(50, b.S.Cells[(b.A, b.V)].VolumePercent);
         if (sending)
