@@ -398,7 +398,7 @@ internal sealed class TableCellControl : Border
         if (!dest.Target.IsAssigned)
             return "未選択";
         if (dest.RuntimeState == CaptureState.Lost)
-            return "機器なし";
+            return dest.ReceiverEnded ? "録音終了" : "機器なし";
         if (dest.RuntimeState == CaptureState.Failed)
             return "出力不可";
 

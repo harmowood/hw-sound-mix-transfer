@@ -26,6 +26,126 @@ public sealed class MainWindowTests
     private const string ScreenshotEnvVar = "HW_UI_SCREENSHOT_DIR";
 
     [TestMethod]
+    public void ReceiverEndedShowsOneNoticeAndRewaitKeepsTableFocus()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var ended = new ManualResetEventSlim();
+            using var waiting = new ManualResetEventSlim();
+            using var remove = new ManualResetEventSlim();
+            using var removed = new ManualResetEventSlim();
+            int opens = 0;
+            var factory = new ScriptedLiveOutputFactory(
+                () => throw new InvalidOperationException(),
+                () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    if (Interlocked.Increment(ref opens) == 1)
+                    {
+                        ctx.MarkRunningAndSignalStart();
+                        ctx.MarkLost(VirtualMicOutput.HResultCaptureEnded);
+                        ended.Set();
+                    }
+                    else
+                    {
+                        ctx.SetWaitingForCapture();
+                        waiting.Set();
+                        if (WaitHandle.WaitAny([ctx.StopWaitHandle, remove.WaitHandle]) == 1)
+                        {
+                            ctx.MarkLost(VirtualMicOutput.HResultDeviceRemoved);
+                            removed.Set();
+                        }
+                    }
+                    return StopResult.Success;
+                }));
+            using var ui = new AppController(new DemoCaptureFactory(false), factory,
+                new DemoSourceCatalog(), new ScriptedDestinationCatalog(), new InMemoryPresetStoreForUi());
+            int row = ui.AddMicrophoneSource(new Microphone("m", "マイク")).ExistingId!.Value;
+            int id = ui.AddDestination(new("v", "仮想マイク 1", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+            var win = new MainWindow(ui, isDemoMode: false, ownsController: false);
+            win.StopPollingForTests();
+            try
+            {
+                win.ForceApplySnapshotForTests();
+                int count = win.AssertiveAnnouncementCountForTests;
+                ui.StartSend();
+                Assert.IsTrue(ended.Wait(5000));
+                ui.Poll();
+                ui.WaitForReconcileIdle();
+                win.ForceApplySnapshotForTests();
+                var header = win.GetDestHeaderForTests(id)!;
+                var cell = win.GetCellForTests(row, id)!;
+                var button = header.ReselectButton;
+                const string message = "仮想マイク 1：受け手の録音が終了しました。続けるには［再接続待ち］を押してください";
+                Assert.AreEqual(message, win.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(message, win.LastAssertiveAnnouncementForTests);
+                Assert.DoesNotContain("録音が終了", win.LastPoliteAnnouncementForTests);
+                Assert.AreEqual("受け手の録音が終了しました", header.StatusTextForTests.Text);
+                Assert.IsTrue(FindAllTextBlocks(cell).Any(t => t.Text == "録音終了"));
+                Assert.AreEqual("再接続待ち", button.Content);
+                Assert.AreEqual("受け手の次の録音を待ちます", button.ToolTip);
+                Assert.AreEqual("仮想マイク 1の再接続待ち", AutomationProperties.GetName(button));
+                var menu = header.BuildMenu()!;
+                Assert.IsTrue(menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "選び直す")));
+                ui.SetExternalOverlayOpen(true);
+                win.ForceApplySnapshotForTests();
+                Assert.IsFalse(button.IsEnabled);
+                ui.SetExternalOverlayOpen(false);
+                win.ForceApplySnapshotForTests();
+                Assert.IsTrue(button.IsEnabled);
+
+                // 文字倍率ごとの最小列幅で、ミュート表示が増えてもメニューと重ならない。
+                foreach (var (theme, scale, width, height) in new[]
+                    { (AppThemeMode.Light, 1, 752, 640), (AppThemeMode.Dark, 2, 1240, 960) })
+                {
+                    win.ApplyTheme(theme, scale);
+                    foreach (bool muted in new[] { false, true })
+                    {
+                        if (ui.GetSnapshot().Destinations.Single(d => d.Id == id).ColumnMuted != muted)
+                            ui.ToggleColumnMute(id);
+                        win.ForceApplySnapshotForTests();
+                        StaTestRunner.RenderWindowOffscreen(win, width, height,
+                            muted ? Environment.GetEnvironmentVariable(ScreenshotEnvVar) : null,
+                            $"receiver-ended-{theme}-{scale * 100}.png");
+                        Assert.AreEqual((double)win.FindResource("DestColumnWidth"), header.ActualWidth, 1);
+                        Rect Bounds(FrameworkElement el) =>
+                            new(el.TranslatePoint(new Point(), header), el.RenderSize);
+                        var bounds = Bounds(button);
+                        Assert.IsTrue(bounds.Width > 0 && bounds.Height > 0);
+                        Assert.IsTrue(new Rect(header.RenderSize).Contains(bounds));
+                        foreach (var other in new[] { header.MuteButton, header.ListenButton, header.MoreButton })
+                            Assert.IsFalse(bounds.IntersectsWith(Bounds(other)));
+                        Assert.IsTrue(Bounds(header.MoreButton).Right <= header.ActualWidth);
+                    }
+                }
+                Assert.AreEqual(count + 1, win.AssertiveAnnouncementCountForTests);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.IsTrue(waiting.Wait(5000));
+                ui.Poll();
+                win.ForceApplySnapshotForTests();
+                Assert.AreEqual(2, opens);
+                Assert.AreEqual("仮想マイク 1：再接続待ちを受け付けました", win.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(Visibility.Collapsed, button.Visibility);
+                Assert.AreEqual("受け手で仮想マイクを選んでください", header.StatusTextForTests.Text);
+                Assert.AreEqual(new FocusTarget(FocusArea.DestinationHeader, id), ui.GetSnapshot().Focus);
+                Assert.IsTrue(win.TryHandleRegionTab(header, false, ui.GetSnapshot()));
+                Assert.IsTrue(win.TryHandleRegionTab(win.LastRegionTabTargetForTests, true, ui.GetSnapshot()));
+                Assert.AreSame(header, win.LastRegionTabTargetForTests);
+                remove.Set();
+                Assert.IsTrue(removed.Wait(5000));
+                ui.Poll();
+                ui.WaitForReconcileIdle();
+                win.ForceApplySnapshotForTests();
+                Assert.AreEqual("機器がありません", header.StatusTextForTests.Text);
+                Assert.AreEqual("選び直す", button.Content);
+                Assert.IsNull(button.ToolTip);
+                Assert.IsTrue(FindAllTextBlocks(cell).Any(t => t.Text == "機器なし"));
+                Assert.AreEqual("仮想マイク 1は機器がありません", win.FooterNoticeTextForTests.Text);
+            }
+            finally { win.Close(); }
+        });
+    }
+
+    [TestMethod]
     public void VirtualMicTooltipsSeparateColumnNameFromDeviceGuidance()
     {
         StaTestRunner.Run(() =>

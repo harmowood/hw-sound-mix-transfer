@@ -178,7 +178,14 @@ public sealed record DestinationSnapshot(
     bool NeedsReselect,
     bool CanListen,
     string? ListenDisabledReason,
-    OutputWaitReason WaitReason = OutputWaitReason.None);
+    OutputWaitReason WaitReason = OutputWaitReason.None,
+    bool ReceiverEnded = false,
+    bool CanRewait = false)
+{
+    public string? ReceiverEndedNotice => ReceiverEnded
+        ? $"{Name}：{StatusText}。続けるには［再接続待ち］を押してください"
+        : null;
+}
 
 public sealed record CellSnapshot(
     int SourceId,

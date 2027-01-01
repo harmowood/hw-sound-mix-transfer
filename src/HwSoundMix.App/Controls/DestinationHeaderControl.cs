@@ -43,6 +43,7 @@ internal sealed class DestinationHeaderControl : Border
     public event Action<int>? MuteToggled;
     public event Action<int>? ListenToggled;
     public event Action<int>? ReselectRequested;
+    public event Action<int>? RewaitRequested;
     public event Action<int>? RemoveRequested;
     public event Action<int>? ClearMonitorRequested;
 
@@ -225,18 +226,21 @@ internal sealed class DestinationHeaderControl : Border
 
         // Row 5: [Mute] [Listen (VirtualMic only)] [選び直す?] ... […]
         var btnRow = new Grid();
-        btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var leftBtns = new StackPanel
+        // 列ミュートの文字が増えても、右端のメニューを残してボタン単位で折り返す。
+        var leftBtns = new WrapPanel
         {
+            Margin = new Thickness(-4, -2, -4, -2),
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
 
         muteButton = new Button
         {
+            Margin = new Thickness(4, 2, 4, 2),
             MinWidth = 42,
             Padding = new Thickness(9, 0, 9, 0),
             Focusable = false,
@@ -254,7 +258,7 @@ internal sealed class DestinationHeaderControl : Border
         listenButton = new Button
         {
             MinWidth = 42,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(4, 2, 4, 2),
             Padding = new Thickness(9, 0, 9, 0),
             Visibility = kind == DestinationKind.Ear ? Visibility.Collapsed : Visibility.Visible,
             Focusable = false,
@@ -272,7 +276,7 @@ internal sealed class DestinationHeaderControl : Border
         reselectButton = new Button
         {
             Content = "選び直す",
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(4, 2, 4, 2),
             Padding = new Thickness(8, 0, 8, 0),
             Visibility = Visibility.Collapsed,
             Focusable = false,
@@ -283,7 +287,10 @@ internal sealed class DestinationHeaderControl : Border
         reselectButton.Click += (_, _) =>
         {
             FocusSelf();
-            ReselectRequested?.Invoke(DestinationId);
+            if (lastSnap?.ReceiverEnded == true)
+                RewaitRequested?.Invoke(DestinationId);
+            else
+                ReselectRequested?.Invoke(DestinationId);
         };
         leftBtns.Children.Add(reselectButton);
 
@@ -292,6 +299,7 @@ internal sealed class DestinationHeaderControl : Border
 
         moreButton = new Button
         {
+            VerticalAlignment = VerticalAlignment.Top,
             MinWidth = 36,
             Padding = new Thickness(8, 0, 8, 0),
             Focusable = false,
@@ -381,6 +389,12 @@ internal sealed class DestinationHeaderControl : Border
 
         var reselectItem = new MenuItem { Header = IsUnselectedMonitor(lastSnap) ? "機器を選ぶ" : "選び直す" };
         reselectItem.Click += (_, _) => ReselectRequested?.Invoke(DestinationId);
+        if (lastSnap.ReceiverEnded)
+        {
+            var rewaitItem = new MenuItem { Header = "再接続待ち", IsEnabled = lastSnap.CanRewait };
+            rewaitItem.Click += (_, _) => RewaitRequested?.Invoke(DestinationId);
+            menu.Items.Add(rewaitItem);
+        }
 
         var renameItem = new MenuItem { Header = "名前の変更（F2）" };
         renameItem.Click += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, BeginRename);
@@ -526,6 +540,8 @@ internal sealed class DestinationHeaderControl : Border
             lastSnap.WaitReason != snap.WaitReason ||
             lastSnap.StatusText != snap.StatusText ||
             lastSnap.NeedsReselect != snap.NeedsReselect ||
+            lastSnap.ReceiverEnded != snap.ReceiverEnded ||
+            lastSnap.CanRewait != snap.CanRewait ||
             lastSnap.CanListen != snap.CanListen ||
             lastSnap.ListenDisabledReason != snap.ListenDisabledReason ||
             lastSnap.TargetAppSourceId != snap.TargetAppSourceId ||
@@ -609,7 +625,9 @@ internal sealed class DestinationHeaderControl : Border
                 statusText.Visibility = Visibility.Collapsed;
             }
 
-            reselectButton.Content = unselected ? "機器を選ぶ" : "選び直す";
+            reselectButton.Content = snap.ReceiverEnded ? "再接続待ち" : unselected ? "機器を選ぶ" : "選び直す";
+            reselectButton.ToolTip = snap.ReceiverEnded ? "受け手の次の録音を待ちます" : null;
+            reselectButton.IsEnabled = !snap.ReceiverEnded || snap.CanRewait;
             reselectButton.Visibility = snap.NeedsReselect ? Visibility.Visible : Visibility.Collapsed;
 
             if (prevMuted != snap.ColumnMuted)
@@ -645,7 +663,9 @@ internal sealed class DestinationHeaderControl : Border
             }
 
             AutomationProperties.SetName(moreButton, $"{snap.Name}のメニュー");
-            AutomationProperties.SetName(reselectButton, unselected ? $"{snap.Name}の機器を選ぶ" : $"{snap.Name}を選び直す");
+            AutomationProperties.SetName(reselectButton, snap.ReceiverEnded
+                ? $"{snap.Name}の再接続待ち"
+                : unselected ? $"{snap.Name}の機器を選ぶ" : $"{snap.Name}を選び直す");
         }
 
         if (meterChanged || structuralChanged)
@@ -695,6 +715,8 @@ internal sealed class DestinationHeaderControl : Border
     {
         if (snap.Kind != DestinationKind.VirtualMic)
             return null;
+        if (snap.ReceiverEnded)
+            return "［再接続待ち］で受け手の次の録音を待ちます。";
         if (snap.NeedsReselect || !snap.Target.IsAssigned)
             return "先に［選び直す］で仮想マイクを選んでください。";
         return string.IsNullOrWhiteSpace(snap.Target.DeviceName)

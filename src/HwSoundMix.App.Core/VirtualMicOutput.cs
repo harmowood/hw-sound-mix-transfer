@@ -46,6 +46,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     internal const int HResultFail = unchecked((int)0x80004005);
     internal const int HResultFileNotFound = unchecked((int)0x80070002);
     internal const int HResultDeviceRemoved = unchecked((int)0x80070651);
+    internal const int HResultCaptureEnded = unchecked((int)0xA0040001);
     internal const int HResultTimeout = unchecked((int)0x800705B4);
 
     private readonly Lock diagLock = new();
@@ -630,7 +631,7 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     private void MarkCaptureLost(LiveOutputContext context)
     {
         RecordFailure(VirtualMicFailureReason.CaptureLost, MicLinkError.None, 0);
-        context.MarkLost(HResultDeviceRemoved);
+        context.MarkLost(HResultCaptureEnded);
     }
 
     private void MarkStalled(LiveOutputContext context)
