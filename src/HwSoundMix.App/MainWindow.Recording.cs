@@ -96,13 +96,18 @@ public partial class MainWindow
             return isDemoMode
                 ? "見本の音を一時フォルダへ録音します。アプリを閉じると消えます。"
                 : "取得中の全音源を、全体と音源別のWAVファイルに録音します。";
+        // スリープの停止待ちでは全体が停止し、このボタンは出ない。
+        if (powerBridge.IsShuttingDown)
+            return "アプリを終了しているため、録音を始められません。";
+        if (controller.IsPowerNotificationRegistrationFailed)
+            return "スリープと復帰の通知を登録できていないため、録音を始められません。下の［再登録］を押してください。";
         if (string.IsNullOrEmpty(snap.RecordingDirectory))
             return "録音の保存先が未設定です。停止中に［設定］の「録音」でフォルダを選んでください。";
         if (snap.IsStarting || snap.IsStopping)
             return "開始や停止の処理が終わるまで、録音を始められません。";
         if (!snap.Sources.Any(s => s.RuntimeState is CaptureState.Starting or CaptureState.Running))
             return "取得中の音源がないため、録音を始められません。";
-        return "前の録音の終了を確認できるまで、録音を始められません。";
+        return "前の録音の終了を確認できるまで、録音を始められません。解消しない場合は、アプリを開き直してください。";
     }
 
     private void OnRecordToggleClick(object sender, RoutedEventArgs e)

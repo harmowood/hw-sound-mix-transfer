@@ -376,6 +376,59 @@ public sealed class RecordingUiTests
         Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
     });
 
+    [TestMethod]
+    public void PowerNotificationFailureExplainsWhyRecordingCannotStart() => StaTestRunner.Run(() =>
+    {
+        const string reason = "スリープと復帰の通知を登録できていないため、録音を始められません。下の［再登録］を押してください。";
+        using var f = new Fixture(folderSet: true);
+        f.Start(AppMode.Sending);
+        Click(f.Record);
+        f.Ui.SetPowerNotificationRegistrationFailed("登録失敗");
+        f.Refresh();
+        Assert.AreEqual("録音だけを止めます。送信とモニター出力は続きます。", f.Record.ToolTip);
+        Click(f.Record); // 進行中の録音は止められる
+        f.WaitFor(() => f.S is { IsRecording: false, IsStoppingRecording: false }, "録音の終了");
+        f.Refresh();
+        AssertDisabledWithReason(f.Record, reason);
+        ApplySnapshotOf(f.Window)(f.S with { RecordingDirectory = null });
+        AssertDisabledWithReason(f.Record, reason); // 先に直す必要があるものを伝える
+
+        f.Ui.SetPowerNotificationRegistered();
+        f.Refresh();
+        Assert.IsTrue(f.Record.IsEnabled);
+        Assert.DoesNotContain("再登録", AutomationProperties.GetHelpText(f.Record));
+    });
+
+    [TestMethod]
+    public void SuspendHidesRecordButtonUntilStartedAgain() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.Start(AppMode.Sending);
+        foreach (int message in new[] { PowerNotificationBridge.PbtApmSuspend, PowerNotificationBridge.PbtApmResumeAutomatic })
+        {
+            Assert.IsTrue(f.Window.PowerBridgeForTests.HandleWindowMessage(PowerNotificationBridge.WmPowerBroadcast, message));
+            f.Refresh(); // 停止の完了を待つ間も、押せない録音ボタンを残さない
+            Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+            f.WaitFor(() => !f.S.IsStopping, "スリープによる停止");
+            f.Refresh();
+            Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+        }
+        f.Start(AppMode.Sending);
+        Assert.IsTrue(f.Record.IsEnabled);
+    });
+
+    [TestMethod]
+    public void ShutdownExplainsWhyRecordingCannotStart() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.Start(AppMode.Sending);
+        f.Ui.SetPowerNotificationRegistrationFailed("登録失敗"); // 終了中は、再登録を勧めない
+        f.Window.StopPollingForShutdown();
+        f.Refresh();
+        Assert.AreEqual(AppMode.Sending, f.S.Mode);
+        AssertDisabledWithReason(f.Record, "アプリを終了しているため、録音を始められません。");
+    });
+
     // テストのウィンドウが前面になれない環境では、論理フォーカスだけを確かめる。
     [TestMethod]
     public void KeyboardFocusReturnsAfterStoppingUnlessUserMovedOn() => StaTestRunner.Run(() =>
