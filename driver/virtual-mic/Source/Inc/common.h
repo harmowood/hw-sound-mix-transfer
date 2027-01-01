@@ -463,13 +463,16 @@ typedef IAdapterCommon *PADAPTERCOMMON;
 //=============================================================================
 // Function Prototypes
 //=============================================================================
+namespace hwmic { struct MicSlot; }
+
 NTSTATUS
 NewAdapterCommon
 ( 
     _Out_       PUNKNOWN *              Unknown,
     _In_        REFCLSID,
     _In_opt_    PUNKNOWN                UnknownOuter,
-    _In_        POOL_FLAGS              PoolFlags
+    _In_        POOL_FLAGS              PoolFlags,
+    _In_        hwmic::MicSlot*         slot
 );
 
 #endif  //_SIMPLEAUDIOSAMPLE_COMMON_H_
