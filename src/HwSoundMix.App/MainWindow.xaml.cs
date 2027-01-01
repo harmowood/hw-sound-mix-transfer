@@ -418,14 +418,15 @@ public partial class MainWindow : Window
         PreviewMeterButton.GotKeyboardFocus += (_, _) => PreviewMeterButton.BringIntoView();
         StartCheckButton.GotKeyboardFocus += (_, _) => StartCheckButton.BringIntoView();
         StartSendButton.GotKeyboardFocus += (_, _) => StartSendButton.BringIntoView();
-        RecordToggleButton.GotKeyboardFocus += (_, _) => RecordToggleButton.BringIntoView();
-        TrackRecordTogglePress();
+        StartRecordButton.GotKeyboardFocus += (_, _) => StartRecordButton.BringIntoView();
+        StopRecordButton.GotKeyboardFocus += (_, _) => StopRecordButton.BringIntoView();
     }
 
     private void InitializeStaticButtonVisuals()
     {
         SetIconButtonContent(StopAllButton, Icons.StopSquare, "すべて停止", filled: true);
         SetIconButtonContent(StopSendButton, Icons.StopSquare, "送信を停止", filled: true);
+        SetIconButtonContent(StartRecordButton, Icons.RecordDot, "録音を開始", filled: true);
         SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
         SetIconButtonContent(StartCheckButton, Icons.Headphones, "モニター出力で確認", filled: false);
         AutomationProperties.SetName(StartCheckButton, "モニター出力で確認");
@@ -538,7 +539,8 @@ public partial class MainWindow : Window
             MeasureWidth(SettingsButton) +
             MeasureWidth(PreviewMeterButton) +
             MeasureWidth(StartCheckButton) +
-            MeasureWidth(RecordToggleButton) +
+            MeasureWidth(StartRecordButton) +
+            MeasureWidth(StopRecordButton) +
             MeasureWidth(StartSendButton);
 
         double stopOnlyWidth =
@@ -556,7 +558,7 @@ public partial class MainWindow : Window
         if (shouldWrap != modeActionsInWrapPanel)
         {
             modeActionsInWrapPanel = shouldWrap;
-            Button[] buttons = [SettingsButton, PreviewMeterButton, StartCheckButton, RecordToggleButton, StartSendButton];
+            Button[] buttons = [SettingsButton, PreviewMeterButton, StartCheckButton, StartRecordButton, StopRecordButton, StartSendButton];
 
             if (shouldWrap)
             {
@@ -583,7 +585,7 @@ public partial class MainWindow : Window
         double minButtonWidth = Math.Max(
             Math.Max(MeasureWidth(SettingsButton), MeasureWidth(PreviewMeterButton)),
             Math.Max(Math.Max(MeasureWidth(StartCheckButton), MeasureWidth(StartSendButton)), 160.0 * textScale));
-        minButtonWidth = Math.Max(minButtonWidth, Math.Max(MeasureWidth(RecordToggleButton), recordingBadgeWidth));
+        minButtonWidth = Math.Max(minButtonWidth, Math.Max(Math.Max(MeasureWidth(StartRecordButton), MeasureWidth(StopRecordButton)), recordingBadgeWidth));
         double minSingleControlWidth = Math.Max(minButtonWidth, Math.Min(statusWidth, usableWidth));
 
         double remainingLeftWidth = usableWidth - stopOnlyWidth - safetyGap;
@@ -3014,8 +3016,9 @@ public partial class MainWindow : Window
         bool isRepeat = false,
         Key imeProcessedKey = Key.None)
     {
-        // キーを押し続けても、録音の開始と停止を繰り返さない。
-        if (isRepeat && key is Key.Enter or Key.Space && ReferenceEquals(actualFocusedElement, RecordToggleButton))
+        // 録音の開始や終了で選択中の場所が移っても、押し続けたキーで移った先のボタンを押さない。
+        if (isRepeat && key is Key.Enter or Key.Space && actualFocusedElement is Button button &&
+            (button == StartRecordButton || button == StopRecordButton || button == StopSendButton || button == StopAllButton))
             return true;
 
         AppSnapshot snap = controller.GetSnapshot();
@@ -3400,7 +3403,8 @@ public partial class MainWindow : Window
             SettingsButton,
             PreviewMeterButton,
             StartCheckButton,
-            RecordToggleButton,
+            StartRecordButton,
+            StopRecordButton,
             StartSendButton,
             StopSendButton,
             StopAllButton

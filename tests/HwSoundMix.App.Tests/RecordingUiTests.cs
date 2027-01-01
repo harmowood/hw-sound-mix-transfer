@@ -72,7 +72,18 @@ public sealed class RecordingUiTests
 
         public AppController Ui => Runtime.Controller;
         public AppSnapshot S => Ui.GetSnapshot();
-        public Button Record => Window.RecordToggleButtonForTests;
+        public Button StartRecord => Window.StartRecordButtonForTests;
+        public Button StopRecord => Window.StopRecordButtonForTests;
+
+        // いま見えている録音ボタン。同時に両方は見えない。
+        public Button Record
+        {
+            get
+            {
+                Assert.IsFalse(StartRecord.Visibility == Visibility.Visible && StopRecord.Visibility == Visibility.Visible);
+                return StopRecord.Visibility == Visibility.Visible ? StopRecord : StartRecord;
+            }
+        }
         public Border Badge => Window.RecordingStatusBadgeForTests;
 
         public void Refresh() => Window.ForceApplySnapshotForTests();
@@ -135,10 +146,13 @@ public sealed class RecordingUiTests
 
     private static void Click(Button button)
     {
-        var invoke = (IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(button)!.GetPattern(PatternInterface.Invoke)!;
-        invoke.Invoke(); // 無効なボタンでは例外になる
+        InvokeWithoutPumping(button);
         StaTestRunner.PumpDispatcher();
     }
+
+    // 読み上げソフトなどからの操作。Clickは後で届くよう予約される。無効なボタンでは例外になる。
+    private static void InvokeWithoutPumping(Button button) =>
+        ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(button)!.GetPattern(PatternInterface.Invoke)!).Invoke();
 
     private static Action<AppSnapshot> ApplySnapshotOf(MainWindow window) => typeof(MainWindow)
         .GetMethod("ApplySnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
@@ -306,6 +320,13 @@ public sealed class RecordingUiTests
         f.Start(AppMode.Sending);
         Assert.IsTrue(f.Window.DispatchKeyDown(Key.Enter, false, false, f.Record, isRepeat: true));
         Assert.IsTrue(f.Window.DispatchKeyDown(Key.Space, false, false, f.Record, isRepeat: true));
+        // 選択中の場所は録音の開始や終了で移る。移り得る先でも、押し続けたキーを受け付けない。
+        foreach (Button next in new[] { f.StopRecord, f.Window.StopSendButtonForTests, f.Window.StopAllButtonForTests })
+        {
+            Assert.IsTrue(f.Window.DispatchKeyDown(Key.Enter, false, false, next, isRepeat: true));
+            Assert.IsTrue(f.Window.DispatchKeyDown(Key.Space, false, false, next, isRepeat: true));
+            Assert.IsFalse(f.Window.DispatchKeyDown(Key.Enter, false, false, next));
+        }
         Assert.IsFalse(f.Window.DispatchKeyDown(Key.Enter, false, false, f.Record));
         Assert.IsFalse(f.S.IsRecording);
 
@@ -487,7 +508,7 @@ public sealed class RecordingUiTests
     }
 
     // 押している間に裏で録音が終わり、画面も変わる。入力を割り込ませないよう、画面の処理は回さない。
-    private static void AutoStopWhilePressed(Fixture f, LiveRecordingHandle handle)
+    private static void AutoStopAndRefresh(Fixture f, LiveRecordingHandle handle)
     {
         handle.StopRequest!(RecordingFailureKind.Overflow);
         f.Ui.CheckMonitorNow();
@@ -510,116 +531,66 @@ public sealed class RecordingUiTests
         f.Start(AppMode.Sending);
         try
         {
-            Press(f.Record, mouse);
-            Release(f.Record, mouse);
+            Press(f.StartRecord, mouse);
+            Release(f.StartRecord, mouse);
             Assert.IsTrue(f.S.IsRecording); // 変化がなければ、離したときに始まる
 
-            Press(f.Record, mouse);
-            AutoStopWhilePressed(f, handles.Single());
-            Release(f.Record, mouse);
+            Press(f.StopRecord, mouse);
+            AutoStopAndRefresh(f, handles.Single());
+            ReleaseOnBoth();
             Assert.HasCount(1, handles);
             Assert.IsFalse(f.S.IsRecording);
 
             // 逆向き。押している間に録音が始まっていても、止めない。
-            Press(f.Record, mouse);
+            Press(f.StartRecord, mouse);
             f.Ui.StartRecording();
             f.Refresh();
-            Assert.AreEqual("録音を停止", Label(f.Record));
-            Release(f.Record, mouse);
+            ReleaseOnBoth();
             Assert.IsTrue(f.S.IsRecording);
-
-            // 前の押下を引きずらず、次の押下は見えているとおりに働く。
-            Press(f.Record, mouse);
-            Release(f.Record, mouse);
-            Assert.IsFalse(f.S.IsRecording);
             Assert.HasCount(2, handles);
+
+            Press(f.StopRecord, mouse);
+            Release(f.StopRecord, mouse);
+            Assert.IsFalse(f.S.IsRecording);
             f.WaitFor(() => !f.S.IsStoppingRecording, "録音の終了");
         }
         finally
         {
             SetLeftButtonState(false);
+        }
+
+        // 離した合図は、元のボタンにも、入れ替わって見えているボタンにも届き得る。
+        void ReleaseOnBoth()
+        {
+            Release(f.StartRecord, mouse);
+            Release(f.StopRecord, mouse);
+            StaTestRunner.PumpDispatcher();
         }
     });
 
     [TestMethod]
-    public void CancelledPressIsForgottenButHeldPressIsNot() => StaTestRunner.Run(() =>
+    public void DelayedAutomationInvokeNeverPerformsTheOppositeAction() => StaTestRunner.Run(() =>
     {
         using var f = new Fixture(folderSet: true);
         var handles = new List<LiveRecordingHandle>();
         f.Ui.OnRecordingHandleCreated = handles.Add;
-        f.ShowOffscreen();
         f.Start(AppMode.Sending);
-        try
-        {
-            // 取り消した押下は忘れ、押下を伴わない操作は表示どおりに働く。
-            (bool Mouse, Action Cancel)[] cancels =
-            [
-                (true, () => f.Record.ReleaseMouseCapture()),
-                (false, () => f.Record.RaiseEvent(new KeyboardFocusChangedEventArgs(
-                    Keyboard.PrimaryDevice, 0, f.Record, f.Window.StopSendButtonForTests) { RoutedEvent = Keyboard.LostKeyboardFocusEvent })),
-                (false, () => RaiseKey(f.Record, Key.F12, down: true))
-            ];
-            foreach ((bool mouse, Action cancel) in cancels)
-            {
-                int before = handles.Count;
-                Click(f.Record);
-                Assert.IsTrue(f.S.IsRecording);
-                Press(f.Record, mouse);
-                cancel();
-                Assert.IsFalse(f.Record.IsPressed);
-                SetLeftButtonState(false);
-                StaTestRunner.PumpDispatcher();
-                AutoStopWhilePressed(f, handles.Last());
-                Click(f.Record);
-                Assert.HasCount(before + 2, handles);
-                Click(f.Record);
-                f.WaitFor(() => f.S.CanStartRecording, "録音の終了");
-                f.Refresh();
-            }
+        Click(f.StartRecord);
 
-            // Spaceは、マウスの捕捉を失っても押されたまま。離すまで忘れない。
-            int count = handles.Count;
-            Click(f.Record);
-            Press(f.Record, mouse: false);
-            f.Record.ReleaseMouseCapture();
-            StaTestRunner.PumpDispatcher();
-            Assert.IsTrue(f.Record.IsPressed);
-            AutoStopWhilePressed(f, handles.Last());
-            Release(f.Record, mouse: false);
-            Assert.HasCount(count + 1, handles);
+        InvokeWithoutPumping(f.StopRecord);
+        AutoStopAndRefresh(f, handles.Single()); // 予約されたClickより先に、画面が［録音を開始］へ変わる
+        Assert.AreEqual(Visibility.Collapsed, f.StopRecord.Visibility);
+        StaTestRunner.PumpDispatcher();
+        Assert.HasCount(1, handles);
+        Assert.IsFalse(f.S.IsRecording);
 
-            // その後もWPFは押されたままとみなす。次の押下も、押した時点の操作と照合する。
-            Assert.IsTrue(f.Record.IsPressed);
-            Click(f.Record);
-            Press(f.Record, mouse: false);
-            AutoStopWhilePressed(f, handles.Last());
-            Release(f.Record, mouse: false);
-            Assert.HasCount(count + 2, handles);
-            Assert.IsFalse(f.S.IsRecording);
-
-            // マウスで押している間のSpaceは、WPFが無視する。クリックはマウスを押した時点と照合する。
-            Click(f.Record);
-            Press(f.Record, mouse: true);
-            AutoStopWhilePressed(f, handles.Last());
-            RaiseKey(f.Record, Key.Space, down: true);
-            RaiseKey(f.Record, Key.Space, down: false);
-            f.Window.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind); // 予約済みの後始末だけを進める
-            Release(f.Record, mouse: true);
-            Assert.HasCount(count + 3, handles);
-            Assert.IsFalse(f.S.IsRecording);
-
-            // Enterは押した時点で働く。
-            RaiseKey(f.Record, Key.Enter, down: true);
-            Assert.IsTrue(f.S.IsRecording);
-            RaiseKey(f.Record, Key.Enter, down: false);
-            RaiseKey(f.Record, Key.Enter, down: true);
-            Assert.IsFalse(f.S.IsRecording);
-            f.WaitFor(() => !f.S.IsStoppingRecording, "録音の終了");
-        }
-        finally
-        {
-            SetLeftButtonState(false);
-        }
+        InvokeWithoutPumping(f.StartRecord);
+        f.Ui.StartRecording();
+        f.Refresh();
+        Assert.AreEqual(Visibility.Collapsed, f.StartRecord.Visibility);
+        StaTestRunner.PumpDispatcher();
+        Assert.HasCount(2, handles);
+        Assert.IsTrue(f.S.IsRecording);
     });
 
     [TestMethod]
@@ -784,24 +755,55 @@ public sealed class RecordingUiTests
         f.ShowOffscreen();
         f.Start(AppMode.Sending);
         AppSnapshot idle = f.S;
+        AppSnapshot recording = idle with { IsRecording = true, CanStartRecording = false, CanStopRecording = true };
         AppSnapshot stopping = idle with { IsStoppingRecording = true, CanStartRecording = false };
+        AppSnapshot blocked = idle with { CanStartRecording = false };
+        Button stopSend = f.Window.StopSendButtonForTests, stopAll = f.Window.StopAllButtonForTests;
         IInputElement? Focused() => Keyboard.FocusedElement ?? FocusManager.GetFocusedElement(f.Window);
+        void Apply(AppSnapshot snap)
+        {
+            apply(snap);
+            StaTestRunner.PumpDispatcher();
+        }
 
-        f.Record.Focus();
-        bool active = f.Record.IsKeyboardFocused;
-        apply(stopping);
-        StaTestRunner.PumpDispatcher();
-        if (active) Assert.IsFalse(f.Record.IsKeyboardFocused);
-        apply(idle);
-        StaTestRunner.PumpDispatcher();
-        Assert.AreSame(f.Record, Focused());
+        f.StartRecord.Focus();
+        bool active = f.StartRecord.IsKeyboardFocused;
+        Apply(recording);
+        Assert.AreSame(f.StopRecord, Focused());
+        Apply(stopping); // 仕上げ中は待つ。続けて押したキーで送信を止めないよう、送信の停止ボタンへは移さない
+        Assert.AreNotSame(stopSend, Focused());
+        Assert.AreNotSame(stopAll, Focused());
+        if (active) Assert.IsFalse(f.StopRecord.IsKeyboardFocused);
+        Apply(idle);
+        Assert.AreSame(f.StartRecord, Focused());
 
-        apply(stopping);
-        StaTestRunner.PumpDispatcher();
-        f.Window.StopSendButtonForTests.Focus();
-        apply(idle);
-        StaTestRunner.PumpDispatcher();
-        Assert.AreSame(f.Window.StopSendButtonForTests, Focused());
+        Apply(recording);
+        Apply(idle); // 仕上げ中の表示を挟まずに終わった場合
+        Assert.AreSame(f.StartRecord, Focused());
+
+        // 開始できない理由を出している間は待ち、始められるようになれば戻る。
+        Apply(blocked);
+        Assert.AreNotSame(stopSend, Focused());
+        Apply(idle);
+        Assert.AreSame(f.StartRecord, Focused());
+
+        // 録音の後に始められなければ、使える停止ボタンへ移る。
+        Apply(recording);
+        Apply(stopping);
+        Apply(blocked);
+        Assert.AreSame(stopSend, Focused());
+        Apply(recording);
+        f.StopRecord.Focus();
+        Apply(blocked with { Mode = AppMode.Checking });
+        Assert.AreSame(stopAll, Focused());
+
+        // ほかのボタンへ移っていれば、そのままにする。
+        Apply(recording);
+        f.StopRecord.Focus();
+        Apply(stopping);
+        stopSend.Focus();
+        Apply(idle);
+        Assert.AreSame(stopSend, Focused());
         Console.WriteLine($"実際のキーボードフォーカスで確認: {active}");
     });
 

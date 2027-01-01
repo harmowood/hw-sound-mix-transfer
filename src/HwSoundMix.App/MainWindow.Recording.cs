@@ -7,7 +7,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Threading;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Theme;
 using HwSoundMix.Capture;
@@ -24,21 +23,19 @@ public partial class MainWindow
 
     private const string RecordingFailedNoticePrefix = "録音を続けられませんでした";
 
-    private enum RecordToggleAction { None, Start, Stop }
-
     private readonly IFolderPicker? folderPicker;
     private TextBlock? overlayRecordingFolderText;
     private TextBlock? overlayRecordingFolderHint;
     private Button? overlayPickRecordingFolderButton;
     private Button? overlayClearRecordingFolderButton;
-    private string? lastRecordToggleLabel;
-    private bool restoreRecordToggleFocus;
-    private RecordToggleAction? pressedRecordAction; // 押した時点で表示していた操作。押していなければnull
+    private string? lastStopRecordLabel;
+    private Button? lostRecordFocus; // 選択中に押せなくなった録音ボタン。移る先が決まるまで覚える
     private bool recordingFolderSavePending;
     private bool recordingFolderPickFailed;
     private long? announcedRecordingFailureVersion;
 
-    internal Button RecordToggleButtonForTests => RecordToggleButton;
+    internal Button StartRecordButtonForTests => StartRecordButton;
+    internal Button StopRecordButtonForTests => StopRecordButton;
     internal Border RecordingStatusBadgeForTests => RecordingStatusBadge;
     internal TextBlock RecordingStatusTextForTests => RecordingStatusText;
     internal TextBlock? OverlayRecordingFolderTextForTests => overlayRecordingFolderText;
@@ -68,49 +65,74 @@ public partial class MainWindow
             }
         }
 
-        bool visible = busy || snap.Mode is AppMode.Checking or AppMode.Sending;
-        RecordToggleButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        // 開始と停止は別のボタンにする。操作の途中で表示が変わっても、逆の操作にはならない。
+        bool startWasFocused = StartRecordButton.IsFocused, stopWasFocused = StopRecordButton.IsFocused;
+        StartRecordButton.Visibility = !busy && snap.Mode is AppMode.Checking or AppMode.Sending ? Visibility.Visible : Visibility.Collapsed;
+        StopRecordButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         // 重ねた画面の後ろでは、録音の開始も停止も受け付けない。
-        bool enabled = !overlayBlocking && (snap.IsRecording
-            ? snap.CanStopRecording
-            : !snap.IsStoppingRecording && snap.CanStartRecording);
-        // 無効にするとキーボードの位置を失うため、再び押せるようになったら戻す。
-        // 重ねた画面を閉じた後の位置は、その画面の決まりに任せる。
-        if (overlayBlocking)
-            restoreRecordToggleFocus = false;
-        else if (!enabled && RecordToggleButton.IsKeyboardFocused)
-            restoreRecordToggleFocus = true;
-        RecordToggleButton.IsEnabled = enabled;
+        StartRecordButton.IsEnabled = !overlayBlocking && snap.CanStartRecording;
+        StopRecordButton.IsEnabled = !overlayBlocking && snap.IsRecording && snap.CanStopRecording;
 
-        string label = snap.IsRecording ? "録音を停止" : snap.IsStoppingRecording ? "録音停止中" : "録音を開始";
-        if (lastRecordToggleLabel != label)
+        string stopLabel = snap.IsStoppingRecording ? "録音停止中" : "録音を停止";
+        if (lastStopRecordLabel != stopLabel)
         {
-            lastRecordToggleLabel = label;
-            SetIconButtonContent(RecordToggleButton, busy ? Icons.StopSquare : Icons.RecordDot, label, filled: true);
-            AutomationProperties.SetName(RecordToggleButton, label);
+            lastStopRecordLabel = stopLabel;
+            SetIconButtonContent(StopRecordButton, Icons.StopSquare, stopLabel, filled: true);
+            AutomationProperties.SetName(StopRecordButton, stopLabel);
         }
 
-        string description = BuildRecordToggleDescription(snap, overlayBlocking);
-        RecordToggleButton.ToolTip = description;
-        AutomationProperties.SetHelpText(RecordToggleButton, description);
+        SetDescription(StartRecordButton, BuildStartRecordDescription(snap, overlayBlocking));
+        SetDescription(StopRecordButton, BuildStopRecordDescription(snap, overlayBlocking));
 
-        if (restoreRecordToggleFocus && (!visible || enabled))
+        if (startWasFocused && !IsUsable(StartRecordButton))
+            lostRecordFocus = StartRecordButton;
+        else if (stopWasFocused && !IsUsable(StopRecordButton))
+            lostRecordFocus = StopRecordButton;
+        // 重ねた画面を閉じた後の位置は、その画面の決まりに任せる。
+        if (overlayBlocking || snap.Mode == AppMode.Error)
+            lostRecordFocus = null;
+        RestoreRecordFocus(snap);
+
+        static void SetDescription(Button button, string description)
         {
-            restoreRecordToggleFocus = false;
-            // ほかへ移っていれば、そのままにする。
-            if (visible && Keyboard.FocusedElement is null or MainWindow)
-                RecordToggleButton.Focus();
+            button.ToolTip = description;
+            AutomationProperties.SetHelpText(button, description);
         }
     }
 
-    private string BuildRecordToggleDescription(AppSnapshot snap, bool overlayBlocking)
+    private static bool IsUsable(Button button) => button.Visibility == Visibility.Visible && button.IsEnabled;
+
+    // 押せなくなったボタンからは、もう一方の録音ボタンへ移る。なければ停止ボタンへ移る。
+    private void RestoreRecordFocus(AppSnapshot snap)
     {
-        if (snap.IsRecording)
-            return overlayBlocking
-                ? "録音だけを止めるには、開いている画面を閉じてください。"
-                : "録音だけを止めます。ほかの出力設定は変更しません。";
-        if (snap.IsStoppingRecording)
-            return "録音を止め、ファイルを仕上げています。";
+        if (lostRecordFocus is null)
+            return;
+        Button? target =
+            IsUsable(StartRecordButton) ? StartRecordButton :
+            IsUsable(StopRecordButton) ? StopRecordButton : null;
+        if (target is null)
+        {
+            // 録音の仕上げ中や、開始できない理由の表示中は待つ。すぐ［送信を停止］へ移すと、続けて押したキーで送信が止まる。
+            if (snap.IsStoppingRecording ||
+                (lostRecordFocus == StartRecordButton && StartRecordButton.Visibility == Visibility.Visible))
+                return;
+            target = IsUsable(StopSendButton) ? StopSendButton : IsUsable(StopAllButton) ? StopAllButton : null;
+        }
+
+        lostRecordFocus = null;
+        // ほかへ移っていれば、そのままにする。隠した直後は、まだ元のボタンが選択中のことがある。
+        IInputElement? focused = Keyboard.FocusedElement;
+        if (focused is null or MainWindow || focused == StartRecordButton || focused == StopRecordButton)
+            target?.Focus();
+    }
+
+    private static string BuildStopRecordDescription(AppSnapshot snap, bool overlayBlocking) =>
+        snap.IsStoppingRecording ? "録音を止め、ファイルを仕上げています。"
+        : overlayBlocking ? "録音だけを止めるには、開いている画面を閉じてください。"
+        : "録音だけを止めます。ほかの出力設定は変更しません。";
+
+    private string BuildStartRecordDescription(AppSnapshot snap, bool overlayBlocking)
+    {
         if (snap.CanStartRecording && overlayBlocking)
             return "録音を始めるには、開いている画面を閉じてください。";
         if (snap.CanStartRecording)
@@ -131,75 +153,20 @@ public partial class MainWindow
         return "前の録音の終了を確認できるまで、録音を始められません。解消しない場合は、アプリを開き直してください。";
     }
 
-    private void OnRecordToggleClick(object sender, RoutedEventArgs e)
+    private void OnStartRecordClick(object sender, RoutedEventArgs e)
     {
-        // 押した人が見ていた操作だけを行う。裏で録音が終わっていても、逆の操作に読み替えない。
-        // 読み上げソフトなどからの操作には押下がないため、いまの表示だけで決める。
-        RecordToggleAction shown = ShownRecordAction(lastSnapshot);
-        bool unchanged = pressedRecordAction is null || pressedRecordAction == shown;
-        pressedRecordAction = null;
-
-        AppSnapshot now = controller.GetSnapshot();
-        if (unchanged && !now.Overlay.IsOpen && !isSaveAsOverlayOpen)
-        {
-            if (shown == RecordToggleAction.Stop && now.CanStopRecording)
-                controller.StopRecording();
-            else if (shown == RecordToggleAction.Start && now.CanStartRecording)
-                controller.StartRecording();
-        }
+        AppSnapshot latest = controller.GetSnapshot();
+        if (!latest.Overlay.IsOpen && !isSaveAsOverlayOpen && latest.CanStartRecording)
+            controller.StartRecording();
         ApplySnapshot(controller.GetSnapshot());
     }
 
-    private static RecordToggleAction ShownRecordAction(AppSnapshot? shown) => shown switch
+    private void OnStopRecordClick(object sender, RoutedEventArgs e)
     {
-        null or { IsStoppingRecording: true } => RecordToggleAction.None,
-        { IsRecording: true } => RecordToggleAction.Stop,
-        _ => RecordToggleAction.Start
-    };
-
-    // マウスとSpaceは離したときにClickになる。その間に表示が変わり得るため、押した時点の操作を覚える。
-    private void TrackRecordTogglePress()
-    {
-        Button button = RecordToggleButton;
-        button.PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            // タッチやペンでは、離したときにマウスの押下が届くことがある。触れた時点の操作を残す。
-            if (e.StylusDevice is null || pressedRecordAction is null)
-                RememberIfNewPress();
-        };
-        button.PreviewStylusDown += (_, _) => RememberIfNewPress();
-        button.PreviewKeyDown += (_, e) =>
-        {
-            if (e.IsRepeat)
-                return;
-            if (e.Key == Key.Enter)
-                pressedRecordAction = ShownRecordAction(lastSnapshot); // Enterは、その場でClickになる
-            else if (e.Key == Key.Space)
-                RememberIfNewPress();
-            else
-                ForgetWhenReleased();
-        };
-        button.PreviewMouseLeftButtonUp += (_, _) => ForgetWhenReleased();
-        button.PreviewStylusUp += (_, _) => ForgetWhenReleased();
-        button.PreviewKeyUp += (_, _) => ForgetWhenReleased();
-        button.LostMouseCapture += (_, _) => ForgetWhenReleased();
-        button.LostKeyboardFocus += (_, _) => ForgetWhenReleased();
-
-        // マウスとSpaceを重ねて押したときは、先に押したほうの操作を残す。
-        bool IsHeld() => button.IsPressed || button.IsMouseCaptured;
-        void RememberIfNewPress()
-        {
-            // 捕捉を失ったままSpaceを離すと、IsPressedだけが残ることがある。未記録なら必ず覚える。
-            if (pressedRecordAction is null || !IsHeld())
-                pressedRecordAction = ShownRecordAction(lastSnapshot);
-        }
-
-        // ボタンは、マウスの捕捉を放してからClickを起こす。ここですぐ消すと、Clickで照合できない。
-        void ForgetWhenReleased() => Dispatcher.BeginInvoke(() =>
-        {
-            if (!IsHeld())
-                pressedRecordAction = null;
-        }, DispatcherPriority.Normal);
+        AppSnapshot latest = controller.GetSnapshot();
+        if (!latest.Overlay.IsOpen && !isSaveAsOverlayOpen && latest.IsRecording && latest.CanStopRecording)
+            controller.StopRecording();
+        ApplySnapshot(controller.GetSnapshot());
     }
 
     private static bool IsRecordingFailureNotice(AppSnapshot snap) =>
