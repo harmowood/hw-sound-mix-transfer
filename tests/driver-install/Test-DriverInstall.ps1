@@ -46,40 +46,58 @@ function Get-RecordingNames {
 }
 
 $recordings = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\recordings"
-function Start-Tool([string] $Exe, [string[]] $Arguments) {
+function Start-Tool([string] $Exe, [string[]] $Arguments, [switch] $Recorder) {
     $info = [System.Diagnostics.ProcessStartInfo]::new("$Tools\$Exe")
     $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
     $info.UseShellExecute = $false
     $Arguments | ForEach-Object { $info.ArgumentList.Add($_) }
     $process = [System.Diagnostics.Process]::Start($info)
     $script:children.Add($process)
+    # 終了待ちの間に長いJSONやエラー出力でパイプを塞がない。録音だけは開始通知を分ける。
+    $process | Add-Member StderrTask ($process.StandardError.ReadToEndAsync())
+    if ($Recorder) {
+        $process | Add-Member StartTask ($process.StandardOutput.ReadLineAsync())
+    } else {
+        $process | Add-Member StdoutTask ($process.StandardOutput.ReadToEndAsync())
+    }
     $process
+}
+function Receive-ToolOutput($Process) {
+    $null = $Process.StderrTask.GetAwaiter().GetResult()
+    $Process.StdoutTask.GetAwaiter().GetResult()
 }
 function Wait-Tool($Process, [int] $TimeoutSeconds = 90) {
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) { $Process.Kill(); throw 'プログラムが時間内に終わらない' }
-    $text = $Process.StandardOutput.ReadToEnd().Trim()
-    if (-not $text) { $text = "$($Process.FirstLine)" }
-    Write-Host "  exit $($Process.ExitCode) $text"
-    [pscustomobject]@{ Code = $Process.ExitCode; Json = $(if ($text.StartsWith('{')) { $text | ConvertFrom-Json }) }
+    $text = (Receive-ToolOutput $Process).Trim()
+    try { $json = $text | ConvertFrom-Json }
+    catch { throw 'プログラムの出力がJSONではない' }
+    Write-Host "  exit $($Process.ExitCode) $($json.result) $($json.error)"
+    [pscustomobject]@{ Code = $Process.ExitCode; Json = $json }
 }
 # 録音が実際に始まるまで待つ。録音プログラムは、開始した時刻を最初の行に出す。
 function Start-Recording([string] $Name, [int] $Seconds, [int] $Mic = $script:selectedMic, [switch] $NoWait) {
     $target = if ($VirtualMic) { $micNames[$Mic] } else { $script:micName }
-    $process = Start-Tool 'hwrec.exe' @('record', $target, "$Seconds", "$recordings\$Name.wav")
+    $process = Start-Tool 'hwrec.exe' @('record', $target, "$Seconds", "$recordings\$Name.wav") -Recorder
     if ($NoWait) { return $process }
     Wait-RecordingStart $process
 }
 function Wait-RecordingStart($Process) {
-    $line = $process.StandardOutput.ReadLineAsync()
+    $line = $process.StartTask
     if (-not $line.Wait(15000)) { throw '録音が始まらない' }
-    $process | Add-Member FirstLine $line.Result
-    $first = if ($line.Result) { $line.Result | ConvertFrom-Json }
+    $process | Add-Member StdoutTask ($process.StandardOutput.ReadToEndAsync())
+    try { $first = $line.Result | ConvertFrom-Json }
+    catch { throw '録音開始通知がJSONではない' }
     $started = $first.startedUtc
-    if (-not $started -or $first.result) { throw "録音を始められない。$($line.Result)" }
+    if (-not $started -or $first.result) { throw '録音を始められない' }
     $process | Add-Member StartedUtc ([DateTime]$started).ToUniversalTime()
     $process
 }
-function Test-Tone([string] $Name) { Wait-Tool (Start-Tool 'hwtone.exe' @('analyze', "$recordings\$Name.wav", '--min-tail', '2.5', '--json')) }
+function Test-Tone([string] $Name, [int] $Repeat = 1) {
+    $options = @('analyze', "$recordings\$Name.wav", '--min-tail', '2.5', '--json')
+    if ($Repeat -gt 1) { $options += '--repeat', "$Repeat" }
+    Wait-Tool (Start-Tool 'hwtone.exe' $options)
+}
 function Start-Sender([int] $Delay, [int] $Repeat, [int] $Mic = $script:selectedMic) { Start-Tool 'hwmicsend.exe' @('--mic', "$Mic", '--delay', "$Delay", '--wait', '30', '--repeat', "$Repeat", '--json') }
 
 # 導入し、読み込みと録音デバイスの表示まで確かめる。
@@ -182,7 +200,7 @@ function Test-Interrupted([string] $Action) {
     }
     Add-Result "録音中の $Action" $passed "pnputil $pnp、録音 $frames フレーム"
 }
-function Test-Sent($Sent) { $Sent.Code -eq 0 -and $Sent.Json.sentFrames -eq 144000 -and $Sent.Json.silenceFrames -eq 0 -and $Sent.Json.overrunFrames -eq 0 }
+function Test-Sent($Sent) { Test-CleanSend $Sent 1 }
 function Format-Sent($Sent) { "$($Sent.Json.result) $($Sent.Json.error), 送信 $($Sent.Json.sentFrames), 不足 $($Sent.Json.silenceFrames), あふれ $($Sent.Json.overrunFrames)" }
 function Test-Normal([string] $Label, [string] $File, [int] $Mic = $script:selectedMic) {
     $sender = Start-Sender 3 1 $Mic
@@ -207,6 +225,7 @@ function Test-Sender([string] $Suffix) {
     $killedMs = ([DateTime]::UtcNow - $recorder.StartedUtc).TotalMilliseconds
     $sender.Kill()
     $exited = $sender.WaitForExit(5000)
+    if ($exited) { $null = Receive-ToolOutput $sender }
     $record = Wait-Tool $recorder
     # 強制終了時点で録音側のバッファーへ渡済みの音は取り消せない。
     # 5回の実行（計10件）の実測は 0〜5 ms。hwrec の waveIn 1ブロック（50 ms）と
@@ -314,8 +333,10 @@ function Test-Complete($Record, [int] $Seconds) {
     $Record.Code -eq 0 -and $Record.Json.frames -eq (48000 * $Seconds)
 }
 function Test-CleanSend($Sent, [int] $Repeat) {
-    $Sent.Code -eq 0 -and $Sent.Json.sentFrames -eq (192000 * $Repeat - 48000) -and
-        $Sent.Json.silenceFrames -eq 0 -and $Sent.Json.overrunFrames -eq 0
+    $Sent.Code -eq 0 -and $Sent.Json.result -ceq 'ok' -and $null -eq $Sent.Json.error -and
+        (Test-CountValue $Sent.Json.sentFrames) -and $Sent.Json.sentFrames -eq (192000 * $Repeat - 48000) -and
+        (Test-CountValue $Sent.Json.silenceFrames) -and $Sent.Json.silenceFrames -eq 0 -and
+        (Test-CountValue $Sent.Json.overrunFrames) -and $Sent.Json.overrunFrames -eq 0
 }
 function Test-PairTone([int] $Mic, [string] $Tag, [switch] $Both) {
     $other = 3 - $Mic
@@ -355,23 +376,96 @@ function Test-PairTone([int] $Mic, [string] $Tag, [switch] $Both) {
         return
     }
 }
+# JSONの欠落や文字列を数値の0として扱わない。
+function Test-CountValue($Value) {
+    ($Value -is [long] -or $Value -is [int]) -and $Value -ge 0
+}
+function Test-OverrunStatistics($Json) {
+    $stats = $Json.overrun
+    if (-not (Test-CountValue $Json.overrunFrames) -or $Json.overrunFrames -gt 1440 -or
+        -not (Test-CountValue $stats.events) -or $stats.events -gt 3 -or
+        -not (Test-CountValue $stats.maxEventFrames) -or
+        -not (Test-CountValue $stats.maxBurstFrames) -or $stats.maxBurstFrames -gt 960 -or
+        $stats.truncated -isnot [bool] -or $stats.truncated -or
+        $stats.items -isnot [array] -or $stats.events -ne $stats.items.Count -or
+        $null -eq $stats.PSObject.Properties['firstMs'] -or $null -eq $stats.PSObject.Properties['lastMs'] -or
+        ($stats.startedUtc -isnot [datetime] -and $stats.startedUtc -isnot [string])) { return $false }
+    try { $null = [DateTimeOffset]$stats.startedUtc } catch { return $false }
+    if ($stats.events -eq 0) {
+        return $Json.overrunFrames -eq 0 -and $stats.maxEventFrames -eq 0 -and $stats.maxBurstFrames -eq 0 -and
+            $null -eq $stats.firstMs -and $null -eq $stats.lastMs
+    }
+    if (-not (Test-CountValue $stats.firstMs) -or -not (Test-CountValue $stats.lastMs)) { return $false }
+    $total = $largest = $burst = $maxBurst = $left = $previous = 0
+    foreach ($item in $stats.items) {
+        if (-not (Test-CountValue $item.frames) -or $item.frames -eq 0 -or $item.frames -gt 960 -or
+            -not (Test-CountValue $item.atMs) -or $item.atMs -lt $previous -or
+            -not (Test-CountValue $item.pollGapMs) -or $item.pollGapMs -gt ($item.atMs - $previous) -or
+            -not (Test-CountValue $item.progressFrames) -or $item.operation -cnotin 'status','write') { return $false }
+        $previous = $item.atMs
+        $total += $item.frames
+        if ($item.frames -gt $largest) { $largest = $item.frames }
+        # MicSenderと同じ100 ms窓 (t - 100, t] で明細から最大値を再計算する。
+        while ($stats.items[$left].atMs -le ($item.atMs - 100)) {
+            $burst -= $stats.items[$left].frames
+            ++$left
+        }
+        $burst += $item.frames
+        if ($burst -gt $maxBurst) { $maxBurst = $burst }
+    }
+    $Json.overrunFrames -eq $total -and $stats.maxEventFrames -eq $largest -and
+        $stats.maxBurstFrames -eq $maxBurst -and $stats.firstMs -eq $stats.items[0].atMs -and
+        $stats.lastMs -eq $stats.items[-1].atMs
+}
+function Test-ContinuingSend($Sent, $Record, $Tone, $Peer) {
+    $json = $Sent.Json
+    $completed = ($Sent.Code -eq 0 -and $json.result -ceq 'ok' -and $null -eq $json.error -and $json.overrunFrames -eq 0) -or
+        ($Sent.Code -eq 1 -and $json.result -ceq 'error' -and $json.error -ceq 'OVERRUN' -and $json.overrunFrames -gt 0)
+    if (-not $completed -or -not (Test-CountValue $json.sentFrames) -or $json.sentFrames -ne (192000 * $Peer.Repeat - 48000) -or
+        -not (Test-CountValue $json.silenceFrames) -or $json.silenceFrames -ne 0 -or -not (Test-OverrunStatistics $json) -or
+        -not (Test-CountValue $Record.Json.frames) -or -not (Test-Complete $Record $Peer.Seconds) -or
+        $Record.Json.result -cne 'ok' -or $Record.Json.error -or
+        -not (Test-CountValue $Record.Json.lastSoundMs) -or $Record.Json.lastSoundMs -lt (4000 * $Peer.Repeat - 300) -or
+        $Tone.Code -ne 0 -or $Tone.Json.result -cne 'pass' -or $Tone.Json.error -or $Tone.Json.sampleRate -ne 48000 -or
+        $Tone.Json.channels -isnot [array] -or $Tone.Json.channels.Count -eq 0) { return $false }
+    foreach ($channel in $Tone.Json.channels) {
+        $loss = $channel.loss
+        if ($channel.codes -isnot [array] -or $channel.codes.Count -ne 0 -or
+            -not (Test-CountValue $loss.compressedFrames) -or
+            -not (Test-CountValue $loss.silencedFrames) -or -not (Test-CountValue $loss.observedFrames) -or
+            $loss.observedFrames -ne ($loss.compressedFrames + $loss.silencedFrames) -or
+            $loss.observedFrames -gt $json.overrunFrames) { return $false }
+    }
+    return $true
+}
 # 操作しない側には操作の前から終了後まで連続送信する。
 function Start-Peer([int] $Mic, [int] $Repeat, [string] $File) {
+    $seconds = 4 * $Repeat + 5
+    if ($seconds -gt 120) { throw '継続側の録音がWAV解析の上限を超える' }
     Wait-Pair
     $send = Start-Sender 1 $Repeat $Mic
     Start-Sleep 1
-    $seconds = 4 * $Repeat + 5
     $rec = Start-Recording $File $seconds $Mic
     Start-Sleep 2
-    [pscustomobject]@{ Send = $send; Rec = $rec; Seconds = $seconds; Repeat = $Repeat; Mic = $Mic }
+    [pscustomobject]@{ Send = $send; Rec = $rec; Seconds = $seconds; Repeat = $Repeat; Mic = $Mic; File = $File }
 }
 function Confirm-Peer($Peer, [string] $Label) {
     $during = -not $Peer.Send.HasExited -and -not $Peer.Rec.HasExited
     $sent = Wait-Tool $Peer.Send 130
     $record = Wait-Tool $Peer.Rec 130
-    $ok = $during -and (Test-CleanSend $sent $Peer.Repeat) -and (Test-Complete $record $Peer.Seconds) -and
-        $record.Json.lastSoundMs -ge (4000 * $Peer.Repeat - 300)
-    Add-Result "$Label 継続側 Mic $($Peer.Mic)" $ok "$(Format-Sent $sent)、録音 $($record.Json.frames) フレーム、操作中の送信 $during"
+    # あふれ0や送信失敗でも、録音済みのWAVを解析して両方の結果を残す。
+    $tone = Test-Tone $Peer.File $Peer.Repeat
+    $ok = (Test-ContinuingSend $sent $record $tone $Peer) -and $during
+    $stats = $sent.Json.overrun
+    $detail = "$(Format-Sent $sent)、録音 $($record.Json.frames) フレーム、操作中の送信 $during"
+    $detail += "、events=$($stats.events) overrunFrames=$($sent.Json.overrunFrames) maxBurstFrames=$($stats.maxBurstFrames)"
+    $detail += " firstMs=$($stats.firstMs) lastMs=$($stats.lastMs) truncated=$($stats.truncated)"
+    $detail += "、hwtone=$($tone.Json.result) $($tone.Json.error)"
+    foreach ($channel in $tone.Json.channels) {
+        $loss = $channel.loss
+        $detail += " [compressedFrames=$($loss.compressedFrames) silencedFrames=$($loss.silencedFrames) observedFrames=$($loss.observedFrames) $($channel.codes -join ',')]"
+    }
+    Add-Result "$Label 継続側 Mic $($Peer.Mic)" $ok $detail
 }
 function Test-KillAndReconnect([int] $Mic, [string] $Tag) {
     $peer = Start-Peer (3 - $Mic) 7 "keep11_$Tag"
@@ -383,6 +477,7 @@ function Test-KillAndReconnect([int] $Mic, [string] $Tag) {
     $killed = ([DateTime]::UtcNow - $rec.StartedUtc).TotalMilliseconds
     $sender.Kill()
     if (-not $sender.WaitForExit(5000)) { throw '条件11 強制終了が完了しない' }
+    $null = Receive-ToolOutput $sender
     $record = Wait-Tool $rec
     $late = $record.Json.lastSoundMs - $killed
     Add-Result "M2 条件11 強制終了 $Tag" ((Test-Complete $record 6) -and $late -gt -150 -and $late -lt 100) "最後の音まで $late ms"
