@@ -9,7 +9,7 @@ using static System.Buffers.Binary.BinaryPrimitives;
 namespace HwSoundMix.App.Core.Tests;
 
 [TestClass]
-public sealed class VirtualMicOutputPr4Tests
+public sealed partial class VirtualMicOutputPr4Tests
 {
     private const uint CmdConnect = 0x8A5DA004;
     private const uint CmdStatus = 0x8A5D6008;
@@ -461,6 +461,7 @@ public sealed class VirtualMicOutputPr4Tests
         // Baseline captured at first accepted write -> deltas start at 0!
         Assert.AreEqual(0UL, output.DriverSilenceFrames);
         Assert.AreEqual(0UL, output.DriverOverrunFrames);
+        Assert.AreEqual(default(OverrunCounts), output.TakeOverruns());
 
         // Seed 3 blocks (1,440 sequential samples: 1..1440).
         int session = output.Queue.Start();
@@ -494,6 +495,7 @@ public sealed class VirtualMicOutputPr4Tests
         // Verify driver silence & overrun deltas are tracked SEPARATELY from first-accept baseline.
         Assert.AreEqual(123UL, output.DriverSilenceFrames);
         Assert.AreEqual(45UL, output.DriverOverrunFrames);
+        Assert.AreEqual(new OverrunCounts(1, 45, 45, 123), output.TakeOverruns());
         Assert.AreEqual(CaptureState.Running, output.Status.State);
 
         Assert.AreEqual(StopOutcome.Succeeded, output.Stop().Outcome);
@@ -1037,7 +1039,9 @@ public sealed class VirtualMicOutputPr4Tests
     }
 
     [TestMethod]
-    public void Cond12_SteadyStateReplenishmentAllocatesZeroBytesAcross1000Blocks()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Cond12_SteadyStateReplenishmentAllocatesZeroBytesAcross1000Blocks(bool overrun)
     {
         var clock = new FakeClock();
         var dos = new FixedDosQuery(new DosDeviceQueryResult(DosDeviceQueryStatus.Found, DestinationValidator.VirtualMicDosTarget));
@@ -1064,6 +1068,7 @@ public sealed class VirtualMicOutputPr4Tests
             clock.AdvanceMs(10);
             outputRef!.Queue.Write(qSession, block);
             mic.Consume(480);
+            if (overrun) mic.Overrun += 480;
             return false;
         });
 
@@ -1083,6 +1088,7 @@ public sealed class VirtualMicOutputPr4Tests
         Assert.AreEqual(StopOutcome.Succeeded, output.Stop().Outcome);
 
         Assert.AreEqual(1_005, cycles);
+        Assert.AreEqual(overrun ? 1_005UL : 0UL, output.TakeOverruns().Events);
         Assert.AreEqual(0L, allocAfter - allocBefore, "Steady-state replenishment over 1,000 blocks must allocate 0 bytes.");
     }
 
@@ -1741,6 +1747,7 @@ public sealed class VirtualMicOutputPr4Tests
     {
         private int queued;
         private ulong consumed;
+        public ulong Overrun;
 
         public void Consume(int frames)
         {
@@ -1769,7 +1776,7 @@ public sealed class VirtualMicOutputPr4Tests
             WriteUInt32LittleEndian(output[28..], 0);
             WriteUInt64LittleEndian(output[32..], consumed);
             WriteUInt64LittleEndian(output[40..], 0);
-            WriteUInt64LittleEndian(output[48..], 0);
+            WriteUInt64LittleEndian(output[48..], Overrun);
             return 56;
         }
 

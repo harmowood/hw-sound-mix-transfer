@@ -23,6 +23,35 @@ public sealed class DiagnosticLogTests
     }
 
     [TestMethod]
+    public void Overrun_SingleTestSinkNeverFallsBackToDisk()
+    {
+        var summary = new OverrunSummaryEvent(DateTime.UnixEpoch, 1,
+            new OverrunCounts(1, 480, 480, 0), AppMode.Sending, false);
+        using (var failuresOnly = new DiagnosticLog(directory, write: _ => { }))
+            Assert.IsTrue(failuresOnly.TryRecord(summary));
+        using (var summariesOnly = new DiagnosticLog(directory, writeSummary: _ => { }))
+            Assert.IsTrue(summariesOnly.TryRecord(Sample));
+        Assert.IsFalse(File.Exists(LogPath));
+    }
+
+    [TestMethod]
+    public void Overrun_RotatesAlongsideUnchangedFailureLines()
+    {
+        Directory.CreateDirectory(directory);
+        using (var file = File.Create(LogPath))
+            file.SetLength(DiagnosticLog.MaxBytes - Line.Length);
+        using (var log = new DiagnosticLog(directory))
+        {
+            Assert.IsTrue(log.TryRecord(Sample));
+            Assert.IsTrue(log.TryRecord(new OverrunSummaryEvent(DateTime.UnixEpoch, 2,
+                new OverrunCounts(2, 1440, 960, 12), AppMode.Stopped, true)));
+        }
+        StringAssert.EndsWith(File.ReadAllText(LogPath + ".1"), Line);
+        Assert.AreEqual("1970-01-01T00:00:00.0000000Z|VirtualMic|Overrun|2|2|1440|960|12|Stopped|Final\n",
+            File.ReadAllText(LogPath));
+    }
+
+    [TestMethod]
     public void Controller_RecordsOnlyFixedFieldsOncePerCaptureAndDrainsOnDispose()
     {
         var captures = new FakeCaptureFactory();

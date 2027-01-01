@@ -1687,6 +1687,8 @@ public sealed partial class AppController : IDisposable
         pending.Wait(TimeSpan.FromSeconds(5));
         lock (stateLock)
         {
+            // The shutdown wait can expire before the stop monitor collects a blocked handle.
+            foreach (Part part in parts) RecordOverrunsLocked(part, final: true);
             shutdown = true;
             monitorWake.Set();
         }

@@ -35,6 +35,51 @@ public enum VirtualMicFailureReason
     CaptureLost
 }
 
+internal readonly record struct OverrunCounts(ulong Events, ulong OverrunFrames, ulong MaxEventFrames, ulong SilenceFrames)
+{
+    public OverrunCounts Merge(OverrunCounts other) =>
+        new(Events + other.Events, OverrunFrames + other.OverrunFrames,
+            Math.Max(MaxEventFrames, other.MaxEventFrames), SilenceFrames + other.SilenceFrames);
+}
+
+// One audio writer and one controller reader (serialized by stateLock). Zero means empty.
+// Publish a complete snapshot from the other slot. Never wait for the reader, even at shutdown.
+internal sealed class OverrunAccumulator
+{
+    private readonly OverrunCounts[] slots = new OverrunCounts[2];
+    private long sequence, published;
+
+    internal void Add(ulong overrun, ulong silence)
+    {
+        if (overrun == 0 && silence == 0) return;
+        var delta = new OverrunCounts(overrun == 0 ? 0UL : 1UL, overrun, overrun, silence);
+        long previous = Volatile.Read(ref published);
+        long next = ++sequence;
+        ref var slot = ref slots[next & 1];
+        slot = previous == 0 ? delta : slots[previous & 1].Merge(delta);
+        if (Interlocked.CompareExchange(ref published, next, previous) != previous)
+        {
+            // The reader took the old batch during Merge. Only this increment remains.
+            slot = delta;
+            Volatile.Write(ref published, next);
+        }
+    }
+
+    internal OverrunCounts Take()
+    {
+        // A reused slot is discarded unless the exact publication is still current.
+        // Bound the work even if an unconfirmed worker continues publishing.
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            long version = Volatile.Read(ref published);
+            if (version == 0) break;
+            var counts = slots[version & 1];
+            if (Interlocked.CompareExchange(ref published, 0, version) == version) return counts;
+        }
+        return default;
+    }
+}
+
 internal sealed class VirtualMicOutput : LiveOutputBase
 {
     public const int DefaultTargetQueuedFrames = 1_440;
@@ -56,6 +101,9 @@ internal sealed class VirtualMicOutput : LiveOutputBase
     private readonly Func<MicPort, IMicLinkClient> clientFactory;
     private readonly IOutputWaiter waiter;
     private readonly int targetQueuedFrames;
+    private readonly OverrunAccumulator overruns = new();
+
+    internal OverrunCounts TakeOverruns() => overruns.Take();
 
     // Pre-allocated steady-state buffers (0 bytes allocated per replenishment cycle).
     private readonly float[] readBlock = new float[MixFormat.BlockFrames];
@@ -565,6 +613,9 @@ internal sealed class VirtualMicOutput : LiveOutputBase
 
         ulong silenceDelta = hasFirstAccept ? status.Silence - baselineSilence : 0;
         ulong overrunDelta = hasFirstAccept ? status.Overrun - baselineOverrun : 0;
+        // These counters have a single writer. Subtract the previous good reply (STATUS or WRITE)
+        // before updating the existing lifetime totals. No additional diagLock acquisition.
+        overruns.Add(overrunDelta - driverOverrunFrames, silenceDelta - driverSilenceFrames);
         QueueStats qs = context.Queue.Stats;
 
         lock (diagLock)

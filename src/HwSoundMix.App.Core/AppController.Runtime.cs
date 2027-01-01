@@ -214,6 +214,8 @@ public sealed partial class AppController
                 }
 
                 CaptureStatus st = liveStatus.Status;
+                if (st.State == CaptureState.Running && !currentRt.Owner.Cancelled)
+                    RecordOverrunsLocked(currentRt.Owner, final: false);
                 OutputWaitReason normalizedReason = st.State == CaptureState.Starting
                     ? liveStatus.WaitReason
                     : OutputWaitReason.None;
