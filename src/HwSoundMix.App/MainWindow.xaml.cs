@@ -975,7 +975,7 @@ public partial class MainWindow : Window
         StopSendButton.ToolTip = stopSendDescription;
         AutomationProperties.SetHelpText(StopSendButton, stopSendDescription);
 
-        UpdateRecordingHeader(snap);
+        UpdateRecordingHeader(snap, overlayBlocking);
         StopAllButton.IsEnabled = snap.CanStopAll;
 
         if (headerLayoutAffected)
@@ -2249,7 +2249,7 @@ public partial class MainWindow : Window
 
         OverlayTitleText.Text = "プリセットを別名で保存";
         OverlayRefreshButton.Visibility = Visibility.Collapsed;
-        OverlayFooterHintText.Text = "保存中も上の欄の停止ボタンは使えます。";
+        OverlayFooterHintText.Text = "保存中も上の欄の［送信を停止］と［すべて停止］は使えます。";
         OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
 
         var body = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };
@@ -2427,7 +2427,8 @@ public partial class MainWindow : Window
         // 録音終了は上の緊急通知で一度だけ読む。別の終了列の案内に戻ったときも再読しない。
         if (!string.IsNullOrEmpty(snap.Notice) &&
             (snap.Notice != prev.Notice || snap.NoticeVersion != prev.NoticeVersion) &&
-            !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice))
+            !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice) &&
+            ShouldAnnounceNotice(snap))
             politeMessages.Add(snap.Notice);
         else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
             politeMessages.Add($"{snap.UndoText}。元に戻すことができます。");

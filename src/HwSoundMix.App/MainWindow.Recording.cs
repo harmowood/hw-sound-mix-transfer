@@ -1,3 +1,7 @@
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -14,6 +18,11 @@ public partial class MainWindow
     internal const string DoubleRecordingAdvisory =
         "OBS 等でデスクトップ音声や元アプリの音声を同時録音していると音が二重になります。ミキサーの録音ファイルを使う場合は、録画側のデスクトップ音声トラックを分けるかミュートしてください。";
 
+    internal const string RecordingFolderPickErrorNotice =
+        "録音の保存先を選べませんでした。保存先は変更していません。もう一度お試しください。";
+
+    private const string RecordingFailedNoticePrefix = "録音を続けられませんでした";
+
     private readonly IFolderPicker? folderPicker;
     private TextBlock? overlayRecordingFolderText;
     private TextBlock? overlayRecordingFolderHint;
@@ -22,6 +31,8 @@ public partial class MainWindow
     private string? lastRecordToggleLabel;
     private bool restoreRecordToggleFocus;
     private bool recordingFolderSavePending;
+    private bool recordingFolderPickFailed;
+    private long? announcedRecordingFailureVersion;
 
     internal Button RecordToggleButtonForTests => RecordToggleButton;
     internal Border RecordingStatusBadgeForTests => RecordingStatusBadge;
@@ -36,7 +47,7 @@ public partial class MainWindow
         snap.Mode == AppMode.Stopped && !snap.IsStopping && !snap.IsRecording && !snap.IsStoppingRecording;
 
     // --- ヘッダー ---
-    private void UpdateRecordingHeader(AppSnapshot snap)
+    private void UpdateRecordingHeader(AppSnapshot snap, bool overlayBlocking)
     {
         bool busy = snap.IsRecording || snap.IsStoppingRecording;
         RecordingStatusBadge.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -55,11 +66,15 @@ public partial class MainWindow
 
         bool visible = busy || snap.Mode is AppMode.Checking or AppMode.Sending;
         RecordToggleButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        bool enabled = snap.IsRecording
+        // 重ねた画面の後ろでは、録音の開始も停止も受け付けない。
+        bool enabled = !overlayBlocking && (snap.IsRecording
             ? snap.CanStopRecording
-            : !snap.IsStoppingRecording && snap.CanStartRecording;
+            : !snap.IsStoppingRecording && snap.CanStartRecording);
         // 無効にするとキーボードの位置を失うため、再び押せるようになったら戻す。
-        if (!enabled && RecordToggleButton.IsKeyboardFocused)
+        // 重ねた画面を閉じた後の位置は、その画面の決まりに任せる。
+        if (overlayBlocking)
+            restoreRecordToggleFocus = false;
+        else if (!enabled && RecordToggleButton.IsKeyboardFocused)
             restoreRecordToggleFocus = true;
         RecordToggleButton.IsEnabled = enabled;
 
@@ -71,7 +86,7 @@ public partial class MainWindow
             AutomationProperties.SetName(RecordToggleButton, label);
         }
 
-        string description = BuildRecordToggleDescription(snap);
+        string description = BuildRecordToggleDescription(snap, overlayBlocking);
         RecordToggleButton.ToolTip = description;
         AutomationProperties.SetHelpText(RecordToggleButton, description);
 
@@ -84,14 +99,16 @@ public partial class MainWindow
         }
     }
 
-    private string BuildRecordToggleDescription(AppSnapshot snap)
+    private string BuildRecordToggleDescription(AppSnapshot snap, bool overlayBlocking)
     {
         if (snap.IsRecording)
-            return snap.Mode == AppMode.Sending
-                ? "録音だけを止めます。送信とモニター出力は続きます。"
-                : "録音だけを止めます。モニター出力は続きます。";
+            return overlayBlocking
+                ? "録音だけを止めるには、開いている画面を閉じてください。"
+                : "録音だけを止めます。ほかの出力設定は変更しません。";
         if (snap.IsStoppingRecording)
             return "録音を止め、ファイルを仕上げています。";
+        if (snap.CanStartRecording && overlayBlocking)
+            return "録音を始めるには、開いている画面を閉じてください。";
         if (snap.CanStartRecording)
             return isDemoMode
                 ? "見本の音を一時フォルダへ録音します。アプリを閉じると消えます。"
@@ -112,11 +129,36 @@ public partial class MainWindow
 
     private void OnRecordToggleClick(object sender, RoutedEventArgs e)
     {
-        if (controller.GetSnapshot().IsRecording)
-            controller.StopRecording();
-        else
-            controller.StartRecording();
+        // 押した人が見ていた操作だけを行う。裏で録音が終わっていても、逆の操作に読み替えない。
+        if (lastSnapshot is { } shown)
+        {
+            AppSnapshot now = controller.GetSnapshot();
+            bool overlayBlocking = now.Overlay.IsOpen || isSaveAsOverlayOpen;
+            if (shown.IsRecording)
+            {
+                if (!overlayBlocking && now.CanStopRecording)
+                    controller.StopRecording();
+            }
+            else if (!overlayBlocking && !shown.IsStoppingRecording && now.CanStartRecording)
+            {
+                controller.StartRecording();
+            }
+        }
         ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private static bool IsRecordingFailureNotice(AppSnapshot snap) =>
+        snap.Notice?.StartsWith(RecordingFailedNoticePrefix, StringComparison.Ordinal) == true;
+
+    /// <summary>同じ失敗の案内は、続いている出力の文言が変わっても一度だけ読む。</summary>
+    private bool ShouldAnnounceNotice(AppSnapshot snap)
+    {
+        if (!IsRecordingFailureNotice(snap))
+            return true;
+        if (announcedRecordingFailureVersion == snap.NoticeVersion)
+            return false;
+        announcedRecordingFailureVersion = snap.NoticeVersion;
+        return true;
     }
 
     private static string? RecordingAnnouncement(AppSnapshot snap, AppSnapshot prev)
@@ -128,8 +170,7 @@ public partial class MainWindow
         if (!prev.IsRecording && !prev.IsStoppingRecording)
             return null;
         // 保存できなかった場合は、同時に届く通知だけを読む。
-        bool failed = snap.NoticeVersion != prev.NoticeVersion &&
-            snap.Notice?.Contains("録音を続けられませんでした", StringComparison.Ordinal) == true;
+        bool failed = snap.NoticeVersion != prev.NoticeVersion && IsRecordingFailureNotice(snap);
         return failed ? null : "録音を終了しました";
     }
 
@@ -151,7 +192,7 @@ public partial class MainWindow
         overlayClearRecordingFolderButton = AddButton("保存先をクリア", () => ChangeRecordingFolder(null));
         section.Children.Add(buttons);
 
-        overlayRecordingFolderHint = AddText("保存先の変更は停止中に行えます。", "FontSmall", "WarnBrush", 4);
+        overlayRecordingFolderHint = AddText(string.Empty, "FontSmall", "WarnBrush", 4);
         overlayRecordingFolderHint.FontWeight = FontWeights.SemiBold;
         AddText(DoubleRecordingAdvisory, "FontSmall", "SubBrush", 10);
         OverlayBodyPanel.Children.Add(section);
@@ -184,6 +225,8 @@ public partial class MainWindow
 
     private void UpdateRecordingSettingsInPlace(AppSnapshot snap)
     {
+        if (!snap.Overlay.IsOpen)
+            recordingFolderPickFailed = false;
         if (overlayRecordingFolderText is null || overlayRecordingFolderHint is null ||
             overlayPickRecordingFolderButton is null || overlayClearRecordingFolderButton is null)
             return;
@@ -195,7 +238,8 @@ public partial class MainWindow
         AutomationProperties.SetName(overlayRecordingFolderText, $"録音の保存先：{folder}");
 
         bool canChange = CanChangeRecordingFolder(snap);
-        overlayRecordingFolderHint.Visibility = canChange ? Visibility.Collapsed : Visibility.Visible;
+        overlayRecordingFolderHint.Text = canChange ? RecordingFolderPickErrorNotice : "保存先の変更は停止中に行えます。";
+        overlayRecordingFolderHint.Visibility = canChange && !recordingFolderPickFailed ? Visibility.Collapsed : Visibility.Visible;
         foreach (Button button in new[] { overlayPickRecordingFolderButton, overlayClearRecordingFolderButton })
         {
             button.IsEnabled = canChange;
@@ -216,15 +260,37 @@ public partial class MainWindow
         AppSnapshot before = controller.GetSnapshot();
         if (!CanChangeRecordingFolder(before))
             return;
+        string? selected = null;
+        recordingFolderPickFailed = false;
+        try
+        {
+            selected = folderPicker?.PickFolder(this, before.RecordingDirectory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or
+            COMException or Win32Exception or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            // 例外の文にはパスが入り得るため、表示しない。
+            recordingFolderPickFailed = true;
+        }
+
         // 選択中も画面の更新は進み、Windowsの終了などで閉じられることがある。
-        if (folderPicker?.PickFolder(this, before.RecordingDirectory) is { } selected && !closed)
+        if (closed)
+            return;
+        if (selected is not null)
+        {
             ChangeRecordingFolder(selected);
+            return;
+        }
+        ApplySnapshot(controller.GetSnapshot());
+        if (recordingFolderPickFailed)
+            RaiseLiveAnnouncement(RecordingFolderPickErrorNotice, assertive: false);
     }
 
     private void ChangeRecordingFolder(string? folder)
     {
         if (!CanChangeRecordingFolder(controller.GetSnapshot()))
             return;
+        recordingFolderPickFailed = false;
         controller.SetRecordingDirectory(folder);
         ApplySnapshot(controller.GetSnapshot());
         recordingFolderSavePending = true;

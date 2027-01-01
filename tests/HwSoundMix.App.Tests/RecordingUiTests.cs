@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -10,6 +11,7 @@ using System.Windows.Media;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Demo;
 using HwSoundMix.App.Theme;
+using HwSoundMix.Recording;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace HwSoundMix.App.Tests;
@@ -26,10 +28,12 @@ public sealed class RecordingUiTests
         public string? Result;
         public int Calls;
         public string? Initial;
+        public Exception? Error;
         public string? PickFolder(Window owner, string? initialDirectory)
         {
             Calls++;
             Initial = initialDirectory;
+            if (Error is not null) throw Error;
             return Result;
         }
     }
@@ -372,8 +376,149 @@ public sealed class RecordingUiTests
         Assert.AreEqual(announced + 1, f.Window.PoliteAnnouncementCountForTests);
         Assert.AreEqual(failure, f.Window.FooterNoticeTextForTests.Text);
 
+        // 同じ失敗は、続いている出力が変わっても、ほかの案内から戻っても読み直さない。表示は更新する。
+        const string changed = "録音を続けられませんでした（未完ファイルが残っている可能性があります）。送信は継続中です。";
+        apply(sending with { Notice = changed, NoticeVersion = sending.NoticeVersion + 1 });
+        Assert.AreEqual(changed, f.Window.FooterNoticeTextForTests.Text);
+        apply(sending with { Notice = null, NoticeVersion = sending.NoticeVersion + 1 });
+        apply(sending with { Notice = failure, NoticeVersion = sending.NoticeVersion + 1 });
+        Assert.AreEqual(failure, f.Window.FooterNoticeTextForTests.Text);
+        Assert.AreEqual(announced + 1, f.Window.PoliteAnnouncementCountForTests);
+        // 次の失敗は、同じ文でも読む。
+        apply(sending with { Notice = failure, NoticeVersion = sending.NoticeVersion + 2 });
+        Assert.AreEqual(announced + 2, f.Window.PoliteAnnouncementCountForTests);
+        Assert.AreEqual(failure, f.Window.LastPoliteAnnouncementForTests);
+
         apply(sending with { Mode = AppMode.Error, CanStartRecording = false });
         Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+    });
+
+    // 画面の更新より前に裏で状態が変わっても、ボタンに出ていた操作と逆のことはしない。
+    [TestMethod]
+    public void ClickNeverPerformsTheOppositeOfTheShownAction() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        var handles = new List<LiveRecordingHandle>();
+        f.Ui.OnRecordingHandleCreated = handles.Add;
+        f.Start(AppMode.Sending);
+        Click(f.Record);
+        handles.Single().StopRequest!(RecordingFailureKind.Overflow); // 保存失敗と同じ経路の自動停止
+        f.Ui.CheckMonitorNow();
+        f.WaitFor(() => f.S is { IsRecording: false, IsStoppingRecording: false, CanStartRecording: true }, "自動停止");
+        Assert.AreEqual("録音を停止", Label(f.Record));
+        Click(f.Record);
+        Assert.HasCount(1, handles);
+        Assert.IsFalse(f.S.IsRecording);
+        Assert.AreEqual("録音を開始", Label(f.Record)); // 画面だけを最新にする
+
+        f.Ui.StartRecording();
+        Assert.IsTrue(f.S.IsRecording);
+        Assert.AreEqual("録音を開始", Label(f.Record));
+        Click(f.Record);
+        Assert.IsTrue(f.S.IsRecording);
+        Assert.AreEqual("録音を停止", Label(f.Record));
+        Click(f.Record);
+        Assert.IsFalse(f.S.IsRecording);
+        Assert.HasCount(2, handles);
+        f.WaitFor(() => !f.S.IsStoppingRecording, "録音の終了");
+    });
+
+    [TestMethod]
+    public void OverlaysBlockRecordButtonLikeOtherStartButtons() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        int created = 0;
+        f.Ui.OnRecordingHandleCreated = _ => created++;
+        (string Name, Action Open, Action Close)[] overlays =
+        [
+            ("設定", f.Ui.OpenSettingsOverlay, f.Ui.CloseOverlay),
+            ("音源の追加", f.Ui.OpenAddSourceOverlay, f.Ui.CloseOverlay),
+            ("送り先の追加", f.Ui.OpenAddDestinationOverlay, f.Ui.CloseOverlay),
+            ("別名で保存", () => f.Window.OpenSaveAsOverlay("名前"),
+                () => Assert.IsTrue(f.Window.DispatchKeyDown(Key.Escape, false, false, null)))
+        ];
+        foreach (AppMode mode in new[] { AppMode.Checking, AppMode.Sending })
+        {
+            f.Start(mode);
+            foreach (bool recording in new[] { false, true })
+            {
+                if (recording) Click(f.Record);
+                int before = created;
+                foreach ((string name, Action open, Action close) in overlays)
+                {
+                    string where = $"{mode}-{recording}-{name}";
+                    if (name != "別名で保存")
+                    {
+                        // 開いた直後、画面の更新より前に押しても受け付けない。
+                        open();
+                        Assert.IsTrue(f.Record.IsEnabled, where);
+                        Click(f.Record);
+                    }
+                    else
+                    {
+                        open();
+                    }
+                    Assert.IsTrue(f.S.Overlay.IsOpen || f.Window.IsSaveAsOverlayOpen, where);
+                    AssertDisabledWithReason(f.Record, "開いている画面を閉じてください");
+                    Assert.AreEqual(recording, f.S.IsRecording, where);
+                    Assert.AreEqual(before, created, where);
+                    Assert.IsTrue(f.Window.StopAllButtonForTests.IsEnabled, where);
+                    Assert.AreEqual(mode == AppMode.Sending, f.Window.StopSendButtonForTests is { IsEnabled: true, Visibility: Visibility.Visible }, where);
+
+                    close();
+                    f.Refresh();
+                    Assert.IsFalse(f.S.Overlay.IsOpen || f.Window.IsSaveAsOverlayOpen, where);
+                    Assert.IsTrue(f.Record.IsEnabled, where);
+                }
+            }
+            f.StopAll(); // 録音中なら、すべて停止で録音も終わる
+            Assert.IsFalse(f.S.IsRecording);
+        }
+    });
+
+    [TestMethod]
+    public void FolderPickerFailureKeepsFolderAndShowsSafeNotice() => StaTestRunner.Run(() =>
+    {
+        const string notice = "録音の保存先を選べませんでした。保存先は変更していません。もう一度お試しください。";
+        using var f = new Fixture(folderSet: true);
+        f.OpenSettings();
+        Button pick = f.Window.OverlayPickRecordingFolderButtonForTests!;
+        TextBlock hint = f.Window.OverlayRecordingFolderHintForTests!;
+        Assert.AreEqual(Visibility.Collapsed, hint.Visibility);
+        int announced = f.Window.PoliteAnnouncementCountForTests;
+        Exception[] errors =
+        [
+            new IOException(f.Folder), new UnauthorizedAccessException(f.Folder), new COMException(f.Folder),
+            new InvalidOperationException(f.Folder)
+        ];
+        foreach (Exception error in errors)
+        {
+            f.Picker.Error = error;
+            Click(pick);
+            Assert.AreEqual(Visibility.Visible, hint.Visibility);
+            Assert.AreEqual(notice, hint.Text);
+            Assert.AreEqual(notice, f.Window.LastPoliteAnnouncementForTests);
+            Assert.AreEqual(++announced, f.Window.PoliteAnnouncementCountForTests);
+            Assert.AreEqual(f.Folder, f.S.RecordingDirectory);
+            Assert.IsTrue(pick.IsEnabled);
+        }
+        f.WaitForSave();
+        Assert.AreEqual(new AppSettingsData(ThemePreference.Light, f.Folder), f.Store.Load());
+
+        f.Picker.Error = null; // 次に開けたら、取り消しても案内を消す
+        Click(pick);
+        Assert.AreEqual(Visibility.Collapsed, hint.Visibility);
+
+        f.Picker.Error = errors[0];
+        Click(pick);
+        f.Ui.CloseOverlay();
+        f.Refresh();
+        f.OpenSettings();
+        Assert.AreEqual(Visibility.Collapsed, f.Window.OverlayRecordingFolderHintForTests!.Visibility);
+
+        // 想定していない例外は隠さない。
+        f.Picker.Error = new NotImplementedException();
+        Assert.ThrowsExactly<NotImplementedException>(() => Click(f.Window.OverlayPickRecordingFolderButtonForTests!));
     });
 
     [TestMethod]
@@ -385,7 +530,7 @@ public sealed class RecordingUiTests
         Click(f.Record);
         f.Ui.SetPowerNotificationRegistrationFailed("登録失敗");
         f.Refresh();
-        Assert.AreEqual("録音だけを止めます。送信とモニター出力は続きます。", f.Record.ToolTip);
+        Assert.AreEqual("録音だけを止めます。ほかの出力設定は変更しません。", f.Record.ToolTip);
         Click(f.Record); // 進行中の録音は止められる
         f.WaitFor(() => f.S is { IsRecording: false, IsStoppingRecording: false }, "録音の終了");
         f.Refresh();
