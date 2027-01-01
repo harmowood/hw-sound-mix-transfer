@@ -207,7 +207,7 @@ internal static class PresetSerializer
                 earCount++;
                 if (earCount > 1 || d.TargetAppSourceIndex is not null)
                 {
-                    error = "プリセットの「自分の耳」の設定が正しくありません。";
+                    error = "プリセットの「モニター出力」の設定が正しくありません。";
                     return false;
                 }
             }

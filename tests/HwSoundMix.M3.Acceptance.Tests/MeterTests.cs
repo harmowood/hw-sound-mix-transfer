@@ -21,7 +21,7 @@ public sealed class MeterTests
         for (int i = 0; i < 4; i++) b.Tick(level);
         b.Ui.Poll();
         Assert.AreEqual(text, b.S.Sources[0].Meter.DisplayDb);
-        Assert.AreEqual("無音", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("無音", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
         b.Ui.StopAll();
         b.Idle();
         Assert.IsTrue(b.S.Sources.All(s => s.Meter.DisplayDb == ""));
@@ -60,7 +60,7 @@ public sealed class MeterTests
         b.Start();
         for (int i = 0; i < 5; i++) b.Tick(2);
         b.Ui.Poll();
-        var m = b.S.Destinations[0].Meter;
+        var m = b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter;
         Assert.IsFalse(m.IsAutoReducing);
         Assert.IsTrue(m.IsClipping);
         Assert.AreEqual("0 dB", m.DisplayDb);
@@ -69,19 +69,19 @@ public sealed class MeterTests
         b.Ui.Poll();
         b.Now = 2899;
         b.Ui.Poll();
-        Assert.IsTrue(b.S.Destinations[0].Meter.IsClipping);
+        Assert.IsTrue(b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
         b.Now = 2900;
         b.Ui.Poll();
-        Assert.IsFalse(b.S.Destinations[0].Meter.IsClipping);
-        Assert.AreEqual("無音", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.IsFalse(b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.IsClipping);
+        Assert.AreEqual("無音", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
         b.Ui.StopSend();
         b.Idle();
         b.Ui.Poll();
-        Assert.AreEqual("", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
         b.Ui.StartSend();
         b.Idle();
         b.Ui.Poll();
-        Assert.AreEqual("無音", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("無音", b.S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Meter.DisplayDb);
     }
 
     [TestMethod]
@@ -137,7 +137,7 @@ public sealed class MeterTests
         Assert.HasCount(1, b.S.Sources);
         Assert.HasCount(1, b.S.Destinations);
         Assert.AreEqual("−18 dB", b.S.Sources[0].Meter.DisplayDb);
-        Assert.AreEqual("無音", b.S.Destinations[0].Meter.DisplayDb);
+        Assert.AreEqual("無音", b.S.Destinations.Single().Meter.DisplayDb);
     }
 
     [TestMethod]
@@ -180,10 +180,10 @@ public sealed class MeterTests
         CollectionAssert.AreEqual(new[] { 0, 0, 0 }, rec.Accepted);
         var listenCell = r.Ui.ToggleListenCell(micId, vmicId);
         Assert.IsFalse(listenCell.Succeeded);
-        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenCell.Message);
+        Assert.AreEqual("聴くには［モニター出力で確認］を押してください", listenCell.Message);
         var listenDest = r.Ui.ToggleListenDestination(vmicId);
         Assert.IsFalse(listenDest.Succeeded);
-        Assert.AreEqual("聴くには［自分の耳で確認］を押してください", listenDest.Message);
+        Assert.AreEqual("聴くには［モニター出力で確認］を押してください", listenDest.Message);
         Assert.IsTrue(r.S.Destinations.All(d => d.Meter == MeterSnapshot.Empty));
 
         // Mute rows/cells -> source meters STILL show -12 dB (+0.25) and -18 dB (-0.125)!

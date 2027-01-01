@@ -13,11 +13,11 @@ internal static class Program
     {
         if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
             return Generate(destination, overwrite, error);
-        if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json))
-            return Analyze(input, minTail, json, output, error);
+        if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json, out int repeat))
+            return Analyze(input, minTail, repeat, json, output, error);
 
         error.WriteLine("hwtone generate --out <file> [--force]");
-        error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--json]");
+        error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--repeat <1-30>] [--json] (WAV <= 120 s)");
         return 2;
     }
 
@@ -42,11 +42,13 @@ internal static class Program
         return path.Length > 0;
     }
 
-    private static bool ParseAnalyzeOptions(ReadOnlySpan<string> args, out string path, out double minTail, out bool json)
+    private static bool ParseAnalyzeOptions(ReadOnlySpan<string> args, out string path, out double minTail, out bool json, out int repeat)
     {
         path = "";
         minTail = 0;
         json = false;
+        repeat = 1;
+        bool hasRepeat = false;
         bool hasTail = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -54,6 +56,12 @@ internal static class Program
             {
                 case "--json" when !json:
                     json = true;
+                    break;
+                case "--repeat" when !hasRepeat && i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out repeat) ||
+                        repeat is < 1 or > ToneAnalyzer.MaxRepeat)
+                        return false;
+                    hasRepeat = true;
                     break;
                 case "--min-tail" when !hasTail && i + 1 < args.Length:
                     if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out minTail) ||
@@ -89,7 +97,7 @@ internal static class Program
         }
     }
 
-    private static int Analyze(string path, double minTail, bool json, TextWriter output, TextWriter error)
+    private static int Analyze(string path, double minTail, int repeat, bool json, TextWriter output, TextWriter error)
     {
         WaveInput wave;
         try
@@ -111,7 +119,7 @@ internal static class Program
         }
 
         ChannelAnalysis[] channels = wave.Channels
-            .Select(channel => ToneAnalyzer.Analyze(channel, wave.SampleRate, minTail)).ToArray();
+            .Select(channel => ToneAnalyzer.Analyze(channel, wave.SampleRate, minTail, repeat)).ToArray();
         bool passed = channels.All(channel => channel.Codes.Count == 0);
         string result = passed ? "pass" : "fail";
         if (json)
@@ -127,6 +135,9 @@ internal static class Program
                 output.WriteLine($"Channel {i + 1}: {(channel.Codes.Count == 0 ? "pass" : string.Join(", ", channel.Codes))}");
                 output.WriteLine($"  level {Format(channel.LevelDbfs, "F1", "dBFS")}, quiet {Format(channel.QuietDb, "F1", "dB")}, " +
                     $"gap {Format(channel.GapMs, "F0", "ms")}, tail {Format(channel.TailSec, "F3", "s")}");
+                if (channel.Loss is { } loss)
+                    output.WriteLine($"  compressed frames {loss.CompressedFrames}, silenced frames {loss.SilencedFrames}, " +
+                        $"observable total {loss.ObservedFrames}, silence replacement in quiet gaps unobservable");
                 foreach (ToneSegment segment in channel.Segments)
                 {
                     output.WriteLine($"  tone at {segment.StartMs} ms: {segment.LengthMs} ms, " +

@@ -491,7 +491,7 @@ public sealed partial class AppController
                 IReadOnlyList<OutputDeviceInfo> playbacks = [];
                 CatalogLoadFailure failures = CatalogLoadFailure.None;
 
-                DestinationKind? requestedFilter = null;
+                DestinationKind? requestedFilter = DestinationKind.VirtualMic;
                 lock (stateLock)
                 {
                     if (kind == OverlayKind.ReselectDestination && targetId.HasValue)
@@ -515,7 +515,7 @@ public sealed partial class AppController
                     if (disposed || catalogRequestGen != gen || overlayKind != kind)
                         return;
 
-                    DestinationKind? filterKind = null;
+                    DestinationKind? filterKind = DestinationKind.VirtualMic;
                     if (kind == OverlayKind.ReselectDestination && targetId.HasValue)
                         filterKind = destinations.FirstOrDefault(d => d.Id == targetId.Value)?.Kind;
 
@@ -643,7 +643,6 @@ public sealed partial class AppController
     {
         var list = new List<OverlayCandidateSnapshot>();
         bool atLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
-        bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
 
         if (filterKind is null or DestinationKind.VirtualMic)
         {
@@ -720,13 +719,12 @@ public sealed partial class AppController
                     string.Equals(d.Target.DeviceId, p.Id, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, p.Id);
 
-                bool canSelect = !isDuplicateId && added is null && !atLimit && !earExists && !isUnavailable;
+                bool canSelect = !isDuplicateId && added is null && !atLimit && !isUnavailable;
                 string? reason = isDuplicateId
                     ? DuplicateCatalogDeviceIdMessage
                     : isUnavailable
                         ? UnavailableMessage(DestinationKind.Ear)
                         : added is not null ? $"「{added.Name}」として使用中"
-                        : earExists ? "「自分の耳」は1列だけ追加できます。"
                         : atLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null;
 
                 list.Add(new OverlayCandidateSnapshot(
@@ -762,7 +760,6 @@ public sealed partial class AppController
 
         bool srcLimit = overlayKind == OverlayKind.AddSource && sources.Count >= MixFormat.MaxSources;
         bool dstLimit = overlayKind == OverlayKind.AddDestination && destinations.Count >= MixFormat.MaxOutputs;
-        bool earExists = overlayKind == OverlayKind.AddDestination && destinations.Any(d => d.Kind == DestinationKind.Ear);
 
         var appNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var vmicIdCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -867,7 +864,7 @@ public sealed partial class AppController
                     d.Kind == DestinationKind.Ear &&
                     string.Equals(d.Target.DeviceId, c.DeviceId, StringComparison.OrdinalIgnoreCase));
                 bool isUnavailable = IsUnavailableLocked(DestinationKind.Ear, c.DeviceId);
-                bool canSelect = !isDuplicateId && added is null && !dstLimit && !earExists && !isUnavailable;
+                bool canSelect = !isDuplicateId && added is null && !dstLimit && !isUnavailable;
                 overlayCandidates[i] = c with
                 {
                     IsAlreadyAdded = added is not null,
@@ -883,7 +880,6 @@ public sealed partial class AppController
                         : isUnavailable
                             ? UnavailableMessage(DestinationKind.Ear)
                             : added is not null ? $"「{added.Name}」として使用中"
-                            : earExists ? "「自分の耳」は1列だけ追加できます。"
                             : dstLimit ? $"送り先は最大{MixFormat.MaxOutputs}個までです。" : null
                 };
             }
@@ -1147,7 +1143,7 @@ public sealed partial class AppController
     {
         if (mode == AppMode.Preview)
         {
-            reason = "聴くには［自分の耳で確認］を押してください";
+            reason = "聴くには［モニター出力で確認］を押してください";
             return false;
         }
 
@@ -1160,7 +1156,7 @@ public sealed partial class AppController
         DestinationEntry? ear = destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
         if (ear is null || !ear.Target.IsAssigned || ear.RuntimeState is CaptureState.Lost or CaptureState.Failed)
         {
-            reason = "先に「自分の耳」の機器を選んでください。";
+            reason = "先に「モニター出力」の機器を選んでください。";
             return false;
         }
 
@@ -1361,7 +1357,7 @@ public sealed partial class AppController
             needsAudioCheckWarning,
             autoReduce,
             anyPlaceholder,
-            anyPlaceholder ? "仮の送り先を使用中（相手へも耳へも実際には音が出ません）" : null,
+            anyPlaceholder ? "仮の送り先を使用中（相手へもモニター出力へも実際には音が出ません）" : null,
             sourceSnaps,
             destSnaps,
             cellSnaps,

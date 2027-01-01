@@ -50,8 +50,9 @@ internal static class Program
                 error = result.Error,
                 sentFrames = result.SentFrames,
                 silenceFrames = result.SilenceFrames,
-                overrunFrames = result.OverrunFrames
-            }));
+                overrunFrames = result.OverrunFrames,
+                overrun = result.Overrun
+            }, JsonSerializerOptions.Web));
         }
         else if (result.ExitCode == 2)
         {

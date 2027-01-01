@@ -1,4 +1,4 @@
-# M3　自分の耳と仮想マイクへの出力
+# M3　モニター出力と仮想マイクへの出力
 
 [開発計画](../development-plan.md) · [操作画面](m3-ui.md) · [停止と復旧](m3-stop-recovery.md) · [Issue #55](https://github.com/harmowood/hw-sound-mix-transfer/issues/55) · 2026-12-29 設計案 第3版（初版 `130f4d1`）
 
@@ -6,7 +6,7 @@
 
 **守ること**　利用者が選んだ列の音だけを、その列で選んだIDへ送る。列ごとに待ち行列と出力スレッドを持ち、1台の遅れや抜去でほかの音を止めない。機器へ渡せるかは毎回、[受け渡しの許可](../../src/HwSoundMix.App.Core/TransferPermit.cs)で判定する。
 
-| 利用者の操作 | 自分の耳 | 仮想マイク |
+| 利用者の操作 | モニター出力 | 仮想マイク |
 | --- | --- | --- |
 | 起動、プリセット読み込み完了 | 停止 | 停止 |
 | 一覧の更新 | 再生状態を変えない | 送信枠を新たに取らない |
@@ -20,7 +20,7 @@
 
 [一覧](../../src/HwSoundMix.App.Core/AppController.Navigation.cs)は画面・合成・反映と別のスレッドで取得する。古い要求の結果は捨て、種類ごとに失敗を示す。開くときも再検査し、別の候補を試さない。
 
-### 自分の耳
+### モニター出力
 
 1. [入力側の列挙](../../src/HwSoundMix.Capture/CaptureSources.cs)と同じくCOMを初期化し、`EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)` を使う。各 `IMMDevice::GetId` の値を加工せずにID、`PKEY_Device_FriendlyName` を表示名とする。IDを取れない項目は選べない。同名は一覧内で番号とIDの末尾を添えて区別する。末尾は表示専用。既定の選択は空にする。[列挙](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-enumaudioendpoints)・[IDの扱い](https://learn.microsoft.com/en-us/windows/win32/coreaudio/endpoint-id-strings)
 2. 選択時のIDを [GetDevice](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdevice) に渡す。戻ったIDの一致、`IMMEndpoint::GetDataFlow == eRender`、`GetState == DEVICE_STATE_ACTIVE` を確認して、そのオブジェクトの `Activate` で `IAudioClient` を得る。既定取得、[自動切替用のインターフェース](https://learn.microsoft.com/en-us/windows/win32/coreaudio/automatic-stream-routing)、表示名検索は使わない。既定変更は無視する。
@@ -31,17 +31,22 @@
 M1で書けるのは[制御デバイス](m1-mic-interface.md#制御デバイス)1本だけ。録音機器一覧には物理マイクも含まれ、録音側の名前から書き込み先は決められない。
 
 - `GetVirtualMics` は [QueryDosDeviceW](https://learn.microsoft.com/en-us/windows/win32/api/FileAPI/nf-fileapi-querydosdevicew) に `HwSoundMixMic1` を指定する。先頭の現在の対応先が [Control.cpp](../../driver/virtual-mic/Source/Main/Control.cpp) の `\Device\HwSoundMixMic1` と一致するときだけ、ID `HwSoundMixMic1`、表示名「HW Sound Mix Virtual Microphone」の1件を返す。過去の対応先は無視する。一覧表示で排他オープンや `CONNECT` はしない。
-- 名前がなければ0件で「仮想マイクが見つかりません。自分の耳だけで確認できます」。照会失敗や対応先の不一致は「仮想マイクの一覧を取得できませんでした」。耳の一覧は独立して表示する。停止中のドライバーにもリンクが残り得るので、候補にあっても接続済みとは表示しない。
+- 名前がなければ0件で「仮想マイクが見つかりません。モニター出力だけで確認できます」。照会失敗や対応先の不一致は「仮想マイクの一覧を取得できませんでした」。耳の一覧は独立して表示する。停止中のドライバーにもリンクが残り得るので、候補にあっても接続済みとは表示しない。
 - 開くときも種類、許可した固定ID、現在の対応先を確認する。[MicDevice](../../src/HwSoundMix.MicLink/MicDevice.cs) の固定パス `\\.\HwSoundMixMic1` だけを使う。保存値をパスに連結しない。これはM1の論理的な1本を示すIDであり、再導入をまたぐ個体識別や受け手のアプリの識別はできない。「相手のアプリ」は自己返送の注意用。利用者が受け手でこのマイクを選ぶ。
 
 ### 表とプリセット
 
+- [表の向きと配色](m3-ui.md#画面)は「音源（取り込む音）↓」「送り先（届ける先）→」。［＋仮想マイク］で最大7列を追加する。先頭のモニター出力1列は削除できず、横スクロールでは一緒に動く。青系の背景、右境界3px、ヘッドホン印で区別し、ハイコントラストでは既存の配色を使う。
+- 起動時と読み込み失敗時は機器未選択で、［機器を選ぶ］を示す。出力は開かない。旧プリセットにモニター列がなければ全マスを100%、ミュート、ロックなしで補う。既存の列は経路と設定を保って先頭へ移す。仮想マイク8列の場合は読み込みを拒否し、現在の表と元ファイルを保つ。
+- 機器名 `DeviceName` は選択・照合時に取得する表示専用の値で、接続先の比較やプリセットには含めない。モニターは「自分で聴く：機器名」、仮想マイクは「通話・配信アプリのマイクに選ぶ」と案内する。喪失・失敗時は状態を優先する。保存済みIDに一致しない場合はIDを残して［選び直す］を示す。
+- ［機器の選択を解除（音を止める）］はリスニングをやめ、列の版を進めて出力を外し、保存済みIDも消す。音量とミュートは保つ。終了未確認の機器は解除後も選べない。
+
 - [既存の照合](../../src/HwSoundMix.App.Core/AppController.cs)に合わせ、種類とID（`OrdinalIgnoreCase`）で重複・終了未確認を判定する。空、埋め込みNUL、種類違い、複数一致は開かない。プリセットは同じ種類の一覧に一意に一致したときだけ一覧のIDを採用する。未検出、照会失敗、旧 `placeholder-*`、見本のIDは未割り当て。「機器を選んでください」と示し、保存した経路とミュートは残す。自動で割り当て直さない。
-- [停止と復旧の規則](m3-stop-recovery.md#停止を確認できない送り先)を維持する。`stateLock` 内で `IsUnavailableLocked(種類, ID)` が真（終了未確認・切り離し中）なら、一覧は `CanSelect=false`、`ReselectDestination` は拒否。`AddDestination` の直接呼び出しは通常の上限・重複検査を通れば成功し、新しい列IDを返す。ただし列は直ちに `Failed` とし、`UnavailableMessage(種類)` を示す。復元時も同様に接続を止め、`AddMissingOutputs` でも再検査する。終了確認後も選び直すまでファクトリーを呼ばない。
+- [停止と復旧の規則](m3-stop-recovery.md#停止を確認できない送り先)を維持する。`stateLock` 内で `IsUnavailableLocked(種類, ID)` が真（終了未確認・切り離し中）なら、一覧は `CanSelect=false`、`ReselectDestination` は拒否。未選択モニターへの `AddDestination` は上限判定前に既存列で選び直しと同じ検査をする。仮想マイクへの `AddDestination` の直接呼び出しは通常の上限・重複検査を通れば成功し、新しい列IDを返す。ただし列は直ちに `Failed` とし、`UnavailableMessage(種類)` を示す。復元時も同様に接続を止め、`AddMissingOutputs` でも再検査する。終了確認後も選び直すまでファクトリーを呼ばない。
 - 耳は1列、同じ仮想マイクも1列まで。新規・［元に戻す］は全マスをミュート。送信中と仮想マイクの取り外し中に選び直した列は列ミュートを入れてから登録する。停止中と確認中の選び直しは[画面の規則](m3-ui.md#音源や送り先を失ったとき)どおり設定を保つ。確認中は耳だけで聴ける。
 - **重なりを避ける案内**　耳の機器選択時とアプリ音を耳で聴くときに次を読めるようにする。元アプリの再生先を検出したとは表示しない。既存のハウリングの注意は残す。
 
-> 同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。
+> 同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、リスニングボタン（ヘッドホンアイコン）を解除し、そのアプリの「モニター出力」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。
 
 ミキサーからWindowsや元アプリの音量、既定機器、再生先を変えない。元のアプリの消音は取得音も消すおそれがある。［すべて停止］の後も直接再生は続く。
 
@@ -78,7 +83,7 @@ M1で書けるのは[制御デバイス](m1-mic-interface.md#制御デバイス)
 - 実データの読み出し・破棄では先頭位置をその数だけ進める。`skipped > 0` の `Flush()` も残量分だけ進め、次の書き込み位置は変えない。補った無音では進めず、停止中の `Flush()` は何もしない。通番を0に戻すのはキューの新セッション開始時だけ。
 - 保証の起点は入力キューへの書き込み。OS内の遅れや受け手へ渡し済みの音の残りは実測する。
 
-## 自分の耳への再生
+## モニター出力への再生
 
 **形式**　Windowsの共有モード、イベント駆動にする。入力は48,000 Hz、モノラルfloat、480フレーム（10 ms）。非有限値は0、範囲外は±1に制限し、同じ値を左右に並べる。クライアント形式は48,000 Hz、ステレオIEEE float32、1フレーム8バイト、毎秒384,000バイト。[Initialize](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize) に `AUDCLNT_SHAREMODE_SHARED`、[EVENTCALLBACK・AUTOCONVERTPCM・SRC_DEFAULT_QUALITY](https://learn.microsoft.com/en-us/windows/win32/coreaudio/audclnt-streamflags-xxx-constants) を指定し、バッファー時間と周期はともに0とする。44.1 kHzなど共有ミックス形式への変換とチャンネルの対応付けはWindowsに任せる。非対応なら列を `Failed` にし、排他モードや別の機器へ移らない。
 

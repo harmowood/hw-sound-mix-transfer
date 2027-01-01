@@ -18,11 +18,14 @@ internal sealed class TableCellControl : Border
     private readonly Button muteButton;
     private readonly Button listenButton;
     private readonly TextBlock subLabelText;
+    private readonly Border monitorEdge;
     private readonly Border focusRing;
     private readonly Border innerFocusRing;
 
     private CellSnapshot? lastCell;
     private string lastSourceName = string.Empty;
+    private bool lastMonitor;
+    private bool lastWarning;
     private string lastDestName = string.Empty;
     private string? lastUnavailableText;
     private bool lastIsFocusedCell;
@@ -176,7 +179,7 @@ internal sealed class TableCellControl : Border
 
         innerFocusRing.Child = root;
         focusRing.Child = innerFocusRing;
-        Child = focusRing;
+        monitorEdge = InstallMonitorEdge(this, focusRing);
 
         MouseLeftButtonDown += (_, _) => FocusSelf();
         GotKeyboardFocus += (_, _) => CellFocused?.Invoke(SourceId, DestinationId);
@@ -188,6 +191,23 @@ internal sealed class TableCellControl : Border
         CellFocused?.Invoke(SourceId, DestinationId);
     }
 
+    internal static Border InstallMonitorEdge(Border owner, Border content)
+    {
+        // Reserve the right strip inside the outer border so the bottom rule stays neutral.
+        var edge = new Border
+        {
+            Width = 3,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed
+        };
+        edge.SetResourceReference(BackgroundProperty, "MonitorEdgeBrush");
+        DockPanel.SetDock(edge, Dock.Right);
+        owner.Child = new DockPanel { Children = { edge, content } };
+        return edge;
+    }
+
     public void Update(
         CellSnapshot cell,
         string sourceName,
@@ -197,7 +217,10 @@ internal sealed class TableCellControl : Border
         bool isFocusedCell)
     {
         string? unavailable = BuildUnavailableShortText(source, dest);
+        bool monitor = dest.Kind == DestinationKind.Ear;
+        bool warning = dest.NeedsReselect && !DestinationHeaderControl.IsUnselectedMonitor(dest);
         bool cellChanged = lastCell != cell ||
+            lastMonitor != monitor || lastWarning != warning ||
             lastSourceName != sourceName ||
             lastDestName != destName ||
             lastUnavailableText != unavailable ||
@@ -212,6 +235,13 @@ internal sealed class TableCellControl : Border
         bool prevCanListen = lastCell?.CanListen ?? !cell.CanListen;
         string? prevListenReason = lastCell?.ListenDisabledReason;
 
+        if (lastCell is null || lastMonitor != monitor)
+        {
+            BorderThickness = new Thickness(0, 0, monitor ? 0 : 1, 1);
+            monitorEdge.Visibility = monitor ? Visibility.Visible : Visibility.Collapsed;
+        }
+        lastMonitor = monitor;
+        lastWarning = warning;
         lastCell = cell;
         lastSourceName = sourceName;
         lastDestName = destName;
@@ -230,18 +260,12 @@ internal sealed class TableCellControl : Border
             else
                 innerFocusRing.BorderBrush = Brushes.Transparent;
         }
-        else if (isDim)
-        {
-            SetResourceReference(BackgroundProperty, "OffBrush");
-            innerFocusRing.BorderBrush = Brushes.Transparent;
-            if (isFocusedCell)
-                focusRing.SetResourceReference(BorderBrushProperty, "OnBrush");
-            else
-                focusRing.BorderBrush = Brushes.Transparent;
-        }
         else
         {
-            SetResourceReference(BackgroundProperty, "PaperBrush");
+            string background = warning ? "GoldBrush"
+                : isDim ? (monitor ? "MonitorOffBrush" : "OffBrush")
+                : monitor ? "MonitorCellBrush" : "PaperBrush";
+            SetResourceReference(BackgroundProperty, background);
             innerFocusRing.BorderBrush = Brushes.Transparent;
             if (isFocusedCell)
                 focusRing.SetResourceReference(BorderBrushProperty, "OnBrush");

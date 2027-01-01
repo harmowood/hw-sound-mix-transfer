@@ -23,6 +23,9 @@ internal sealed class EarOutput : LiveOutputBase
         this.readerFactory = readerFactory ?? (() => new OutputBlockReader());
     }
 
+    // StopResult can fail independently of the terminal render state. Read only after Stop.
+    internal FailureStage CleanupFailureStage { get; private set; } = FailureStage.Stop;
+
     // Optional test hooks (null in production, zero allocation when unused).
     internal Action? OnAfterFillBeforePermit { get; set; }
     internal Action? OnAfterInitialPrefillBeforeStart { get; set; }
@@ -31,7 +34,7 @@ internal sealed class EarOutput : LiveOutputBase
     {
         if (!DestinationValidator.IsValidDeviceId(deviceId))
         {
-            context.MarkFailed(RenderNative.EInvalidArg);
+            context.MarkFailed(RenderNative.EInvalidArg, FailureStage.Open);
             return StopResult.Success;
         }
 
@@ -64,7 +67,7 @@ internal sealed class EarOutput : LiveOutputBase
         RenderOpResult openResult = stream.Open(openRequest);
         if (!openResult.Succeeded)
         {
-            MarkFailure(context, openResult);
+            MarkFailure(context, openResult, FailureStage.Open);
             return;
         }
 
@@ -74,20 +77,20 @@ internal sealed class EarOutput : LiveOutputBase
         RenderOpResult initialState = stream.GetState();
         if (!initialState.Succeeded)
         {
-            MarkFailure(context, initialState);
+            MarkFailure(context, initialState, FailureStage.GetState);
             return;
         }
 
         RenderOpResult sizeResult = stream.GetBufferSize(out int bufferFrames);
         if (!sizeResult.Succeeded)
         {
-            MarkFailure(context, sizeResult);
+            MarkFailure(context, sizeResult, FailureStage.GetBufferSize);
             return;
         }
 
         if (bufferFrames <= 0 || (long)bufferFrames * BytesPerStereoFloatFrame > int.MaxValue)
         {
-            context.MarkFailed(RenderNative.EInvalidArg);
+            context.MarkFailed(RenderNative.EInvalidArg, FailureStage.GetBufferSize);
             return;
         }
 
@@ -106,13 +109,13 @@ internal sealed class EarOutput : LiveOutputBase
         RenderOpResult initialPadResult = stream.GetCurrentPadding(out int initialPadding);
         if (!initialPadResult.Succeeded)
         {
-            MarkFailure(context, initialPadResult);
+            MarkFailure(context, initialPadResult, FailureStage.InitialPadding);
             return;
         }
 
         if (initialPadding < 0 || initialPadding > bufferFrames)
         {
-            context.MarkFailed(RenderNative.EUnexpected);
+            context.MarkFailed(RenderNative.EUnexpected, FailureStage.InitialPadding);
             return;
         }
 
@@ -142,7 +145,7 @@ internal sealed class EarOutput : LiveOutputBase
         RenderOpResult preStartState = stream.GetState();
         if (!preStartState.Succeeded)
         {
-            MarkFailure(context, preStartState);
+            MarkFailure(context, preStartState, FailureStage.GetState);
             return;
         }
 
@@ -164,7 +167,7 @@ internal sealed class EarOutput : LiveOutputBase
 
         if (!startResult.Succeeded)
         {
-            MarkFailure(context, startResult);
+            MarkFailure(context, startResult, FailureStage.Start);
             return;
         }
 
@@ -213,7 +216,7 @@ internal sealed class EarOutput : LiveOutputBase
             if (waitResult == RenderWaitResult.Error)
             {
                 int waitError = stream.LastWaitError != 0 ? stream.LastWaitError : RenderNative.EFail;
-                context.MarkFailed(waitError);
+                context.MarkFailed(waitError, FailureStage.WaitError);
                 return;
             }
 
@@ -240,13 +243,13 @@ internal sealed class EarOutput : LiveOutputBase
             RenderOpResult padResult = stream.GetCurrentPadding(out int paddingFrames);
             if (!padResult.Succeeded)
             {
-                MarkFailure(context, padResult);
+                MarkFailure(context, padResult, FailureStage.GetCurrentPadding);
                 return;
             }
 
             if (paddingFrames < 0 || paddingFrames > bufferFrames)
             {
-                context.MarkFailed(RenderNative.EUnexpected);
+                context.MarkFailed(RenderNative.EUnexpected, FailureStage.GetCurrentPadding);
                 return;
             }
 
@@ -346,7 +349,7 @@ internal sealed class EarOutput : LiveOutputBase
         }
     }
 
-    private static StopResult CleanupStream(IRenderStream stream, LiveOutputContext context, bool started)
+    private StopResult CleanupStream(IRenderStream stream, LiveOutputContext context, bool started)
     {
         bool stopConfirmed = !started;
         int stopFailureCode = 0;
@@ -380,7 +383,7 @@ internal sealed class EarOutput : LiveOutputBase
                 int lostHr = stopRes.IsLost
                     ? (stopRes.HResult != 0 ? stopRes.HResult : RenderNative.AudclntDeviceInvalidated)
                     : (resetRes.HResult != 0 ? resetRes.HResult : RenderNative.AudclntDeviceInvalidated);
-                context.MarkLost(lostHr);
+                context.MarkLost(lostHr, FailureStage.StopReset);
             }
 
             // Confirmed if Stop and Reset both succeeded, or failed specifically due to stream invalidation.
@@ -409,6 +412,7 @@ internal sealed class EarOutput : LiveOutputBase
         if (stopConfirmed && releaseResult.AllReleased)
             return StopResult.Success;
 
+        CleanupFailureStage = !stopConfirmed ? FailureStage.StopReset : FailureStage.ReleaseAll;
         int err = !stopConfirmed
             ? stopFailureCode
             : (releaseResult.ErrorCode != 0 ? releaseResult.ErrorCode : RenderNative.EFail);
@@ -440,7 +444,7 @@ internal sealed class EarOutput : LiveOutputBase
         RenderOpResult getResult = stream.GetBuffer(framesRequested, out Span<float> stereoBuffer);
         if (!getResult.Succeeded)
         {
-            MarkFailure(context, getResult);
+            MarkFailure(context, getResult, isInitialSilence ? FailureStage.InitialFill : FailureStage.GetBuffer);
             return BufferCommitOutcome.AbortedStopOrFailure;
         }
 
@@ -495,7 +499,7 @@ internal sealed class EarOutput : LiveOutputBase
         int expectedSamples = checked(framesRequested * 2);
         if (stereoBuffer.Length != expectedSamples)
         {
-            context.MarkFailed(RenderNative.EUnexpected);
+            context.MarkFailed(RenderNative.EUnexpected, isInitialSilence ? FailureStage.InitialFill : FailureStage.GetBuffer);
             return BufferCommitOutcome.AbortedStopOrFailure;
         }
 
@@ -547,7 +551,7 @@ internal sealed class EarOutput : LiveOutputBase
 
         if (!relResult.Succeeded)
         {
-            MarkFailure(context, relResult);
+            MarkFailure(context, relResult, isInitialSilence ? FailureStage.InitialFill : FailureStage.ReleaseBuffer);
             return BufferCommitOutcome.AbortedStopOrFailure;
         }
 
@@ -570,7 +574,7 @@ internal sealed class EarOutput : LiveOutputBase
             RenderOpResult rel0 = stream.ReleaseBuffer(0, silent: false);
             if (!rel0.Succeeded)
             {
-                MarkFailure(context, rel0);
+                MarkFailure(context, rel0, FailureStage.ReleaseBuffer);
                 return false;
             }
 
@@ -595,12 +599,10 @@ internal sealed class EarOutput : LiveOutputBase
         if (nowTicks - lastProgressTicks >= stallTimeoutTicks)
         {
             RenderOpResult probe = stream.GetState();
-            if (probe.IsLost)
-                context.MarkLost(probe.HResult != 0 ? probe.HResult : RenderNative.AudclntDeviceInvalidated);
-            else if (!probe.Succeeded)
-                context.MarkFailed(probe.HResult != 0 ? probe.HResult : RenderNative.EFail);
+            if (!probe.Succeeded)
+                MarkFailure(context, probe, FailureStage.GetState);
             else
-                context.MarkFailed(RenderNative.ErrorTimeout);
+                context.MarkFailed(RenderNative.ErrorTimeout, FailureStage.StallTimeout);
             return false;
         }
 
@@ -609,7 +611,7 @@ internal sealed class EarOutput : LiveOutputBase
             RenderOpResult stateRes = stream.GetState();
             if (!stateRes.Succeeded)
             {
-                MarkFailure(context, stateRes);
+                MarkFailure(context, stateRes, FailureStage.GetState);
                 return false;
             }
 
@@ -638,15 +640,15 @@ internal sealed class EarOutput : LiveOutputBase
         return ms > int.MaxValue ? int.MaxValue : (int)ms;
     }
 
-    private static void MarkFailure(LiveOutputContext context, RenderOpResult result)
+    private static void MarkFailure(LiveOutputContext context, RenderOpResult result, FailureStage stage)
     {
         int hr = result.HResult != 0
             ? result.HResult
             : (result.IsLost ? RenderNative.AudclntDeviceInvalidated : RenderNative.EFail);
 
         if (result.IsLost)
-            context.MarkLost(hr);
+            context.MarkLost(hr, stage);
         else
-            context.MarkFailed(hr);
+            context.MarkFailed(hr, stage);
     }
 }

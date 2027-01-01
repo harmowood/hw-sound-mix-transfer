@@ -1934,7 +1934,7 @@ public sealed class StopRecoveryTests
             harness.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
             harness.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
             harness.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
-            harness.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+            harness.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "モニター出力", DestinationKind.Ear, false));
         });
         var ui = h.Controller;
 
@@ -1942,7 +1942,7 @@ public sealed class StopRecoveryTests
         var startup = ui.GetSnapshot();
         Assert.AreEqual(AppMode.Stopped, startup.Mode);
         Assert.IsEmpty(startup.Sources);
-        Assert.IsEmpty(startup.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, startup.Destinations.Single().Kind);
         Assert.IsEmpty(h.Captures.Created);
         Assert.IsEmpty(h.Outputs.Created);
 
@@ -2093,7 +2093,7 @@ public sealed class StopRecoveryTests
         var snap = ui.GetSnapshot();
         Assert.AreEqual(AppMode.Stopped, snap.Mode);
         Assert.IsEmpty(snap.Sources);
-        Assert.IsEmpty(snap.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap.Destinations.Single().Kind);
         Assert.IsEmpty(snap.Cells);
         Assert.IsFalse(string.IsNullOrWhiteSpace(snap.Notice));
         Assert.AreEqual(badJson, h.Presets.GetRaw("bad"));
@@ -2158,7 +2158,7 @@ public sealed class StopRecoveryTests
         var ui = h.Controller;
         h.SourceCatalog.Microphones.Add(new("syn-mic-1", "マイクA"));
         h.DestCatalog.VirtualMics.Add(new("syn-vmic-1", "通話先A", DestinationKind.VirtualMic, false));
-        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "自分の耳", DestinationKind.Ear, false));
+        h.DestCatalog.PlaybackDevices.Add(new("syn-ear-1", "モニター出力", DestinationKind.Ear, false));
 
         h.Presets.Seed("v1-normal", PresetV1Fixtures.Normal);
         h.Presets.Seed("v1-unassigned", PresetV1Fixtures.Unassigned);
@@ -2177,19 +2177,19 @@ public sealed class StopRecoveryTests
         Assert.AreEqual("sample-app.exe", normal.Sources[1].Name);
         Assert.IsFalse(normal.Sources[1].Target.IsAssigned);
         Assert.IsTrue(normal.Sources[1].RowMuted);
-        Assert.AreEqual("通話先A", normal.Destinations[0].Name);
-        Assert.IsTrue(normal.Destinations[0].Target.IsAssigned);
-        Assert.IsFalse(normal.Destinations[0].ColumnMuted);
-        Assert.AreEqual(normal.Sources[1].Id, normal.Destinations[0].TargetAppSourceId);
-        Assert.AreEqual("自分の耳", normal.Destinations[1].Name);
-        Assert.IsTrue(normal.Destinations[1].Target.IsAssigned);
-        Assert.IsTrue(normal.Destinations[1].ColumnMuted);
-        Assert.IsNull(normal.Destinations[1].TargetAppSourceId);
+        Assert.AreEqual("通話先A", normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Name);
+        Assert.IsTrue(normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.IsAssigned);
+        Assert.IsFalse(normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).ColumnMuted);
+        Assert.AreEqual(normal.Sources[1].Id, normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
+        Assert.AreEqual("モニター出力", normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).Name);
+        Assert.IsTrue(normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).Target.IsAssigned);
+        Assert.IsTrue(normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).ColumnMuted);
+        Assert.IsNull(normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).TargetAppSourceId);
 
-        var c00 = normal.Cells[(normal.Sources[0].Id, normal.Destinations[0].Id)];
-        var c01 = normal.Cells[(normal.Sources[0].Id, normal.Destinations[1].Id)];
-        var c10 = normal.Cells[(normal.Sources[1].Id, normal.Destinations[0].Id)];
-        var c11 = normal.Cells[(normal.Sources[1].Id, normal.Destinations[1].Id)];
+        var c00 = normal.Cells[(normal.Sources[0].Id, normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id)];
+        var c01 = normal.Cells[(normal.Sources[0].Id, normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id)];
+        var c10 = normal.Cells[(normal.Sources[1].Id, normal.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id)];
+        var c11 = normal.Cells[(normal.Sources[1].Id, normal.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id)];
         Assert.AreEqual((135, false, true), (c00.VolumePercent, c00.CellMuted, c00.Locked));
         Assert.AreEqual((100, true, false), (c01.VolumePercent, c01.CellMuted, c01.Locked));
         Assert.AreEqual((100, true, false), (c10.VolumePercent, c10.CellMuted, c10.Locked));
@@ -2204,8 +2204,8 @@ public sealed class StopRecoveryTests
         Assert.HasCount(2, unassigned.Destinations);
         Assert.IsTrue(unassigned.Sources.All(s => !s.Target.IsAssigned));
         Assert.IsTrue(unassigned.Destinations.All(d => !d.Target.IsAssigned));
-        Assert.AreEqual(unassigned.Sources[1].Id, unassigned.Destinations[0].TargetAppSourceId);
-        var u01 = unassigned.Cells[(unassigned.Sources[0].Id, unassigned.Destinations[1].Id)];
+        Assert.AreEqual(unassigned.Sources[1].Id, unassigned.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
+        var u01 = unassigned.Cells[(unassigned.Sources[0].Id, unassigned.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id)];
         Assert.AreEqual((90, false, true), (u01.VolumePercent, u01.CellMuted, u01.Locked));
 
         // 3. Empty fixture
@@ -2214,7 +2214,7 @@ public sealed class StopRecoveryTests
         Assert.AreEqual("v1-empty", empty.PresetName);
         Assert.IsTrue(empty.AutoReduce);
         Assert.IsEmpty(empty.Sources);
-        Assert.IsEmpty(empty.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, empty.Destinations.Single().Kind);
         Assert.IsEmpty(empty.Cells);
     }
 
@@ -2245,7 +2245,7 @@ public sealed class StopRecoveryTests
         var snap = ui.GetSnapshot();
         Assert.AreEqual(AppMode.Stopped, snap.Mode);
         Assert.IsEmpty(snap.Sources);
-        Assert.IsEmpty(snap.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap.Destinations.Single().Kind);
         Assert.IsEmpty(snap.Cells);
         Assert.IsNull(snap.PresetName);
         Assert.IsFalse(string.IsNullOrWhiteSpace(snap.Notice));
