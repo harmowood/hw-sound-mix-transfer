@@ -1473,8 +1473,11 @@ public sealed class VirtualMicOutputPr4Tests
             new LiveDestinationCatalog(() => [], new PairQuery(One, default)), store, new FakeClock());
         await controller.LoadPresetAsync("pair");
         var columns = controller.GetSnapshot().Destinations;
-        Assert.AreEqual("HwSoundMixMic1", columns[0].Target.DeviceId);
-        Assert.IsFalse(columns[1].Target.IsAssigned);
+        Assert.AreEqual(3, columns.Count);
+        Assert.AreEqual(DestinationKind.Ear, columns[0].Kind);
+        Assert.IsFalse(columns[0].Target.IsAssigned);
+        Assert.AreEqual("HwSoundMixMic1", columns[1].Target.DeviceId);
+        Assert.IsFalse(columns[2].Target.IsAssigned);
     }
 
     private static void RunToExit(VirtualMicOutput output, out CaptureStatus status, out VirtualMicFailureReason reason)
