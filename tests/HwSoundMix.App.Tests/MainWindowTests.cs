@@ -26,6 +26,235 @@ public sealed class MainWindowTests
     private const string ScreenshotEnvVar = "HW_UI_SCREENSHOT_DIR";
 
     [TestMethod]
+    public void VirtualMicTooltipsSeparateColumnNameFromDeviceGuidance()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            int id = ui.AddDestination(new("v", "Input", DestinationKind.VirtualMic, true)).ExistingId!.Value;
+            string name = "通話Aの配信用に付けた長い列名（機器名とは異なります）";
+            ui.RenameDestination(id, name);
+            var mic = ui.GetSnapshot().Destinations.Single(d => d.Id == id);
+            var header = new DestinationHeaderControl(id, mic.Kind);
+            void Check(DestinationSnapshot snapshot, string expected)
+            {
+                header.Update(snapshot, false, false, []);
+                var labels = FindAllTextBlocks(header).ToList();
+                Assert.AreEqual(name, labels.Single(t => t.Text == name).ToolTip);
+                Assert.AreEqual(header.ToolTip, labels.Single(t => t.Text == "通話・配信アプリのマイクに選ぶ").ToolTip);
+                Assert.Contains(expected, (string)header.ToolTip);
+                Assert.DoesNotContain(name, (string)header.ToolTip);
+            }
+            Check(mic, "「Input」");
+            Check(mic with { Target = mic.Target with { DeviceName = "  " } }, "この仮想マイク");
+            Check(mic with
+            {
+                Target = DestinationTarget.Unassigned(mic.Kind, "v"),
+                NeedsReselect = true
+            }, "［選び直す］");
+        });
+    }
+
+    [TestMethod]
+    public void MonitorColumnGuidanceAndLayoutAtDoubleTextScale()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            var win = new MainWindow(ui, isDemoMode: true, ownsController: false);
+            win.StopPollingForTests();
+            try
+            {
+                win.ApplyTheme(AppThemeMode.Light, 2);
+                win.ForceApplySnapshotForTests();
+                int id = ui.GetSnapshot().Destinations.Single().Id;
+                var header = win.GetDestHeaderForTests(id)!;
+                Assert.AreEqual(1, FindAllTextBlocks(header).Count(t => t.Text == "機器を選んでください"));
+                Assert.AreEqual("仮想マイクを追加", AutomationProperties.GetName(win.AddDestinationButton));
+                Assert.AreEqual("仮想マイクを追加", win.AddDestinationButton.ToolTip);
+                Assert.IsTrue(FindAllTextBlocks(win.AddDestinationButton).Any(t => t.Text == "仮想マイク"));
+
+                void CheckTitle(string title)
+                {
+                    Assert.IsTrue(ui.WaitForIdleTasksAsync().Wait(5000));
+                    win.ForceApplySnapshotForTests();
+                    Assert.AreEqual(title, win.OverlayTitleText.Text);
+                    ui.CloseOverlay();
+                    win.ForceApplySnapshotForTests();
+                }
+                ui.OpenAddDestinationOverlay();
+                CheckTitle("仮想マイクを追加");
+                ui.OpenReselectDestinationOverlay(id);
+                CheckTitle("機器を選ぶ");
+                Assert.IsTrue(ui.AddDestination(new("e", "Headphones", DestinationKind.Ear, true)).Succeeded);
+                int v = ui.AddDestination(new("v", "Input", DestinationKind.VirtualMic, true)).ExistingId!.Value;
+                ui.OpenReselectDestinationOverlay(id);
+                CheckTitle("送り先を選び直す");
+                var mic = win.GetDestHeaderForTests(v)!;
+                Assert.Contains("マイク（入力）", (string)mic.ToolTip);
+                var monitor = ui.GetSnapshot().Destinations[0];
+                string name = DestinationHeaderControl.BuildAccessibleName(monitor, false);
+                Assert.DoesNotContain("モニター出力、モニター出力", name);
+                Assert.Contains("自分で聴く：Headphones", name);
+                var renamed = monitor with { Target = monitor.Target with { DeviceName = "New" } };
+                header.Update(renamed, false, false, []);
+                Assert.IsTrue(FindAllTextBlocks(header).Any(t => t.Text == "自分で聴く：New"));
+                header.Update(monitor, false, false, []);
+                StaTestRunner.RenderWindowOffscreen(win, 540, 600,
+                    Environment.GetEnvironmentVariable(ScreenshotEnvVar), "monitor-540-double.png");
+                Assert.IsTrue(win.TableFrameContainer.ActualHeight >= win.CornerCell.ActualHeight);
+                Assert.AreEqual("音源（取り込む音）↓", win.SourceAxisLabel.Text);
+                Assert.AreEqual("送り先（届ける先）→", win.DestinationAxisLabel.Text);
+                foreach (var label in new[] { win.SourceAxisLabel, win.DestinationAxisLabel })
+                {
+                    Assert.AreEqual(label.Text[..^1], AutomationProperties.GetName(label));
+                    Assert.IsTrue(label.ActualWidth > 0 && label.ActualWidth < win.CornerCell.ActualWidth);
+                }
+                Assert.IsTrue(win.SourceAxisLabel.TranslatePoint(new Point(0, win.SourceAxisLabel.ActualHeight), win.CornerCell).Y
+                    <= win.DestinationAxisLabel.TranslatePoint(new Point(), win.CornerCell).Y);
+                foreach (var (control, text) in new[] { (header, "自分で聴く：Headphones"), (mic, "通話・配信アプリのマイクに選ぶ") })
+                {
+                    var detail = FindAllTextBlocks(control).Single(t => t.Text == text);
+                    Assert.IsTrue(detail.ActualHeight > 0);
+                    Assert.IsTrue(detail.TranslatePoint(new Point(0, detail.ActualHeight), control).Y <= control.ActualHeight);
+                }
+            }
+            finally { win.Close(); }
+        });
+    }
+
+    [TestMethod]
+    public void MonitorColorsFollowThemeAndListeningWarningMutePriority()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            int row = ui.AddMicrophoneSource(new Microphone("m", "Mic")).ExistingId!.Value;
+            var win = new MainWindow(ui, isDemoMode: true, ownsController: false);
+            win.StopPollingForTests();
+            try
+            {
+                win.ForceApplySnapshotForTests();
+                var snap = ui.GetSnapshot();
+                var ear = snap.Destinations.Single();
+                var header = win.GetDestHeaderForTests(ear.Id)!;
+                var cell = win.GetCellForTests(row, ear.Id)!;
+                var muted = snap.Cells[(row, ear.Id)];
+                void Show(CellSnapshot state, DestinationSnapshot dest) =>
+                    cell.Update(state, "Mic", dest.Name, snap.Sources.Single(), dest, false);
+                var ready = ear with { Target = new DestinationTarget(DestinationKind.Ear, "e", false), NeedsReselect = false, StatusText = null };
+                var active = muted with { CellMuted = false, EffectivelyMuted = false };
+                static Border RightEdge(Border owner) =>
+                    ((DockPanel)owner.Child).Children.OfType<Border>().Single(b => DockPanel.GetDock(b) == Dock.Right);
+
+                foreach (var (theme, head, normal, dim, edge) in new[]
+                {
+                    (AppThemeMode.Light, "#E3EEFA", "#F3F8FE", "#EEF4FB", "#1557A0"),
+                    (AppThemeMode.Dark, "#1D3B5A", "#1A2C40", "#182636", "#76B8FF"),
+                    (AppThemeMode.HighContrast, "#000000", "#000000", "#000000", "#FFFFFF")
+                })
+                {
+                    win.ApplyTheme(theme);
+                    header.Update(ear, false, false, []);
+                    Show(muted, ear);
+                    Assert.AreEqual(new Thickness(0, 0, 0, 1), header.BorderThickness);
+                    Assert.AreSame(win.FindResource("EdgeBrush"), header.BorderBrush);
+                    foreach (var strip in new[] { RightEdge(header), RightEdge(cell) })
+                    {
+                        Assert.AreEqual(3.0, strip.Width);
+                        Assert.AreEqual(Visibility.Visible, strip.Visibility);
+                        Assert.IsFalse(strip.IsHitTestVisible);
+                        Assert.AreSame(win.FindResource("MonitorEdgeBrush"), strip.Background);
+                    }
+                    Assert.AreEqual(header.BorderThickness, cell.BorderThickness);
+                    Assert.AreSame(header.BorderBrush, cell.BorderBrush);
+                    Assert.AreSame(win.FindResource("MonitorHeadBrush"), header.Background);
+                    Assert.AreSame(win.FindResource("MonitorOffBrush"), cell.Background);
+                    if (!SystemParameters.HighContrast)
+                    {
+                        Assert.AreEqual(ColorConverter.ConvertFromString(head), ((SolidColorBrush)header.Background).Color);
+                        Assert.AreEqual(ColorConverter.ConvertFromString(edge), ((SolidColorBrush)RightEdge(cell).Background).Color);
+                        Assert.AreEqual(ColorConverter.ConvertFromString(dim), ((SolidColorBrush)cell.Background).Color);
+                    }
+                    if (theme == AppThemeMode.HighContrast || SystemParameters.HighContrast)
+                    {
+                        Assert.AreSame(win.FindResource("HeadBrush"), header.Background);
+                        Assert.AreSame(win.FindResource("EdgeBrush"), header.BorderBrush);
+                        Assert.AreSame(win.FindResource("OffBrush"), cell.Background);
+                    }
+                    Show(active, ready);
+                    if (!SystemParameters.HighContrast)
+                        Assert.AreEqual(ColorConverter.ConvertFromString(normal), ((SolidColorBrush)cell.Background).Color);
+                    var lost = ready with { RuntimeState = CaptureState.Lost, NeedsReselect = true, StatusText = "機器がありません" };
+                    Show(muted, lost);
+                    header.Update(lost, false, false, []);
+                    Assert.AreSame(win.FindResource("GoldBrush"), cell.Background);
+                    Assert.AreSame(cell.Background, header.Background);
+                    Show(muted with { IsListening = true }, lost);
+                    Assert.AreSame(win.FindResource("LavBrush"), cell.Background);
+                    Show(active, ready with { Kind = DestinationKind.VirtualMic });
+                    Assert.AreEqual(Visibility.Collapsed, RightEdge(cell).Visibility);
+                    Assert.AreEqual(new Thickness(0, 0, 1, 1), cell.BorderThickness);
+                    Assert.AreSame(win.FindResource("EdgeBrush"), cell.BorderBrush);
+                }
+            }
+            finally { win.Close(); }
+        });
+    }
+
+    [TestMethod]
+    public void MonitorHeaderOffersSelectionAndClearButRejectsDelete()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var demo = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+            var ui = demo.Controller;
+            var window = new MainWindow(ui, isDemoMode: true, ownsController: false);
+            window.StopPollingForTests();
+            try
+            {
+                window.ForceApplySnapshotForTests();
+                int id = ui.GetSnapshot().Destinations.Single().Id;
+                var header = window.GetDestHeaderForTests(id)!;
+                MenuItem ClearItem()
+                {
+                    var items = header.BuildMenu()!.Items.OfType<MenuItem>().ToList();
+                    Assert.IsFalse(items.Any(item => item.Header.ToString()!.Contains("削除")));
+                    return items.Single(item => (string)item.Header == "機器の選択を解除（音を止める）");
+                }
+
+                Assert.IsFalse(ClearItem().IsEnabled);
+                Assert.AreEqual("機器を選ぶ", header.ReselectButton.Content);
+                Assert.AreEqual(Visibility.Visible, header.ReselectButton.Visibility);
+                Assert.AreEqual(Visibility.Visible, window.EmptyTableHint.Visibility);
+                Assert.IsTrue(window.TryHandleRegionTab(window.StopAllButton, false, ui.GetSnapshot()));
+                Assert.AreSame(window.AddSourceButton, window.LastRegionTabTargetForTests);
+
+                var monitorFocus = new FocusTarget(FocusArea.DestinationHeader, id);
+                ui.SetFocus(monitorFocus);
+                window.ForceApplySnapshotForTests();
+                Assert.AreEqual(monitorFocus, window.ResolveTableEntryFocus(ui.GetSnapshot()));
+
+                Assert.IsTrue(ui.AddDestination(new OutputDeviceInfo("ear", "Ear", DestinationKind.Ear, true)).Succeeded);
+                window.ForceApplySnapshotForTests();
+                Assert.IsTrue(window.DispatchKeyDown(Key.Delete, ctrl: false, shift: false, header));
+                Assert.Contains("モニター出力の列は削除できません", window.FooterNoticeTextForTests.Text);
+                Assert.AreEqual("ear", ui.GetSnapshot().Destinations.Single().Target.DeviceId);
+                var clear = ClearItem();
+                Assert.IsTrue(clear.IsEnabled);
+                clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.AreEqual("モニター出力の機器の選択を解除しました", window.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), ui.GetSnapshot().Destinations.Single().Target);
+                Assert.IsFalse(ClearItem().IsEnabled);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [TestMethod]
     public void RendersAllModesOverlaysErrorAndMax16x8WithoutException()
     {
         StaTestRunner.Run(() =>
@@ -53,8 +282,8 @@ public sealed class MainWindowTests
             AppSnapshot snap = demo.Controller.GetSnapshot();
             int micId = snap.Sources[0].Id;
             int callBId = snap.Sources[2].Id;
-            int vAId = snap.Destinations[0].Id;
-            int vBId = snap.Destinations[1].Id;
+            int vAId = snap.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
+            int vBId = snap.Destinations.Last().Id;
 
             demo.Controller.SetColumnMute(vBId, true);
             Assert.IsTrue(demo.Controller.ToggleListenCell(callBId, vAId).Succeeded);
@@ -149,8 +378,8 @@ public sealed class MainWindowTests
 
             int[] dstIds = new int[MixFormat.MaxOutputs];
             for (int j = 0; j < MixFormat.MaxOutputs - 1; j++)
-                dstIds[j] = demo.Controller.AddDestination(new OutputDeviceInfo($"v-{j + 1}", $"通話 {j + 1} へ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
-            dstIds[^1] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
+                dstIds[j + 1] = demo.Controller.AddDestination(new OutputDeviceInfo($"v-{j + 1}", $"通話 {j + 1} へ", DestinationKind.VirtualMic, true)).ExistingId!.Value;
+            dstIds[0] = demo.Controller.AddDestination(new OutputDeviceInfo("e-1", "モニター出力", DestinationKind.Ear, true)).ExistingId!.Value;
 
             var win = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false);
             win.StopPollingForTests();
@@ -504,7 +733,7 @@ public sealed class MainWindowTests
             AppSnapshot snap0 = demo.Controller.GetSnapshot();
             int mic = snap0.Sources[0].Id;
             int callB = snap0.Sources[2].Id;
-            int v1 = snap0.Destinations[0].Id;
+            int v1 = snap0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
             demo.Controller.SetCellVolume(mic, v1, 125);
             demo.Controller.ToggleCellLock(mic, v1); // unlock first
@@ -644,7 +873,7 @@ public sealed class MainWindowTests
                     Assert.IsTrue(SpinWait.SpinUntil(() => demo.Controller.GetSnapshot().Mode == AppMode.Sending && !demo.Controller.GetSnapshot().IsStarting, 5_000));
                     AppSnapshot snap0 = demo.Controller.GetSnapshot();
                     int callBId = snap0.Sources[2].Id;
-                    int vAId = snap0.Destinations[0].Id;
+                    int vAId = snap0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
                     Assert.IsTrue(demo.Controller.ToggleListenCell(callBId, vAId).Succeeded);
                     demo.Controller.OpenSettingsOverlay();
 
@@ -1122,7 +1351,7 @@ public sealed class MainWindowTests
 
             // 1. Verify DestinationHeader menu real ControlTemplate in High Contrast:
             //    normal background/foreground, highlighted background+border+foreground+SubArrow, and submenu items!
-            int vAId = demo.Controller.GetSnapshot().Destinations[0].Id;
+            int vAId = demo.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
             DestinationHeaderControl dh = win.GetDestHeaderForTests(vAId)!;
             ContextMenu destMenu = dh.BuildMenu()!;
             destMenu.Resources.MergedDictionaries.Add(win.Resources);
@@ -1442,7 +1671,7 @@ public sealed class MainWindowTests
 
                 AppSnapshot s0 = demo.Controller.GetSnapshot();
                 int callBId = s0.Sources[2].Id;
-                int vAId = s0.Destinations[0].Id;
+                int vAId = s0.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
                 DemoCaptureHandle micCap = demo.Captures.LatestFor("mic:demo-mic-1")!;
                 DemoCaptureHandle callACap = demo.Captures.LatestFor($"app:{DemoSourceCatalog.CallAKey.ProcessId}:{DemoSourceCatalog.CallAKey.StartTime}")!;
@@ -1784,18 +2013,14 @@ public sealed class MainWindowTests
                     demoWin.Close();
                 }
 
-                // 2. AddDestination overlay: virtual mic NotFound message + Ear overlap advisory with AutomationProperties!
+                // 2. AddDestination overlay: virtual mic only.
                 realController.OpenAddDestinationOverlay();
                 Assert.IsTrue(SpinWait.SpinUntil(() => !realController.GetSnapshot().Overlay.IsLoading, 5_000));
                 realWin.ForceApplySnapshotForTests();
 
-                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryForTests);
-                Assert.IsNotNull(realWin.OverlayEarOverlapAdvisoryTextForTests);
-                Assert.AreEqual(Visibility.Visible, realWin.OverlayEarOverlapAdvisoryForTests.Visibility);
-                Assert.IsTrue(realWin.OverlayEarOverlapAdvisoryTextForTests.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any());
-                Assert.AreEqual(
-                    DestinationValidator.EarOverlapAdvisoryText,
-                    AutomationProperties.GetName(realWin.OverlayEarOverlapAdvisoryTextForTests));
+                Assert.IsNull(realWin.OverlayEarOverlapAdvisoryForTests);
+                Assert.IsFalse(FindAllTextBlocks(realWin).Any(tb => tb.Text == "再生機器（モニター出力）"));
+                Assert.IsFalse(realController.GetSnapshot().Overlay.Candidates.Any(c => c.IsPlaybackDevice));
 
                 // Check virtual mic empty message text inside OverlayBodyPanel.
                 bool foundNotFoundMsg = FindAllTextBlocks(realWin).Any(tb => tb.Text == DestinationValidator.VirtualMicNotFoundMessage);
@@ -2182,7 +2407,7 @@ public sealed class MainWindowTests
                 string tipNoEar = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipNoEar, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません", tipNoEar);
-                Assert.Contains("［＋送り先］で『モニター出力』を選んでください", tipNoEar);
+                Assert.Contains("『モニター出力』の列で［機器を選ぶ］", tipNoEar);
 
                 // Add Ear (muted initially? ColumnMuted defaults to false, let's test both muted and unmuted, plus Lost)
                 int earId = realController.AddDestination(destCatalog.Playbacks[0]).ExistingId!.Value;
@@ -2203,10 +2428,12 @@ public sealed class MainWindowTests
                 AppSnapshot baseSnap = realController.GetSnapshot();
                 DestinationSnapshot unassignedEar = baseSnap.Destinations.Single(d => d.Id == earId) with
                 {
+                    NeedsReselect = true,
                     Target = DestinationTarget.Unassigned(DestinationKind.Ear, "missing-ear-id"),
                     StatusText = "機器を選んでください"
                 };
                 applyReal(baseSnap with { Destinations = [unassignedEar] });
+                Assert.AreEqual("選び直す", realWin.GetDestHeaderForTests(earId)!.ReselectButton.Content);
                 string tipEarUnassigned = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipEarUnassigned, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("［選び直す］", tipEarUnassigned);
@@ -2215,9 +2442,11 @@ public sealed class MainWindowTests
                 DestinationSnapshot lostEar = baseSnap.Destinations.Single(d => d.Id == earId) with
                 {
                     RuntimeState = CaptureState.Lost,
+                    NeedsReselect = true,
                     StatusText = "機器がありません"
                 };
                 applyReal(baseSnap with { Destinations = [lostEar] });
+                Assert.AreEqual("選び直す", realWin.GetDestHeaderForTests(earId)!.ReselectButton.Content);
                 string tipEarLost = (string)realWin.StartCheckButtonForTests.ToolTip;
                 Assert.AreEqual(tipEarLost, AutomationProperties.GetHelpText(realWin.StartCheckButtonForTests));
                 Assert.Contains("［選び直す］", tipEarLost);

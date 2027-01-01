@@ -13,8 +13,8 @@ Abstract:
 #include <windows.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -31,12 +31,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Harmowood\0"
             VALUE "FileDescription", "HW Sound Mix Virtual Microphone Driver\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileVersion", "1.1.0.0\0"
             VALUE "InternalName", "HwSoundMixVirtualMic.sys\0"
             VALUE "LegalCopyright", "Copyright (C) Microsoft Corp. 2013\0"
             VALUE "OriginalFilename", "HwSoundMixVirtualMic.sys\0"
             VALUE "ProductName", "HW Sound Mix & Transfer\0"
-            VALUE "ProductVersion", "1.0.0.0\0"
+            VALUE "ProductVersion", "1.1.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

@@ -14,7 +14,7 @@ Abstract:
 #ifndef _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
 #define _SIMPLEAUDIOSAMPLE_MINWAVERTSTREAM_H_
 
-#include "../../core/Microphone.h"
+#include "Control.h"
 
 //
 // Structure to store notifications events in a protected list
@@ -81,6 +81,7 @@ private:
     KSSTATE m_KsState = KSSTATE_STOP;
     PMDL m_Mdl = nullptr;
     PVOID m_Buffer = nullptr;
+    hwmic::MicSlot* m_Slot = nullptr;
     uint64_t m_Epoch = 0;
     uint64_t m_Frequency = 0;
     hwmic::Layout m_Layout{};

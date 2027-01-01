@@ -120,7 +120,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
         OverlaySnapshot ov = controller.GetSnapshot().Overlay;
         Assert.IsTrue(ov.LoadFailures.HasFlag(CatalogLoadFailure.VirtualMics));
         Assert.IsFalse(ov.LoadFailures.HasFlag(CatalogLoadFailure.PlaybackDevices));
-        Assert.AreEqual(1, ov.Candidates.Count(c => c.IsPlaybackDevice && c.DeviceId == "ear-real-1"));
+        Assert.IsEmpty(ov.Candidates);
         Assert.AreEqual(0, ov.Candidates.Count(c => c.IsVirtualMic));
     }
 
@@ -287,7 +287,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
             controller.WaitForReconcileIdle();
 
             AppSnapshot loaded = controller.GetSnapshot();
-            DestinationSnapshot dest = loaded.Destinations.Single();
+            DestinationSnapshot dest = loaded.Destinations.Single(d => d.Kind == tc.Kind);
             SourceSnapshot src = loaded.Sources.Single();
             CellSnapshot cell = loaded.Cells[(src.Id, dest.Id)];
 
@@ -405,7 +405,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
         // Wait for detached creation to finish cleanup; even after confirmation, factory is STILL NOT called until Reselect!
         controller.WaitForReconcileIdle();
         Assert.AreEqual(1, Volatile.Read(ref vmicCreates));
-        DestinationSnapshot afterConfirm = controller.GetSnapshot().Destinations.Single();
+        DestinationSnapshot afterConfirm = controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
         Assert.AreEqual(CaptureState.Failed, afterConfirm.RuntimeState);
         Assert.IsTrue(afterConfirm.NeedsReselect);
 
@@ -552,7 +552,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
             // Return to stopped while still unconfirmed -> same ID still cannot be opened.
             controller.WaitForReconcileIdle();
             controller.ReturnToStoppedFromError();
-            Assert.IsFalse(controller.ReselectDestination(controller.GetSnapshot().Destinations[0].Id, vmicInfo).Succeeded);
+            Assert.IsFalse(controller.ReselectDestination(controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id, vmicInfo).Succeeded);
         }
         finally
         {
@@ -565,7 +565,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.AreEqual(1, capturedSignal.DisposeCount);
 
         Assert.IsTrue(SpinWait.SpinUntil(
-            () => controller.ReselectDestination(controller.GetSnapshot().Destinations[0].Id, vmicInfo).Succeeded,
+            () => controller.ReselectDestination(controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id, vmicInfo).Succeeded,
             TimeSpan.FromSeconds(5)));
     }
 
@@ -986,10 +986,11 @@ public sealed class LiveOutputAndCatalogPr2Tests
             new InMemoryPresetStore(),
             clock);
 
+        // The monitor is registered before the virtual mic.
         int signalSeq = 0;
         controller.OnRegistrationSignalCreated = sig =>
         {
-            if (Interlocked.Increment(ref signalSeq) == 1)
+            if (Interlocked.Increment(ref signalSeq) == 2)
             {
                 vmicSignal = sig;
                 sig.OnBeforeSet = () => Interlocked.Increment(ref signalSetCalls);
@@ -1097,7 +1098,7 @@ public sealed class LiveOutputAndCatalogPr2Tests
 
             // Delete the Failed column while still unconfirmed.
             controller.RemoveDestination(destId);
-            Assert.IsEmpty(controller.GetSnapshot().Destinations);
+            Assert.AreEqual(DestinationKind.Ear, controller.GetSnapshot().Destinations.Single().Kind);
         }
         finally
         {
@@ -1164,8 +1165,12 @@ public sealed class LiveOutputAndCatalogPr2Tests
         controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
 
         OverlaySnapshot ov = controller.GetSnapshot().Overlay;
-        var dupEars = ov.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "ear-1", StringComparison.OrdinalIgnoreCase)).ToList();
-        var okEar = ov.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2");
+        controller.CloseOverlay();
+        controller.OpenReselectDestinationOverlay(controller.GetSnapshot().Destinations[0].Id);
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        var playback = controller.GetSnapshot().Overlay;
+        var dupEars = playback.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "ear-1", StringComparison.OrdinalIgnoreCase)).ToList();
+        var okEar = playback.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2");
         var dupVmics = ov.Candidates.Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "vmic-dup", StringComparison.OrdinalIgnoreCase)).ToList();
         var okVmic = ov.Candidates.Single(c => c.IsVirtualMic && c.DeviceId == "vmic-ok");
 
@@ -1180,7 +1185,12 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.IsTrue(okVmic.CanSelect);
 
         // Selecting any duplicate candidate must be rejected.
-        foreach (OverlayCandidateSnapshot dup in dupEars.Concat(dupVmics))
+        foreach (OverlayCandidateSnapshot dup in dupEars)
+            Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
+        controller.CloseOverlay();
+        controller.OpenAddDestinationOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        foreach (OverlayCandidateSnapshot dup in dupVmics)
             Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
 
         // Selecting the unique virtual mic succeeds and triggers RefreshOverlayCandidateStatesLocked:
@@ -1188,13 +1198,18 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.IsTrue(controller.SelectOverlayCandidate(okVmic.CandidateKey).Succeeded);
 
         OverlaySnapshot refreshed = controller.GetSnapshot().Overlay;
-        Assert.IsTrue(refreshed.Candidates
+        controller.CloseOverlay();
+        controller.OpenReselectDestinationOverlay(controller.GetSnapshot().Destinations[0].Id);
+        controller.RefreshOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        playback = controller.GetSnapshot().Overlay;
+        Assert.IsTrue(playback.Candidates
             .Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "ear-1", StringComparison.OrdinalIgnoreCase))
             .All(c => !c.CanSelect));
         Assert.IsTrue(refreshed.Candidates
             .Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "vmic-dup", StringComparison.OrdinalIgnoreCase))
             .All(c => !c.CanSelect));
-        Assert.IsTrue(refreshed.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2").CanSelect);
+        Assert.IsTrue(playback.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "ear-2").CanSelect);
     }
 
     [TestMethod]
@@ -1230,8 +1245,12 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.AreEqual(ov.Candidates.Count, ov.Candidates.Select(c => c.CandidateKey).Distinct().Count(),
             "All candidate keys must be strictly unique.");
 
-        var dupEars = ov.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase)).ToList();
-        var legitEar = ov.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "dev#0");
+        controller.CloseOverlay();
+        controller.OpenReselectDestinationOverlay(controller.GetSnapshot().Destinations[0].Id);
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        var playback = controller.GetSnapshot().Overlay;
+        var dupEars = playback.Candidates.Where(c => c.IsPlaybackDevice && string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase)).ToList();
+        var legitEar = playback.Candidates.Single(c => c.IsPlaybackDevice && c.DeviceId == "dev#0");
         var dupVmics = ov.Candidates.Where(c => c.IsVirtualMic && string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase)).ToList();
         var legitVmic = ov.Candidates.Single(c => c.IsVirtualMic && c.DeviceId == "dev#0");
 
@@ -1242,12 +1261,21 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.IsTrue(legitEar.CanSelect);
         Assert.IsTrue(legitVmic.CanSelect);
 
-        foreach (OverlayCandidateSnapshot dup in dupEars.Concat(dupVmics))
+        foreach (OverlayCandidateSnapshot dup in dupEars)
+            Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
+        controller.CloseOverlay();
+        controller.OpenAddDestinationOverlay();
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
+        foreach (OverlayCandidateSnapshot dup in dupVmics)
             Assert.IsFalse(controller.SelectOverlayCandidate(dup.CandidateKey).Succeeded);
 
         // Selecting legitimate "dev#0" must succeed for BOTH virtual mic and playback device!
         ActionResult addVmic = controller.SelectOverlayCandidate(legitVmic.CandidateKey);
         Assert.IsTrue(addVmic.Succeeded, addVmic.Message);
+        OverlaySnapshot afterSelect = controller.GetSnapshot().Overlay;
+        controller.CloseOverlay();
+        controller.OpenReselectDestinationOverlay(controller.GetSnapshot().Destinations[0].Id);
+        controller.WaitForIdleTasksAsync().Wait(TimeSpan.FromSeconds(5));
         ActionResult addEar = controller.SelectOverlayCandidate(legitEar.CandidateKey);
         Assert.IsTrue(addEar.Succeeded, addEar.Message);
 
@@ -1256,7 +1284,6 @@ public sealed class LiveOutputAndCatalogPr2Tests
         Assert.IsTrue(snap.Destinations.Any(d => d.Kind == DestinationKind.Ear && d.Target.DeviceId == "dev#0"));
 
         // After RefreshOverlayCandidateStatesLocked, duplicate keys still stay unselectable and unique.
-        OverlaySnapshot afterSelect = snap.Overlay;
         Assert.AreEqual(afterSelect.Candidates.Count, afterSelect.Candidates.Select(c => c.CandidateKey).Distinct().Count());
         Assert.IsTrue(afterSelect.Candidates
             .Where(c => string.Equals(c.DeviceId, "dev", StringComparison.OrdinalIgnoreCase))

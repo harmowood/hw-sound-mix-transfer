@@ -259,7 +259,7 @@ public sealed class UiPolishIssue88Tests
 
             try
             {
-                demo.Controller.OpenAddDestinationOverlay();
+                demo.Controller.OpenReselectDestinationOverlay(demo.Controller.GetSnapshot().Destinations[0].Id);
                 Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().Overlay.IsLoading, 5_000));
                 window.ForceApplySnapshotForTests();
 

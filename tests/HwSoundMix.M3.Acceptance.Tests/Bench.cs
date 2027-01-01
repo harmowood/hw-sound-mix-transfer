@@ -206,7 +206,7 @@ internal sealed class Bench : ICaptureFactory, IOutputFactory, ISourceCatalog, I
     public AppSnapshot S => Ui.GetSnapshot();
     public int A => S.Sources[0].Id;
     public int B => S.Sources[1].Id;
-    public int V => S.Destinations[0].Id;
+    public int V => S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
     public int E => S.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id;
     public Port this[string id] => Ports.Last(x => x.Id == id);
 

@@ -8,6 +8,192 @@ namespace HwSoundMix.App.Core.Tests;
 public sealed class AppCorePresetAndValidationTests
 {
     [TestMethod]
+    public async Task DeviceNamesComeFromCurrentCatalogAndNeverIdentifyOrPersistTargets()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        var ear = new OutputDeviceInfo("e", "OldHeadphones", DestinationKind.Ear, false);
+        var mic = new OutputDeviceInfo("v", "OldInput", DestinationKind.VirtualMic, false);
+        Assert.IsTrue(ui.AddDestination(ear).Succeeded);
+        int id = ui.AddDestination(mic).ExistingId!.Value;
+        ui.RenameDestination(id, "Call");
+        var before = ui.GetSnapshot().Destinations;
+        Assert.AreEqual(ear.Name, before[0].Target.DeviceName);
+        Assert.AreEqual(mic.Name, before[1].Target.DeviceName);
+        await ui.SavePresetAsync("names");
+        string json = h.Presets.GetRaw("names")!;
+        Assert.DoesNotContain("devicename", json.ToLowerInvariant());
+        Assert.DoesNotContain(ear.Name, json);
+        Assert.DoesNotContain(mic.Name, json);
+
+        h.DestCatalog.PlaybackDevices.Add(ear with { Name = "NewHeadphones" });
+        h.DestCatalog.VirtualMics.Add(mic with { Name = "NewInput" });
+        await ui.LoadPresetAsync("names");
+        var after = ui.GetSnapshot().Destinations;
+        Assert.AreEqual("NewHeadphones", after[0].Target.DeviceName);
+        Assert.AreEqual("NewInput", after[1].Target.DeviceName);
+        Assert.AreEqual("Call", after[1].Name);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.AreEqual(before[i].Target, after[i].Target);
+            Assert.AreEqual(before[i].Target.GetHashCode(), after[i].Target.GetHashCode());
+        }
+        ui.ClearMonitorDevice(after[0].Id);
+        Assert.IsNull(ui.GetSnapshot().Destinations[0].Target.DeviceName);
+    }
+
+    [TestMethod]
+    public async Task MonitorStartsSilentAndSurvivesDeleteAndBrokenPreset()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        h.DestCatalog.PlaybackDevices.Add(new OutputDeviceInfo("default", "既定", DestinationKind.Ear, false));
+        var monitor = ui.GetSnapshot().Destinations.Single();
+        Assert.AreEqual(DestinationKind.Ear, monitor.Kind);
+        Assert.IsNull(monitor.Target.DeviceId);
+        int source = ui.AddMicrophoneSource(new Microphone("m", "Mic")).ExistingId!.Value;
+        var cell = ui.GetSnapshot().Cells[(source, monitor.Id)];
+        Assert.AreEqual((100, true, false), (cell.VolumePercent, cell.CellMuted, cell.Locked));
+        ui.SetCellMute(source, monitor.Id, false);
+        ui.StartCheck();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Checking, ui.GetSnapshot().Mode);
+        ui.StartSend();
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(AppMode.Sending, ui.GetSnapshot().Mode);
+        Assert.IsEmpty(h.Outputs.Created);
+        ui.StopAll();
+        ui.WaitForReconcileIdle();
+        Assert.IsTrue(ui.AddDestination(h.DestCatalog.PlaybackDevices.Single()).Succeeded);
+        ui.RemoveSource(source);
+        ui.SetFocus(new FocusTarget(FocusArea.DestinationHeader, monitor.Id));
+        Assert.IsTrue(ui.HandleTableShortcut("Delete"));
+        ui.RemoveDestination(monitor.Id);
+        Assert.AreEqual("default", ui.GetSnapshot().Destinations.Single().Target.DeviceId);
+        Assert.IsTrue(ui.Undo().Succeeded);
+        Assert.AreEqual(source, ui.GetSnapshot().Sources.Single().Id);
+
+        h.Presets.Seed("broken", "{");
+        await ui.LoadPresetAsync("broken");
+        var reset = ui.GetSnapshot().Destinations.Single();
+        Assert.AreNotEqual(monitor.Id, reset.Id);
+        Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), reset.Target);
+    }
+
+    [TestMethod]
+    [DataRow(-1)]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task LegacyPresetKeepsEachRouteWhenMonitorMovesOrIsInserted(int monitorIndex)
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        var outputs = new List<PresetDestinationData>
+        {
+            new("A", DestinationKind.VirtualMic, false, "a", 1),
+            new("B", DestinationKind.VirtualMic, true, "b", 0)
+        };
+        if (monitorIndex >= 0)
+            outputs.Insert(monitorIndex, new("ヘッドホン", DestinationKind.Ear, true, "ear", null));
+        if (monitorIndex == 2)
+            h.DestCatalog.PlaybackDevices.Add(new OutputDeviceInfo("ear", "再生", DestinationKind.Ear, false));
+        var cells = (from row in Enumerable.Range(0, 2)
+                     from col in Enumerable.Range(0, outputs.Count)
+                     select new PresetCellData(row, col, 50 + row * 20 + col * 5, row == col, col == 1)).ToArray();
+        h.Presets.Seed("legacy", PresetSerializer.Serialize(new PresetData("legacy", true,
+            [new("one", SourceKind.App, false, null, "one.exe"), new("two", SourceKind.App, false, null, "two.exe")],
+            outputs, cells)));
+        int previous = ui.GetSnapshot().Destinations[0].Id;
+        await ui.LoadPresetAsync("legacy");
+        var snap = ui.GetSnapshot();
+        var monitor = snap.Destinations[0];
+        Assert.AreNotEqual(previous, monitor.Id);
+        Assert.AreEqual(DestinationKind.Ear, monitor.Kind);
+        CollectionAssert.AreEqual(new[] { "A", "B" }, snap.Destinations.Skip(1).Select(d => d.Name).ToArray());
+        Assert.HasCount(6, snap.Cells);
+        Assert.AreEqual(monitorIndex == 2 ? "ear" : null, monitor.Target.DeviceId);
+        Assert.AreEqual(monitorIndex == 1 ? "ear" : null, monitor.Target.SavedDeviceId);
+        foreach (var original in cells)
+        {
+            var output = outputs[original.DestinationIndex];
+            var dest = snap.Destinations.Single(d => d.Name == output.Name);
+            Assert.AreEqual(output.ColumnMuted, dest.ColumnMuted);
+            Assert.AreEqual(output.TargetAppSourceIndex is int index ? snap.Sources[index].Id : (int?)null, dest.TargetAppSourceId);
+            var cell = snap.Cells[(snap.Sources[original.SourceIndex].Id, dest.Id)];
+            Assert.AreEqual((original.VolumePercent, original.Muted, original.Locked),
+                (cell.VolumePercent, cell.CellMuted, cell.Locked));
+        }
+        if (monitorIndex < 0)
+        {
+            foreach (var source in snap.Sources)
+            {
+                var cell = snap.Cells[(source.Id, monitor.Id)];
+                Assert.AreEqual((100, true, false), (cell.VolumePercent, cell.CellMuted, cell.Locked));
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task SevenVirtualMicsLeaveMonitorSelectableAndEightMicPresetIsRejectedIntact()
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        var outputs = Enumerable.Range(1, 8)
+            .Select(i => new PresetDestinationData($"mic{i}", DestinationKind.VirtualMic, false, $"v{i}", null)).ToArray();
+        foreach (var output in outputs)
+            Assert.AreEqual(output != outputs[^1], ui.AddDestination(new OutputDeviceInfo(
+                output.DeviceId!, output.Name, output.Kind, false)).Succeeded);
+        var device = new OutputDeviceInfo("ear", "Monitor", DestinationKind.Ear, false);
+        Assert.IsTrue(ui.AddDestination(device).Succeeded);
+        Assert.IsFalse(ui.AddDestination(device).Succeeded);
+        var before = ui.GetSnapshot().Destinations.ToArray();
+        Assert.HasCount(8, before);
+        string raw = PresetSerializer.Serialize(new PresetData("eight", true, [], outputs, []));
+        h.Presets.Seed("eight", raw);
+        await ui.LoadPresetAsync("eight");
+        CollectionAssert.AreEqual(before, ui.GetSnapshot().Destinations.ToArray());
+        Assert.Contains("仮想マイクが8列", ui.GetSnapshot().Notice!);
+        Assert.AreEqual(raw, h.Presets.GetRaw("eight"));
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task ClearMonitorStopsOutputAndPersistsUnassigned(bool send, bool listen)
+    {
+        using var h = new TestHarness();
+        var ui = h.Controller;
+        int source = ui.AddMicrophoneSource(new Microphone("m", "Mic")).ExistingId!.Value;
+        int vmic = ui.AddDestination(new OutputDeviceInfo("v", "V", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+        var device = new OutputDeviceInfo("e", "E", DestinationKind.Ear, false);
+        h.DestCatalog.PlaybackDevices.Add(device);
+        int ear = ui.AddDestination(device).ExistingId!.Value;
+        ui.SetCellVolume(source, ear, 75);
+        ui.SetCellMute(source, ear, false);
+        ui.ToggleCellLock(source, ear);
+        if (send) ui.StartSend();
+        else ui.StartCheck();
+        ui.WaitForReconcileIdle();
+        if (listen) Assert.IsTrue(ui.ToggleListenCell(source, vmic).Succeeded);
+        ui.WaitForReconcileIdle();
+        var output = h.Outputs.LatestFor("e")!;
+        ui.ClearMonitorDevice(ear);
+        ui.WaitForReconcileIdle();
+        Assert.AreEqual(1, output.StopCalls);
+        Assert.AreEqual(ListeningKind.None, ui.GetSnapshot().Listening.Kind);
+        Assert.AreEqual(send ? AppMode.Sending : AppMode.Checking, ui.GetSnapshot().Mode);
+        Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), ui.GetSnapshot().Destinations[0].Target);
+        Assert.IsFalse(ui.GetSnapshot().CanUndo);
+        await ui.SavePresetAsync("clear");
+        await ui.LoadPresetAsync("clear");
+        var snap = ui.GetSnapshot();
+        Assert.AreEqual(DestinationTarget.Unassigned(DestinationKind.Ear, null), snap.Destinations[0].Target);
+        var cell = snap.Cells[(snap.Sources.Single().Id, snap.Destinations[0].Id)];
+        Assert.AreEqual((75, false, true), (cell.VolumePercent, cell.CellMuted, cell.Locked));
+    }
+
+    [TestMethod]
     public void C11_PresetSaveAndLoadPreservesAllFieldsStopsSendingOmitsPidAndFolderAndLeavesAppsUnassigned()
     {
         using var h = new TestHarness();
@@ -67,8 +253,8 @@ public sealed class AppCorePresetAndValidationTests
         Assert.AreEqual("chat.exe", s2.Target.AppExeName);
 
         // Destination fields & TargetAppSourceId restored
-        DestinationSnapshot d0 = loaded.Destinations[0];
-        DestinationSnapshot d1 = loaded.Destinations[1];
+        DestinationSnapshot d0 = loaded.Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
+        DestinationSnapshot d1 = loaded.Destinations.Single(d => d.Kind == DestinationKind.Ear);
         Assert.AreEqual(s2.Id, d0.TargetAppSourceId);
         Assert.IsTrue(d1.ColumnMuted);
 
@@ -91,7 +277,7 @@ public sealed class AppCorePresetAndValidationTests
 
         AppSnapshot snap1 = h.Controller.GetSnapshot();
         Assert.IsEmpty(snap1.Sources);
-        Assert.IsEmpty(snap1.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap1.Destinations.Single().Kind);
         Assert.AreEqual(corruptJson, h.Presets.GetRaw("broken"));
 
         // Out-of-range volume (250%)
@@ -111,7 +297,7 @@ public sealed class AppCorePresetAndValidationTests
 
         AppSnapshot snap2 = h.Controller.GetSnapshot();
         Assert.IsEmpty(snap2.Sources);
-        Assert.IsEmpty(snap2.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap2.Destinations.Single().Kind);
         Assert.AreEqual(outOfRange, h.Presets.GetRaw("badvol"));
     }
 
@@ -393,7 +579,7 @@ public sealed class AppCorePresetAndValidationTests
 
         AppSnapshot loaded = h.Controller.GetSnapshot();
         Assert.IsFalse(loaded.Sources[0].Target.IsAssigned);
-        Assert.IsFalse(loaded.Destinations[0].Target.IsAssigned);
+        Assert.IsFalse(loaded.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.IsAssigned);
         Assert.IsNull(loaded.Sources[0].Target.AppExeName, "Missing mic ID must not be stored in AppExeName.");
 
         Assert.IsTrue(h.Controller.SavePresetAsync("p").Wait(5_000));
@@ -429,9 +615,15 @@ public sealed class AppCorePresetAndValidationTests
         h.Controller.OpenAddDestinationOverlay();
         Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
         OverlaySnapshot dstOverlay = h.Controller.GetSnapshot().Overlay;
+        Assert.AreEqual(CatalogLoadFailure.None, dstOverlay.LoadFailures);
+        Assert.IsTrue(dstOverlay.Candidates.Single().IsVirtualMic);
+        h.Controller.CloseOverlay();
+        h.Controller.OpenReselectDestinationOverlay(h.Controller.GetSnapshot().Destinations[0].Id);
+        Assert.IsTrue(h.Controller.WaitForIdleTasksAsync().Wait(5_000));
+        dstOverlay = h.Controller.GetSnapshot().Overlay;
         Assert.AreEqual(CatalogLoadFailure.PlaybackDevices, dstOverlay.LoadFailures);
         Assert.AreEqual("一覧を取得できませんでした。更新してください", dstOverlay.LoadErrorMessage);
-        Assert.HasCount(1, dstOverlay.Candidates); // VirtualMics still loaded!
+        Assert.IsEmpty(dstOverlay.Candidates);
         h.Controller.CloseOverlay();
 
         // Part B: LoadPresetAsync isolates catalog failures so VirtualMic still resolves when GetMicrophones throws!
@@ -445,7 +637,7 @@ public sealed class AppCorePresetAndValidationTests
         Assert.IsTrue(h.Controller.LoadPresetAsync("p").Wait(5_000));
         AppSnapshot loaded = h.Controller.GetSnapshot();
         Assert.IsFalse(loaded.Sources[0].Target.IsAssigned);
-        Assert.IsTrue(loaded.Destinations[0].Target.IsAssigned, "VirtualMic must still resolve when microphone enumeration fails.");
+        Assert.IsTrue(loaded.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.IsAssigned, "VirtualMic must still resolve when microphone enumeration fails.");
     }
 
     [TestMethod]

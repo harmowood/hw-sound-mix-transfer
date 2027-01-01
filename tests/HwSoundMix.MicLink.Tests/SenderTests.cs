@@ -178,7 +178,7 @@ public sealed class SenderTests
     [DataRow(true, true, true, true, "PROTOCOL")]
     [DataRow(false, true, true, true, "INTERRUPTED")]
     [DataRow(false, false, true, true, "UNDERRUN")]
-    [DataRow(false, false, false, true, "OVERRUN")]
+    [DataRow(false, false, false, true, "STALLED")]
     [DataRow(false, false, false, false, "STALLED")]
     public void FailuresOnSameReplyRespectPriority(bool invalid, bool stopped, bool silence, bool overrun, string error)
     {
@@ -206,15 +206,100 @@ public sealed class SenderTests
     }
 
     [TestMethod]
-    public void OverrunDuringSendingStopsBeforeNextWrite()
+    public void FinalWriteOverrunStillDrainsAndCountsFurtherLoss()
     {
         mic.Before = cmd =>
         {
-            if (cmd == FakeMic.Status)
+            if (cmd == FakeMic.Write && mic.Received.Count == 143520) mic.Overrun += 480;
+            if (mic.Consumed == 144000) mic.Overrun += 960;
+        };
+        var result = mic.Sender.Send(0);
+        Assert.AreEqual(new SendResult(1, "OVERRUN", 144000, 0, 1440), result);
+        Assert.AreEqual(144000UL, mic.Consumed);
+        Assert.AreEqual(2, result.Overrun.Events);
+        Assert.AreEqual(960UL, result.Overrun.MaxBurstFrames);
+    }
+
+    [TestMethod]
+    public void OverrunContinuesThroughLastConsumption()
+    {
+        mic.Before = cmd =>
+        {
+            if (cmd == FakeMic.Status && mic.Polls == 0)
                 mic.Overrun += 960;
         };
-        Assert.AreEqual(new SendResult(1, "OVERRUN", 4800, 0, 960), mic.Sender.Send(delay: 0));
-        Assert.AreEqual(1, mic.Writes);
+        SendResult result = mic.Sender.Send(0);
+        Assert.AreEqual(new SendResult(1, "OVERRUN", 144000, 0, 960), result);
+        Assert.AreEqual(144000UL, mic.Consumed);
+        Assert.AreEqual(0, mic.Queued);
+        Assert.AreEqual(1, result.Overrun.Events);
+    }
+
+    [TestMethod]
+    [DataRow(90, 960)]
+    [DataRow(100, 480)]
+    public void UsesSlidingOpenLeftWindow(int step, int maximum)
+    {
+        mic.StepMs = 0;
+        mic.Before = cmd =>
+        {
+            if (cmd != FakeMic.Status) return;
+            mic.StepMs = mic.Polls < 2 ? step : 10;
+            if (mic.Polls < 3) mic.Overrun += 480;
+        };
+        var result = mic.Sender.Send(0);
+        Assert.AreEqual(1440UL, result.OverrunFrames);
+        Assert.AreEqual((ulong)maximum, result.Overrun.MaxBurstFrames);
+        Assert.AreEqual(0L, result.Overrun.FirstMs);
+        Assert.AreEqual(2L * step, result.Overrun.LastMs);
+    }
+
+    [TestMethod]
+    public void BaselineExcludesEarlierCountsAndEachReplyStartsANewInterval()
+    {
+        mic.Before = cmd =>
+        {
+            if (cmd != FakeMic.Connect && mic.Writes == 0) mic.Overrun++;
+            else if (mic.Writes == 1) mic.Overrun += 480;
+        };
+        var result = mic.Sender.Send(1);
+        Assert.AreEqual(960UL, result.OverrunFrames);
+        Assert.HasCount(2, result.Overrun.Items);
+        Assert.AreEqual(new OverrunObservation(10, 480, 10, 480, "status"), result.Overrun.Items[0]);
+        Assert.AreEqual(new OverrunObservation(10, 480, 0, 0, "write"), result.Overrun.Items[1]);
+    }
+
+    [TestMethod]
+    [DataRow("UNDERRUN")]
+    [DataRow("INTERRUPTED")]
+    [DataRow("STALLED")]
+    [DataRow("DRAIN_TIMEOUT")]
+    [DataRow("PROTOCOL")]
+    [DataRow("CANCELED")]
+    [DataRow("IO_ERROR")]
+    public void LaterFailureWinsButKeepsStatistics(string error)
+    {
+        using var stop = new CancellationTokenSource();
+        mic.Before = cmd =>
+        {
+            if (cmd != FakeMic.Status) return;
+            if (mic.Polls == 0) mic.Overrun = 480;
+            else switch (error)
+            {
+                case "UNDERRUN": mic.Silence++; break;
+                case "INTERRUPTED": mic.Generation++; break;
+                case "STALLED": mic.Rate = 0; break;
+                case "DRAIN_TIMEOUT": if (mic.Received.Count == 144000) mic.Rate = 0; break;
+                case "PROTOCOL": mic.Overrun = 0; break;
+                case "CANCELED": stop.Cancel(); break;
+                case "IO_ERROR": throw new System.ComponentModel.Win32Exception(87);
+            }
+        };
+        var result = mic.Sender.Send(0, token: stop.Token);
+        Assert.AreEqual(error, result.Error);
+        Assert.AreEqual(480UL, result.OverrunFrames);
+        Assert.AreEqual(1, result.Overrun.Events);
+        Assert.AreEqual(480UL, result.Overrun.MaxBurstFrames);
     }
 
     [TestMethod]
@@ -239,7 +324,10 @@ public sealed class SenderTests
         };
         var expected = onLastWrite ? new SendResult(1, "UNDERRUN", 144000, 111)
             : new SendResult(1, "OVERRUN", 144000, 0, 333);
-        Assert.AreEqual(expected, mic.Sender.Send(delay: 0));
+        var result = mic.Sender.Send(delay: 0);
+        Assert.AreEqual(expected, result);
+        if (!onLastWrite)
+            Assert.AreEqual(new OverrunObservation(3000, 333, 10, 702, "status"), result.Overrun.Items.Single());
     }
 
     [TestMethod]

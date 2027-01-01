@@ -3,7 +3,7 @@ Signature   = "$Windows NT$"
 Class       = MEDIA
 Provider    = %ProviderName%
 ClassGUID   = {4d36e96c-e325-11ce-bfc1-08002be10318}
-DriverVer   = 01/01/2026,1.0.0.0
+DriverVer   = 01/01/2026,1.1.0.0
 CatalogFile = HwSoundMixVirtualMic.cat
 PnpLockDown = 1
 
@@ -18,6 +18,7 @@ HwSoundMixVirtualMic.sys=222
 
 [HwSoundMixVirtualMic.NTamd64.10.0...22000]
 %HwMic.Install.DeviceDesc%=HwMic.Install, ROOT\HwSoundMixVirtualMic
+%HwMic2.Install.DeviceDesc%=HwMic2.Install, ROOT\HwSoundMixVirtualMic2
 
 [DestinationDirs]
 HwMic.Install.CopyList=13 ; 13=Package's DriverStore directory
@@ -43,6 +44,7 @@ HKR,Drivers,SubClasses,,"wave,mixer"
 HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
 HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
 
+[HwMic.Names]
 HKR,Drivers\wave\wdmaud.drv,Description,,%HwMic.Install.DeviceDesc%
 HKR,Drivers\mixer\wdmaud.drv,Description,,%HwMic.Install.DeviceDesc%
 
@@ -53,14 +55,14 @@ HKR,Drivers\mixer\wdmaud.drv,Description,,%HwMic.Install.DeviceDesc%
 AddReg=HwSoundMixVirtualMic.I.WaveHwMic.AddReg
 [HwSoundMixVirtualMic.I.WaveHwMic.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%HwSoundMixVirtualMic.WaveHwMic.szPname%
+HKR,,FriendlyName,,%HwMic.Install.DeviceDesc%
 
 [HwSoundMixVirtualMic.I.TopologyHwMic]
 AddReg=HwSoundMixVirtualMic.I.TopologyHwMic.AddReg
 
 [HwSoundMixVirtualMic.I.TopologyHwMic.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%HwSoundMixVirtualMic.TopologyHwMic.szPname%
+HKR,,FriendlyName,,%HwMic.Install.DeviceDesc%
 
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 
@@ -74,7 +76,7 @@ HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 Include=ks.inf,wdmaudio.inf
 Needs=KS.Registration, WDMAUDIO.Registration
 CopyFiles=HwMic.Install.CopyList
-AddReg=HwMic.Install.AddReg
+AddReg=HwMic.Install.AddReg,HwMic.Names
 
 [HwMic.Install.NT.Interfaces]
 ;
@@ -88,6 +90,59 @@ AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyHwMic%, HwSoundMixVirtualMic
 
 [HwMic.Install.NT.Services]
 AddService=HwSoundMixVirtualMic,0x00000002,HwSoundMixVirtualMic_Service_Inst
+
+[HwMic2.Names]
+HKR,Drivers\wave\wdmaud.drv,Description,,%HwMic2.Install.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%HwMic2.Install.DeviceDesc%
+
+;======================================================
+; capture interfaces: microphone
+;======================================================
+[HwSoundMixVirtualMic.I2.WaveHwMic]
+AddReg=HwSoundMixVirtualMic.I2.WaveHwMic.AddReg
+[HwSoundMixVirtualMic.I2.WaveHwMic.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%HwMic2.Install.DeviceDesc%
+
+[HwSoundMixVirtualMic.I2.TopologyHwMic]
+AddReg=HwSoundMixVirtualMic.I2.TopologyHwMic.AddReg
+
+[HwSoundMixVirtualMic.I2.TopologyHwMic.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%HwMic2.Install.DeviceDesc%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; HwMic2.Install
+;======================================================
+[HwMic2.Install.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration, WDMAUDIO.Registration
+CopyFiles=HwMic.Install.CopyList
+AddReg=HwMic.Install.AddReg,HwMic2.Names
+
+[HwMic2.Install.NT.Interfaces]
+;
+; Interfaces for microphone capture endpoint.
+;
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveHwMic%, HwSoundMixVirtualMic.I2.WaveHwMic
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveHwMic%, HwSoundMixVirtualMic.I2.WaveHwMic
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveHwMic%, HwSoundMixVirtualMic.I2.WaveHwMic
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyHwMic%, HwSoundMixVirtualMic.I2.TopologyHwMic
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyHwMic%, HwSoundMixVirtualMic.I2.TopologyHwMic
+
+[HwMic2.Install.NT.Services]
+AddService=HwSoundMixVirtualMic,0x00000002,HwSoundMixVirtualMic_Service_Inst
+
+[HwMic2.Install.NT.HW]
+AddReg = AUDIOHW.AddReg
+
+[HwMic2.Install.NT.Wdf]
+KmdfService = HwSoundMixVirtualMic, HwMic.Install_WdfSect
 
 [HwSoundMixVirtualMic_Service_Inst]
 DisplayName=%HwSoundMixVirtualMic.SvcDesc%
@@ -138,7 +193,6 @@ PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFE
 ProviderName = "Harmowood"
 MfgName = "Harmowood"
 DiskName = "HW Sound Mix Virtual Microphone"
-HwMic.Install.DeviceDesc = "HW Sound Mix Virtual Microphone"
+HwMic.Install.DeviceDesc = "HW Mix Mic 1"
+HwMic2.Install.DeviceDesc = "HW Mix Mic 2"
 HwSoundMixVirtualMic.SvcDesc = "HW Sound Mix Virtual Microphone Driver"
-HwSoundMixVirtualMic.WaveHwMic.szPname = "HW Sound Mix Virtual Microphone"
-HwSoundMixVirtualMic.TopologyHwMic.szPname = "HW Sound Mix Virtual Microphone"

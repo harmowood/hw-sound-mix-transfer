@@ -66,12 +66,13 @@ NTSTATUS CMiniportWaveRTStream::Init(
     _In_ PKSDATAFORMAT DataFormat_,
     _In_ GUID SignalProcessingMode)
 {
+    m_Slot = Miniport_ ? static_cast<hwmic::MicSlot*>(Miniport_->m_DeviceContext) : nullptr;
     // Even a failed Init is followed by Release and destruction.
     KeInitializeMutex(&m_StateMutex, 0);
     KeInitializeSpinLock(&m_PositionSpinLock);
     InitializeListHead(&m_NotificationList);
     UNREFERENCED_PARAMETER(SignalProcessingMode);
-    if (!Miniport_ || !PortStream_ || !Capture_ || !GetWaveFormatEx(DataFormat_))
+    if (!m_Slot || !PortStream_ || !Capture_ || !GetWaveFormatEx(DataFormat_))
         return STATUS_INVALID_PARAMETER;
 
     LARGE_INTEGER frequency;
@@ -82,9 +83,9 @@ NTSTATUS CMiniportWaveRTStream::Init(
     // A client may retain a stopped stream across PnP. Even reallocating
     // its buffer must not attach it to a new device incarnation.
     KIRQL irql;
-    KeAcquireSpinLock(&hwmic::queueLock, &irql);
-    m_Epoch = hwmic::microphone.activeEpoch();
-    KeReleaseSpinLock(&hwmic::queueLock, irql);
+    KeAcquireSpinLock(&m_Slot->queueLock, &irql);
+    m_Epoch = m_Slot->microphone.activeEpoch();
+    KeReleaseSpinLock(&m_Slot->queueLock, irql);
     if (!m_Epoch) return STATUS_DEVICE_REMOVED;
 
     m_pPortStream = PortStream_;
@@ -206,17 +207,17 @@ NTSTATUS CMiniportWaveRTStream::Allocate(hwmic::Layout layout, PMDL* mdl, ULONG*
     NTSTATUS status = STATUS_SUCCESS;
     KIRQL irql;
     KeAcquireSpinLock(&m_PositionSpinLock, &irql);
-    KeAcquireSpinLockAtDpcLevel(&hwmic::queueLock);
-    if (m_Epoch != hwmic::microphone.activeEpoch())
+    KeAcquireSpinLockAtDpcLevel(&m_Slot->queueLock);
+    if (m_Epoch != m_Slot->microphone.activeEpoch())
         status = STATUS_DEVICE_REMOVED;
-    else if (!m_Capture.bind(hwmic::microphone, static_cast<int16_t*>(buffer), layout))
+    else if (!m_Capture.bind(m_Slot->microphone, static_cast<int16_t*>(buffer), layout))
         status = STATUS_INVALID_DEVICE_STATE;
     else {
         m_Layout = layout;
         m_Mdl = pages;
         m_Buffer = buffer;
     }
-    KeReleaseSpinLockFromDpcLevel(&hwmic::queueLock);
+    KeReleaseSpinLockFromDpcLevel(&m_Slot->queueLock);
     KeReleaseSpinLock(&m_PositionSpinLock, irql);
 
     if (!NT_SUCCESS(status)) {
@@ -373,16 +374,16 @@ NTSTATUS CMiniportWaveRTStream::GetPosition(_Out_ KSAUDIO_POSITION* position)
 {
     KIRQL irql;
     KeAcquireSpinLock(&m_PositionSpinLock, &irql);
-    KeAcquireSpinLockAtDpcLevel(&hwmic::queueLock);
+    KeAcquireSpinLockAtDpcLevel(&m_Slot->queueLock);
     NTSTATUS status = STATUS_SUCCESS;
-    if (m_Epoch != hwmic::microphone.activeEpoch())
+    if (m_Epoch != m_Slot->microphone.activeEpoch())
         status = STATUS_DEVICE_REMOVED;
     else if (!m_Mdl)
         status = STATUS_INVALID_DEVICE_STATE;
     else if (m_KsState == KSSTATE_RUN)
-        m_Capture.update(hwmic::microphone, Now());
+        m_Capture.update(m_Slot->microphone, Now());
     const ULONG bytes = NT_SUCCESS(status) ? m_Capture.position() * 2 : 0;
-    KeReleaseSpinLockFromDpcLevel(&hwmic::queueLock);
+    KeReleaseSpinLockFromDpcLevel(&m_Slot->queueLock);
     KeReleaseSpinLock(&m_PositionSpinLock, irql);
     position->PlayOffset = position->WriteOffset = bytes;
     return status;
@@ -397,17 +398,17 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket(
     NTSTATUS status;
     KIRQL irql;
     KeAcquireSpinLock(&m_PositionSpinLock, &irql);
-    KeAcquireSpinLockAtDpcLevel(&hwmic::queueLock);
-    if (m_Epoch != hwmic::microphone.activeEpoch())
+    KeAcquireSpinLockAtDpcLevel(&m_Slot->queueLock);
+    if (m_Epoch != m_Slot->microphone.activeEpoch())
         status = STATUS_DEVICE_REMOVED;
     else if (!m_Layout.packetFrames)
         status = STATUS_NOT_SUPPORTED;
     else if (m_KsState < KSSTATE_PAUSE)
         status = STATUS_INVALID_DEVICE_STATE;
     else
-        status = hwmic::ToStatus(m_Capture.readPacket(hwmic::microphone, number));
+        status = hwmic::ToStatus(m_Capture.readPacket(m_Slot->microphone, number));
     const auto timestamp = m_Capture.packetTime();
-    KeReleaseSpinLockFromDpcLevel(&hwmic::queueLock);
+    KeReleaseSpinLockFromDpcLevel(&m_Slot->queueLock);
     KeReleaseSpinLock(&m_PositionSpinLock, irql);
 
     *PacketNumber = static_cast<ULONG>(number);
@@ -425,6 +426,7 @@ NTSTATUS CMiniportWaveRTStream::SetState(_In_ KSSTATE state)
 
 NTSTATUS CMiniportWaveRTStream::ChangeState(KSSTATE state)
 {
+    if (!m_Slot) return STATUS_INVALID_DEVICE_STATE;
     // The state mutex serializes writers through timer teardown. Only the
     // passive path allocates a timer, and only when entering a notified RUN.
     if (state < KSSTATE_STOP || state > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
@@ -438,26 +440,26 @@ NTSTATUS CMiniportWaveRTStream::ChangeState(KSSTATE state)
     NTSTATUS status = STATUS_SUCCESS;
     KIRQL irql;
     KeAcquireSpinLock(&m_PositionSpinLock, &irql);
-    KeAcquireSpinLockAtDpcLevel(&hwmic::queueLock);
+    KeAcquireSpinLockAtDpcLevel(&m_Slot->queueLock);
     if (state == KSSTATE_RUN) {
-        if (m_Epoch != hwmic::microphone.activeEpoch())
+        if (m_Epoch != m_Slot->microphone.activeEpoch())
             status = STATUS_DEVICE_REMOVED;
         else if (entering) {
-            if (!m_Mdl || !m_Capture.run(hwmic::microphone, Now()))
+            if (!m_Mdl || !m_Capture.run(m_Slot->microphone, Now()))
                 status = STATUS_INVALID_DEVICE_STATE;
             else
                 m_Timer = timer;
         }
     } else {
         if (state == KSSTATE_STOP)
-            m_Capture.stop(hwmic::microphone, m_KsState == KSSTATE_RUN ? Now() : 0);
+            m_Capture.stop(m_Slot->microphone, m_KsState == KSSTATE_RUN ? Now() : 0);
         else if (m_KsState == KSSTATE_RUN)
-            m_Capture.pause(hwmic::microphone, Now());
+            m_Capture.pause(m_Slot->microphone, Now());
         timer = m_Timer;
         m_Timer = nullptr;
     }
     if (NT_SUCCESS(status)) m_KsState = state;
-    KeReleaseSpinLockFromDpcLevel(&hwmic::queueLock);
+    KeReleaseSpinLockFromDpcLevel(&m_Slot->queueLock);
     KeReleaseSpinLock(&m_PositionSpinLock, irql);
 
     if (timer) {
@@ -479,11 +481,11 @@ void TimerNotifyRT(PEX_TIMER timer, PVOID context)
     if (!stream) return;
     KeAcquireSpinLockAtDpcLevel(&stream->m_PositionSpinLock);
     if (stream->m_KsState == KSSTATE_RUN && stream->m_Mdl && stream->m_Timer == timer) {
-        KeAcquireSpinLockAtDpcLevel(&hwmic::queueLock);
-        const bool removed = stream->m_Epoch != hwmic::microphone.activeEpoch();
-        if (!removed) stream->m_Capture.update(hwmic::microphone, stream->Now());
-        const bool notify = stream->m_Capture.takeNotification(hwmic::microphone);
-        KeReleaseSpinLockFromDpcLevel(&hwmic::queueLock);
+        KeAcquireSpinLockAtDpcLevel(&stream->m_Slot->queueLock);
+        const bool removed = stream->m_Epoch != stream->m_Slot->microphone.activeEpoch();
+        if (!removed) stream->m_Capture.update(stream->m_Slot->microphone, stream->Now());
+        const bool notify = stream->m_Capture.takeNotification(stream->m_Slot->microphone);
+        KeReleaseSpinLockFromDpcLevel(&stream->m_Slot->queueLock);
 
         if (removed) {
             // A retained stream cannot resume after PnP stop. The passive

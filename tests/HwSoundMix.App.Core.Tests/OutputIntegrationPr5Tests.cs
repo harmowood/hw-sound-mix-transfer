@@ -25,7 +25,7 @@ public sealed class OutputIntegrationPr5Tests
             Assert.IsFalse(snap.UsingPlaceholderOutputs);
             Assert.IsNull(snap.PlaceholderNotice);
             Assert.IsEmpty(snap.Sources);
-            Assert.IsEmpty(snap.Destinations);
+            Assert.AreEqual(DestinationKind.Ear, snap.Destinations.Single().Kind);
         }
 
         // 2. WindowsOutputFactory always returns real live outputs (IsPlaceholder == false), never placeholders.

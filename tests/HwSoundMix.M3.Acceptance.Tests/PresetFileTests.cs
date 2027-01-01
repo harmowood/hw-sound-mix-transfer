@@ -243,7 +243,7 @@ public sealed class PresetFileTests
         recording.Record(.5f);
         CollectionAssert.AreEqual(new[] { 1, 1, 1 }, recording.Accepted);
         Assert.IsEmpty(r.S.Sources);
-        Assert.IsEmpty(r.S.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, r.S.Destinations.Single().Kind);
         Assert.IsEmpty(r.S.Cells);
         Assert.IsFalse(string.IsNullOrWhiteSpace(r.S.Notice));
         Assert.AreNotEqual(notice, r.S.Notice);

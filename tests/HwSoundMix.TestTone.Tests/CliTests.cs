@@ -131,6 +131,9 @@ public sealed class CliTests
             writer.Write(frames * 2);
         }
         AssertInputError("TOO_LONG");
+        var repeated = Run("analyze", WavePath, "--repeat", "30", "--json");
+        Assert.AreEqual(2, repeated.ExitCode);
+        Assert.Contains("TOO_LONG", repeated.Output);
     }
 
     [TestMethod]
@@ -154,6 +157,10 @@ public sealed class CliTests
     [DataRow("generate", "--out", "--force")]
     [DataRow("generate", "--out", "a.wav", "--out", "b.wav")]
     [DataRow("generate", "--out", "", "--out", "b.wav")]
+    [DataRow("analyze", "a.wav", "--repeat")]
+    [DataRow("analyze", "a.wav", "--repeat", "0")]
+    [DataRow("analyze", "a.wav", "--repeat", "31")]
+    [DataRow("analyze", "a.wav", "--repeat", "2", "--repeat", "2")]
     [DataRow("analyze")]
     [DataRow("analyze", "a.wav", "b.wav")]
     [DataRow("analyze", "", "b.wav")]
@@ -168,6 +175,21 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    public void RepeatOnePreservesJsonAndTwoAnalyzesWholeRecording()
+    {
+        Assert.AreEqual(0, Run("generate", "--out", WavePath).ExitCode);
+        Assert.AreEqual(Run("analyze", WavePath, "--json"), Run("analyze", "--repeat", "1", WavePath, "--json"));
+        short[] tone = TestToneGenerator.Generate();
+        using (var output = File.Create(WavePath))
+            WaveFile.Write(output, [.. tone, .. new short[48000], .. tone]);
+        var result = Run("analyze", "--repeat", "2", WavePath, "--json");
+        Assert.AreEqual(0, result.ExitCode, result.Output);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual(0, json.RootElement.GetProperty("channels")[0].GetProperty("loss").GetProperty("observedFrames").GetInt32());
+        Assert.AreEqual(1, Run("analyze", WavePath).ExitCode);
+    }
+
+    [TestMethod]
     public void PrintsMeasurementsWithoutJson()
     {
         Assert.AreEqual(0, Run("generate", "--out", WavePath).ExitCode);
@@ -175,6 +197,17 @@ public sealed class CliTests
         Assert.Contains("440.00 Hz", output);
         Assert.Contains("880.00 Hz", output);
         Assert.Contains("gap 1007 ms", output);
+    }
+
+    [TestMethod]
+    [DataRow(1, "SEGMENTS")]
+    [DataRow(10, "NOISE")]
+    public void RejectsSecondMicrophoneMixedOneSecondLater(int divisor, string expectedCode)
+    {
+        WriteRecording(bits: 16, delayedDivisor: divisor);
+        var result = Run("analyze", WavePath, "--min-tail", "2.5", "--json");
+        Assert.AreEqual(1, result.ExitCode);
+        Assert.Contains(expectedCode, result.Output);
     }
 
     private void AssertInputError(string code)
@@ -197,10 +230,10 @@ public sealed class CliTests
     }
 
     private void WriteRecording(int bits, int rate = 48_000, int channelCount = 1, bool muteRight = false,
-        bool floatingPoint = false, bool extensible = false, int? validBits = null)
+        bool floatingPoint = false, bool extensible = false, int? validBits = null, int delayedDivisor = 0)
     {
         const int lead = 48_000;
-        const int frames = 7 * 48_000;
+        int frames = (delayedDivisor > 0 ? 8 : 7) * 48_000;
         int align = bits / 8 * channelCount;
         int fmtSize = extensible ? 40 : 16;
         int dataSize = frames * align;
@@ -233,6 +266,8 @@ public sealed class CliTests
         for (int frame = 0; frame < frames; frame++)
         {
             short sample = frame >= lead && frame < lead + tone.Length ? tone[frame - lead] : (short)0;
+            if (delayedDivisor > 0 && frame >= 2 * lead && frame < 2 * lead + tone.Length)
+                sample += (short)(tone[frame - 2 * lead] / delayedDivisor);
             for (int channel = 0; channel < channelCount; channel++)
                 WriteSample(writer, muteRight && channel == 1 ? (short)0 : sample, bits, floatingPoint);
         }

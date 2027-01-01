@@ -74,6 +74,8 @@ Return Value:
     ASSERT(Unknown);
     ASSERT(MiniportPair);
 
+    if (!DeviceContext) return STATUS_INVALID_PARAMETER;
+
     CMiniportWaveRT *obj = new (PoolFlags, MINWAVERT_POOLTAG) CMiniportWaveRT
                                                              (
                                                                 UnknownAdapter,
