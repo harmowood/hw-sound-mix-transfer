@@ -414,7 +414,12 @@ public sealed class VirtualMicOutputPr4Tests
 
         controller.Poll();
         controller.WaitForReconcileIdle();
-        Assert.AreEqual(CaptureState.Lost, controller.GetSnapshot().Destinations.Single(d => d.Id == vmicId).RuntimeState);
+        var ended = controller.GetSnapshot().Destinations.Single(d => d.Id == vmicId);
+        Assert.AreEqual(CaptureState.Lost, ended.RuntimeState);
+        Assert.AreEqual(unchecked((int)0xA0040001), ended.ErrorCode);
+        Assert.IsTrue(ended.ReceiverEnded);
+        Assert.IsTrue(ended.CanRewait);
+        Assert.AreEqual("受け手の録音が終了しました", ended.StatusText);
 
         controller.StopAll();
         controller.WaitForReconcileIdle();
@@ -1168,16 +1173,18 @@ public sealed class VirtualMicOutputPr4Tests
             Assert.AreEqual(CaptureState.Lost, firstOutput.Status.State);
             Assert.AreEqual(VirtualMicFailureReason.CaptureLost, firstOutput.FailureReason);
 
-            // Column must remain Lost (NeedsReselect) and subsequent StartSend() MUST NOT reconnect without ReselectDestination!
+            // Even a loss reported only at stop requires an explicit recovery action.
             DestinationSnapshot snap = controller.GetSnapshot().Destinations.Single(d => d.Id == vmicId);
             Assert.AreEqual(CaptureState.Lost, snap.RuntimeState);
+            Assert.IsTrue(snap.ReceiverEnded);
+            Assert.IsTrue(snap.CanRewait);
             Assert.IsTrue(snap.NeedsReselect);
 
             controller.StartSend();
             controller.WaitForReconcileIdle();
             Assert.AreEqual(1, Volatile.Read(ref openCount), "Lost virtual mic must not reopen on StartSend without reselect.");
 
-            // Only explicit ReselectDestination reopens it.
+            // Explicit ReselectDestination remains available from the menu.
             Assert.IsTrue(controller.ReselectDestination(vmicId, vmicInfo).Succeeded);
             controller.WaitForReconcileIdle();
             Assert.AreEqual(2, Volatile.Read(ref openCount));
@@ -1193,7 +1200,7 @@ public sealed class VirtualMicOutputPr4Tests
         Assert.AreEqual(DiagnosticTarget.VirtualMic, failure.Target);
         Assert.AreEqual(CaptureState.Lost, failure.State);
         Assert.AreEqual(VirtualMicFailureReason.CaptureLost, failure.MicReason);
-        Assert.AreEqual(VirtualMicOutput.HResultDeviceRemoved, failure.ErrorCode);
+        Assert.AreEqual(VirtualMicOutput.HResultCaptureEnded, failure.ErrorCode);
     }
 
     [TestMethod]

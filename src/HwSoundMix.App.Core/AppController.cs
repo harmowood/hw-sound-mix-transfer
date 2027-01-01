@@ -72,7 +72,26 @@ public sealed partial class AppController : IDisposable
     private UndoRecord? undoRecord;
     private string? presetName;
     private List<string> presetNames = [];
-    private string? notice;
+    private long noticeVersion;
+    private readonly HashSet<(int Id, int Version)> endedAtNotice = [];
+    private string? notice
+    {
+        get;
+        set
+        {
+            field = value;
+            endedAtNotice.Clear();
+            if (value is null)
+                return;
+
+            // 画面更新を挟まない終了と通知も、stateLock 内での発生順に扱う。
+            noticeVersion++;
+            foreach (var d in destinations)
+                if (d.ReceiverEnded)
+                    endedAtNotice.Add((d.Id, d.InstanceVersion));
+        }
+    }
+    private int? rewaitingDestinationId;
 
     private OverlayKind overlayKind = OverlayKind.None;
     private bool externalOverlayOpen;
@@ -269,6 +288,7 @@ public sealed partial class AppController : IDisposable
             sending = new TransferPermit(all);
             sending.TryActivate();
             mode = AppMode.Sending;
+            rewaitingDestinationId = null;
             isStarting = fromStopped || isStarting || !engineRunning;
             notice = null;
             if (fromStopped)
@@ -771,6 +791,32 @@ public sealed partial class AppController : IDisposable
         }
     }
 
+    private bool CanRewaitLocked(DestinationEntry entry) =>
+        entry.ReceiverEnded && entry.Target.IsAssigned &&
+        !disposed && CanStartByPowerLocked && mode != AppMode.Error &&
+        !isStopping && !isStoppingSend && !IsAnyOverlayOpenLocked &&
+        !IsUnavailableLocked(entry.Kind, entry.Target.DeviceId) &&
+        !parts.Any(p => SameEndpoint(p, entry.Kind, entry.Target.DeviceId)) &&
+        !IsMonitorGapExceeded();
+
+    public ActionResult RewaitDestination(int destId)
+    {
+        lock (stateLock)
+        {
+            DestinationEntry? entry = destinations.FirstOrDefault(d => d.Id == destId);
+            if (entry is null || !CanRewaitLocked(entry))
+                return new ActionResult(false, "今は再接続待ちにできません。");
+
+            // 同じ機器の新しい版に切り替える。列ミュートは保ち、送信中だけ反映処理が新しい許可を作る。
+            ChangeOutputLocked(entry, entry.Target);
+            rewaitingDestinationId = mode == AppMode.Sending ? destId : null;
+            notice = mode == AppMode.Sending ? null : $"{entry.Name}の録音終了表示を解除しました";
+            focus = new FocusTarget(FocusArea.DestinationHeader, destId);
+            MarkTopologyChangedLocked();
+            return new ActionResult(true, ExistingId: destId);
+        }
+    }
+
     public void RenameSource(int sourceId, string newName)
     {
         if (string.IsNullOrWhiteSpace(newName))
@@ -876,6 +922,8 @@ public sealed partial class AppController : IDisposable
 
     private void ChangeOutputLocked(DestinationEntry entry, DestinationTarget target)
     {
+        if (rewaitingDestinationId == entry.Id)
+            rewaitingDestinationId = null;
         entry.Target = target;
         entry.RuntimeState = CaptureState.Stopped;
         entry.ErrorCode = 0;
@@ -1687,6 +1735,8 @@ public sealed partial class AppController : IDisposable
         public int Id { get; } = id;
         public string Name { get; set; } = name;
         public DestinationKind Kind => Target.Kind;
+        public bool ReceiverEnded => Kind == DestinationKind.VirtualMic &&
+            RuntimeState == CaptureState.Lost && ErrorCode == VirtualMicOutput.HResultCaptureEnded;
         public DestinationTarget Target { get; set; } = target;
         public bool ColumnMuted { get; set; }
         public int? TargetAppSourceId { get; set; }

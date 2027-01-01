@@ -1140,6 +1140,7 @@ public partial class MainWindow : Window
                 dh.MuteToggled += id => { controller.ToggleColumnMute(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.ListenToggled += id => { controller.ToggleListenDestination(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.ReselectRequested += id => { controller.OpenReselectDestinationOverlay(id); ApplySnapshot(controller.GetSnapshot()); };
+                dh.RewaitRequested += id => { controller.RewaitDestination(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.ClearMonitorRequested += id => { controller.ClearMonitorDevice(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.RemoveRequested += id => { controller.RemoveDestination(id); ApplySnapshot(controller.GetSnapshot()); };
                 dh.RenameCommitted += (id, name) => { controller.RenameDestination(id, name); ApplySnapshot(controller.GetSnapshot()); };
@@ -2365,7 +2366,7 @@ public partial class MainWindow : Window
                 old.RuntimeState is not (CaptureState.Lost or CaptureState.Failed) &&
                 d.RuntimeState is CaptureState.Lost or CaptureState.Failed)
             {
-                lossMessages.Add($"{d.Name}は{d.StatusText ?? "利用できなくなりました"}");
+                lossMessages.Add(d.ReceiverEndedNotice ?? $"{d.Name}は{d.StatusText ?? "利用できなくなりました"}");
             }
         }
         if (!prev.HasUnconfirmedInputs && snap.HasUnconfirmedInputs)
@@ -2402,7 +2403,10 @@ public partial class MainWindow : Window
         if (!hadParentChild && hasParentChild)
             politeMessages.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
 
-        if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice)
+        // 録音終了は上の緊急通知で一度だけ読む。別の終了列の案内に戻ったときも再読しない。
+        if (!string.IsNullOrEmpty(snap.Notice) &&
+            (snap.Notice != prev.Notice || snap.NoticeVersion != prev.NoticeVersion) &&
+            !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice))
             politeMessages.Add(snap.Notice);
         else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
             politeMessages.Add($"{snap.UndoText}。元に戻すことができます。");

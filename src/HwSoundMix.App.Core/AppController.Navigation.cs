@@ -1255,7 +1255,9 @@ public sealed partial class AppController
                 needsReselect,
                 canListen,
                 d.Kind == DestinationKind.Ear ? null : (canListen ? null : listenReason),
-                d.RuntimeState == CaptureState.Starting ? d.WaitReason : OutputWaitReason.None));
+                d.RuntimeState == CaptureState.Starting ? d.WaitReason : OutputWaitReason.None,
+                d.ReceiverEnded,
+                CanRewaitLocked(d)));
         }
 
         var cellSnaps = new Dictionary<(int, int), CellSnapshot>(cells.Count);
@@ -1379,11 +1381,30 @@ public sealed partial class AppController
             CanOpenSettings: !overlayOpen && mode != AppMode.Error,
             presetName,
             [.. presetNames],
-            powerNotificationBlocked ? (powerNotificationError ?? notice) : notice,
+            BuildNoticeLocked(destSnaps),
             overlaySnap,
             focus,
             CanStartPreview: CanStartPreviewLocked,
-            HasUnconfirmedInputs: HasUnconfirmedInputsLocked);
+            HasUnconfirmedInputs: HasUnconfirmedInputsLocked,
+            // 電源通知の登録失敗を表示している間、背後の通知更新で同じ失敗を再読しない。
+            NoticeVersion: powerNotificationBlocked && powerNotificationError is not null ? 0 : noticeVersion);
+    }
+
+    private string? BuildNoticeLocked(List<DestinationSnapshot> columns)
+    {
+        if (powerNotificationBlocked)
+            return powerNotificationError ?? notice;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var d = columns[i];
+            if (d.ReceiverEnded && !endedAtNotice.Contains((d.Id, destinations[i].InstanceVersion)))
+                return d.ReceiverEndedNotice;
+        }
+        // 再接続後の機器喪失や失敗を、受付時の案内で隠さない。
+        if (notice is null && mode == AppMode.Sending && rewaitingDestinationId is int id &&
+            columns.FirstOrDefault(d => d.Id == id) is { RuntimeState: CaptureState.Stopped or CaptureState.Starting } waiting)
+            return $"{waiting.Name}：再接続待ちを受け付けました";
+        return notice;
     }
 
     private string? BuildSourceStatusText(SourceEntry s)
@@ -1422,7 +1443,7 @@ public sealed partial class AppController
             CaptureState.Starting => d.WaitReason == OutputWaitReason.WaitingForCapture
                 ? "受け手で仮想マイクを選んでください"
                 : "開始しています",
-            CaptureState.Lost => "機器がありません",
+            CaptureState.Lost => d.ReceiverEnded ? "受け手の録音が終了しました" : "機器がありません",
             CaptureState.Failed => d.Kind == DestinationKind.VirtualMic
                 ? d.ErrorCode switch
                 {

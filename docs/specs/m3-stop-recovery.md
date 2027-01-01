@@ -136,8 +136,20 @@
 
 - [音源の識別](m2-capture.md#アプリの音を開く手順)は `ProcessKey`（PIDと起動時刻）を使う。Windowsの[プロセスIDの有効期間](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers)と [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) に基づく。「相手のアプリ」の指定は自己返送の注意用で、送信先を探索する手掛かりにはしない。
 - 機器は種類と選択したIDで開く。[同名の機器でもIDは異なり、ドライバー更新でIDが変わり得る](https://learn.microsoft.com/en-us/windows/win32/coreaudio/endpoint-id-strings)。IDを分解して類似の機器を探さない。[機器の無効化エラー](https://learn.microsoft.com/en-us/windows/win32/coreaudio/recovering-from-an-invalid-device-error)や取り外しは `Lost`、それ以外の処理失敗は `Failed` とする。既定の機器、一覧の先頭、表示名で補わない。将来の仮想マイク出力は接続を失ったときや、いったん確認した録音が止まるか番号が変わったときも、その列を止め、未送信分を捨てる。
-- 失った対象のメーターを消し、対象が関係するリスニングをやめる。画面の50 msごとの監視を待たず、部品自身が音を止める。監視前に停止した場合も、同じ対象の最終状態を残す。全停止やエラー復帰を経ても、失った行・列は［選び直す］まで再登録しない。
+- 失った対象のメーターを消し、対象が関係するリスニングをやめる。画面の50 msごとの監視を待たず、部品自身が音を止める。監視前に停止した場合も、同じ対象の最終状態を残す。全停止やエラー復帰を経ても、失った行・列は［選び直す］か録音終了時の［再接続待ち］まで再登録しない。
 - [選び直し時のミュート](m3-ui.md#音源や送り先を失ったとき)を守る。送信中と仮想マイクの取り外し中は、割り当てた行か列をミュートしてから登録する。マスの設定は残す。停止中と確認中はミュートを変えず、［送信を開始］まで相手へ送らない。確認中は選び直した音を手元で確認できる。
+
+### 仮想マイクの再待機
+
+［再接続待ち］の有効表示（`CanRewait`）と `RewaitDestination` で同じ条件を使う。押した時点で `stateLock` 内で次の5項目を再確認し、すべてを満たすときだけ受け付ける。
+
+1. 割り当て済みの仮想マイクが `Lost` で、原因が `HResultCaptureEnded`（`0xA0040001`）である。
+2. アプリの終了処理中、エラー、全停止処理中、送信停止処理中ではなく、電源状態が開始を許し、重ねた画面も閉じている。
+3. `IsUnavailableLocked` が偽で、同じ機器の終了未確認や切り離し中の処理がない。
+4. 同じ種類・機器IDの旧出力が `parts` に残っていない。
+5. `IsMonitorGapExceeded` が偽で、監視に5秒以上の空白がない。
+
+列ミュートとマスの設定を保つ（案A）。同じ列の版を進め、送信中なら新しい `Part` と `TransferPermit` で次の録音を1回だけ待つ。古い許可は取り消したままにする。停止中・確認中・入力メーター中は喪失だけ解除し、接続しない。録音が再び終わったら、もう一度本人の操作を待つ。
 
 ### スリープと復帰
 

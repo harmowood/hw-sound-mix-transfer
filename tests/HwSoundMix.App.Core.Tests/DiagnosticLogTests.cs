@@ -12,9 +12,9 @@ public sealed class DiagnosticLogTests
     private readonly string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
     private string LogPath => Path.Combine(directory, "diagnostics.log");
     private static readonly FailureEvent Sample = new(DateTime.UnixEpoch, DiagnosticTarget.VirtualMic,
-        CaptureState.Lost, FailureStage.Output, VirtualMicOutput.HResultDeviceRemoved,
+        CaptureState.Lost, FailureStage.Output, VirtualMicOutput.HResultCaptureEnded,
         AppMode.Sending, VirtualMicFailureReason.CaptureLost);
-    private const string Line = "1970-01-01T00:00:00.0000000Z|VirtualMic|Lost|CaptureLost|0x80070651|Sending\n";
+    private const string Line = "1970-01-01T00:00:00.0000000Z|VirtualMic|Lost|CaptureLost|0xA0040001|Sending\n";
 
     [TestCleanup]
     public void Cleanup()
