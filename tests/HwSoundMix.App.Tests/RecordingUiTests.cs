@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -479,7 +481,7 @@ public sealed class RecordingUiTests
             button.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = routed });
     }
 
-    private static void RaiseMouse(Button button, bool down)
+    private static void RaiseMouse(Button button, bool down, StylusDevice? stylus = null)
     {
         if (down && !button.IsMouseCaptured)
         {
@@ -488,10 +490,49 @@ public sealed class RecordingUiTests
             button.ReleaseMouseCapture();
         }
         SetLeftButtonState(down);
+        bool handled = false;
         foreach (RoutedEvent routed in down
             ? new[] { Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent }
             : [Mouse.PreviewMouseUpEvent, Mouse.MouseUpEvent])
-            button.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = routed });
+        {
+            // 本物の入力と同じく、先のイベントで処理済みなら、次のイベントも処理済みで届く。
+            var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left, stylus) { RoutedEvent = routed, Handled = handled };
+            button.RaiseEvent(args);
+            handled = args.Handled;
+        }
+    }
+
+    // WPFには指やペンの装置を作る公開の方法がない。番号だけを持つ見本を作る。実際の入力は送らない。
+    private static StylusDevice FakeStylus(int id)
+    {
+        const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = typeof(StylusDevice).Assembly.GetType("System.Windows.Input.StylusWisp.WispStylusDevice", throwOnError: true)!;
+        object device = RuntimeHelpers.GetUninitializedObject(type);
+        type.GetField("_id", Any)!.SetValue(device, id);
+        var stylus = (StylusDevice)Activator.CreateInstance(typeof(StylusDevice), Any, null, [device], null)!;
+        Assert.AreEqual(id, stylus.Id);
+        return stylus;
+    }
+
+    private static void TouchDown(UIElement element, StylusDevice stylus)
+    {
+        element.RaiseEvent(new StylusDownEventArgs(stylus, 0) { RoutedEvent = Stylus.PreviewStylusDownEvent });
+        element.RaiseEvent(new StylusDownEventArgs(stylus, 0) { RoutedEvent = Stylus.StylusDownEvent });
+    }
+
+    private static void TouchUp(UIElement element, StylusDevice stylus)
+    {
+        element.RaiseEvent(new StylusEventArgs(stylus, 0) { RoutedEvent = Stylus.PreviewStylusUpEvent });
+        element.RaiseEvent(new StylusEventArgs(stylus, 0) { RoutedEvent = Stylus.StylusUpEvent });
+    }
+
+    private static void Tap(Button button, StylusDevice stylus)
+    {
+        TouchDown(button, stylus);
+        RaiseMouse(button, down: true, stylus);
+        Assert.IsTrue(button.IsPressed);
+        TouchUp(button, stylus);
+        RaiseMouse(button, down: false, stylus);
     }
 
     private static void Press(Button button, bool mouse)
@@ -565,6 +606,115 @@ public sealed class RecordingUiTests
             Release(f.StartRecord, mouse);
             Release(f.StopRecord, mouse);
             StaTestRunner.PumpDispatcher();
+        }
+    });
+
+    // 指やペンで触れてから、マウスの操作として届くまでに、ボタンが入れ替わる場合。
+    [TestMethod]
+    [DataRow(false)] // 触れている間に届く
+    [DataRow(true)] // 離した後にまとめて届く
+    public void TouchPromotedAfterButtonsSwappedDoesNothing(bool afterUp) => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        var handles = new List<LiveRecordingHandle>();
+        f.Ui.OnRecordingHandleCreated = handles.Add;
+        f.ShowOffscreen();
+        f.Start(AppMode.Sending);
+        StylusDevice finger = FakeStylus(11), other = FakeStylus(12);
+        try
+        {
+            Tap(f.StartRecord, finger);
+            Assert.IsTrue(f.S.IsRecording); // 普通のタッチでは始まる
+
+            TouchDown(f.StopRecord, finger);
+            AutoStopAndRefresh(f, handles.Single());
+            Promote(f.StartRecord);
+            Assert.HasCount(1, handles);
+            Assert.IsFalse(f.S.IsRecording);
+
+            // 逆向き。触れている間に録音が始まっていても、止めない。
+            TouchDown(f.StartRecord, finger);
+            f.Ui.StartRecording();
+            f.Refresh();
+            Promote(f.StopRecord);
+            Assert.IsTrue(f.S.IsRecording);
+            Assert.HasCount(2, handles);
+
+            // 無効なボタンに触れた操作は、後ろの画面へ届く。入れ替わったボタンを押したことにしない。
+            TouchDown((UIElement)f.StopRecord.Parent, finger);
+            AutoStopAndRefresh(f, handles[1]);
+            Promote(f.StartRecord);
+            Assert.HasCount(2, handles);
+            Assert.IsFalse(f.S.IsRecording);
+
+            // 拒否した後も、同じ指、別の指、通常のマウスで操作できる。
+            Tap(f.StartRecord, finger);
+            Assert.IsTrue(f.S.IsRecording);
+            Tap(f.StopRecord, other);
+            Assert.IsFalse(f.S.IsRecording);
+            f.WaitFor(() => f.S is { IsStoppingRecording: false, CanStartRecording: true }, "録音の終了");
+            f.Refresh();
+            TouchDown(f.Window, finger); // 別の指が触れたままでも、マウスには影響しない
+            Press(f.StartRecord, mouse: true);
+            Release(f.StartRecord, mouse: true);
+            Assert.IsTrue(f.S.IsRecording);
+            Press(f.StopRecord, mouse: true);
+            Release(f.StopRecord, mouse: true);
+            Assert.IsFalse(f.S.IsRecording);
+            f.WaitFor(() => !f.S.IsStoppingRecording, "録音の終了");
+        }
+        finally
+        {
+            SetLeftButtonState(false);
+        }
+
+        void Promote(Button shown)
+        {
+            if (afterUp) TouchUp(f.Window, finger);
+            RaiseMouse(shown, down: true, finger);
+            Assert.IsFalse(shown.IsPressed);
+            if (!afterUp) TouchUp(f.Window, finger);
+            RaiseMouse(shown, down: false, finger);
+            StaTestRunner.PumpDispatcher();
+        }
+    });
+
+    [TestMethod]
+    public void TouchRecordsAreForgottenOnceReleased() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.ShowOffscreen();
+        f.Start(AppMode.Sending);
+        StylusDevice finger = FakeStylus(21), other = FakeStylus(22);
+        try
+        {
+            TouchDown(f.StartRecord, finger);
+            TouchDown(f.StartRecord, other);
+            Assert.AreEqual(2, f.Window.StylusContactCountForTests);
+
+            // マウスの操作が届かなくても、離せば消える。離した直後に届く操作のため、すぐには消さない。
+            TouchUp(f.Window, finger);
+            Assert.AreEqual(2, f.Window.StylusContactCountForTests);
+            StaTestRunner.PumpDispatcher();
+            Assert.AreEqual(1, f.Window.StylusContactCountForTests);
+            RaiseMouse(f.StartRecord, down: false, other);
+            Assert.AreEqual(0, f.Window.StylusContactCountForTests);
+
+            // 消す前に同じ番号で触れ直したら、新しい方を残す。
+            TouchDown(f.StartRecord, finger);
+            TouchUp(f.StartRecord, finger);
+            TouchDown(f.Window, finger);
+            StaTestRunner.PumpDispatcher();
+            Assert.AreEqual(1, f.Window.StylusContactCountForTests);
+            RaiseMouse(f.StartRecord, down: true, finger);
+            Assert.IsFalse(f.StartRecord.IsPressed);
+            RaiseMouse(f.StartRecord, down: false, finger);
+            Assert.IsFalse(f.S.IsRecording);
+            Assert.AreEqual(0, f.Window.StylusContactCountForTests);
+        }
+        finally
+        {
+            SetLeftButtonState(false);
         }
     });
 

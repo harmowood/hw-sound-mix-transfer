@@ -420,6 +420,7 @@ public partial class MainWindow : Window
         StartSendButton.GotKeyboardFocus += (_, _) => StartSendButton.BringIntoView();
         StartRecordButton.GotKeyboardFocus += (_, _) => StartRecordButton.BringIntoView();
         StopRecordButton.GotKeyboardFocus += (_, _) => StopRecordButton.BringIntoView();
+        InitializeRecordTouchGuard();
     }
 
     private void InitializeStaticButtonVisuals()

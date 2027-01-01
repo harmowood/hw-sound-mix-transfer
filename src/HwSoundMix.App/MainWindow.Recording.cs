@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Theme;
 using HwSoundMix.Capture;
@@ -152,6 +153,49 @@ public partial class MainWindow
             return "取得中の音源がないため、録音を始められません。";
         return "前の録音の終了を確認できるまで、録音を始められません。解消しない場合は、アプリを開き直してください。";
     }
+
+    private sealed record StylusContact(Button? RecordButton);
+
+    // 画面に触れている指とペンが、どちらの録音ボタンから始まったか。
+    private readonly Dictionary<int, StylusContact> stylusContacts = [];
+
+    // 指とペンの操作は、後からマウスの操作として届く。その間に録音ボタンが入れ替わっていたら、押したことにしない。
+    private void InitializeRecordTouchGuard()
+    {
+        // 無効なボタンに触れた場合はボタンへ届かないので、まず画面全体で「録音ボタン以外」と記録する。
+        AddHandler(PreviewStylusDownEvent,
+            new StylusDownEventHandler((_, e) => stylusContacts[e.StylusDevice.Id] = new StylusContact(null)), handledEventsToo: true);
+        foreach (Button button in new[] { StartRecordButton, StopRecordButton })
+        {
+            button.AddHandler(PreviewStylusDownEvent,
+                new StylusDownEventHandler((_, e) => stylusContacts[e.StylusDevice.Id] = new StylusContact(button)), handledEventsToo: true);
+            button.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                if (e.StylusDevice is { } stylus &&
+                    stylusContacts.TryGetValue(stylus.Id, out StylusContact? contact) && contact.RecordButton != button)
+                    e.Handled = true;
+            };
+        }
+
+        AddHandler(PreviewStylusUpEvent, new StylusEventHandler((_, e) =>
+        {
+            // 離した後にマウスの操作が届くことがあるので、届き終えてから消す。同じ番号の次の操作は消さない。
+            int id = e.StylusDevice.Id;
+            if (stylusContacts.TryGetValue(id, out StylusContact? contact))
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (stylusContacts.TryGetValue(id, out StylusContact? current) && ReferenceEquals(current, contact))
+                        stylusContacts.Remove(id);
+                });
+        }), handledEventsToo: true);
+        AddHandler(PreviewMouseUpEvent, new MouseButtonEventHandler((_, e) =>
+        {
+            if (e.ChangedButton == MouseButton.Left && e.StylusDevice is { } stylus)
+                stylusContacts.Remove(stylus.Id);
+        }), handledEventsToo: true);
+    }
+
+    internal int StylusContactCountForTests => stylusContacts.Count;
 
     private void OnStartRecordClick(object sender, RoutedEventArgs e)
     {
