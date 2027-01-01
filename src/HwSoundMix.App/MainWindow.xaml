@@ -98,6 +98,20 @@
                                     ToolTip="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。"
                                     a:AutomationProperties.Name="モニター出力で確認"
                                     a:AutomationProperties.HelpText="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。" />
+                            <Button x:Name="StartRecordButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    Click="OnStartRecordClick"
+                                    Visibility="Collapsed"
+                                    Margin="0,0,8,0"
+                                    ToolTipService.ShowOnDisabled="True"
+                                    a:AutomationProperties.Name="録音を開始" />
+                            <Button x:Name="StopRecordButton"
+                                    Style="{DynamicResource HeaderButtonStyle}"
+                                    Click="OnStopRecordClick"
+                                    Visibility="Collapsed"
+                                    Margin="0,0,8,0"
+                                    ToolTipService.ShowOnDisabled="True"
+                                    a:AutomationProperties.Name="録音を停止" />
                             <Button x:Name="StartSendButton"
                                     Style="{DynamicResource PrimaryButtonStyle}"
                                     Click="OnStartSendClick"
@@ -152,6 +166,28 @@
                                        TextWrapping="Wrap"
                                        VerticalAlignment="Center" />
                         </Grid>
+
+                        <!-- Recording state, independent of the main status text -->
+                        <Border x:Name="RecordingStatusBadge"
+                                Visibility="Collapsed"
+                                Background="{DynamicResource HeadBrush}"
+                                BorderBrush="{DynamicResource EdgeBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="8,2,10,2"
+                                Margin="0,3,16,3"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <ContentPresenter x:Name="RecordingStatusIconHost"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,6,0" />
+                                <TextBlock x:Name="RecordingStatusText"
+                                           FontSize="{DynamicResource FontBody}"
+                                           FontWeight="Bold"
+                                           Foreground="{DynamicResource InkBrush}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
 
                         <Border x:Name="StatusPresetDivider"
                                 Width="1"

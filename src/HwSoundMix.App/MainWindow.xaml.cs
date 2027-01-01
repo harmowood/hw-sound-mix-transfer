@@ -166,7 +166,8 @@ public partial class MainWindow : Window
         IAppSettingsStore? settingsStore = null,
         ThemePreference? initialThemePreference = null,
         ISystemThemeReader? systemThemeReader = null,
-        ISystemSettingsLauncher? systemSettingsLauncher = null)
+        ISystemSettingsLauncher? systemSettingsLauncher = null,
+        IFolderPicker? folderPicker = null)
     {
         this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
         this.isDemoMode = isDemoMode;
@@ -176,7 +177,11 @@ public partial class MainWindow : Window
         settingsSaveQueue = new AppSettingsSaveQueue(this.settingsStore, OnSettingsSaveCompleted);
         this.systemThemeReader = systemThemeReader ?? WindowsSystemThemeReader.Instance;
         this.systemSettingsLauncher = systemSettingsLauncher ?? WindowsSystemSettingsLauncher.Instance;
-        currentThemePreference = initialThemePreference ?? this.settingsStore.Load().Theme;
+        // 見本モードでは、渡されない限りフォルダを選ばせない。利用者のフォルダへ書かないため。
+        this.folderPicker = folderPicker ?? (isDemoMode ? null : WindowsFolderPicker.Instance);
+        AppSettingsData loaded = this.settingsStore.Load();
+        currentThemePreference = initialThemePreference ?? loaded.Theme;
+        this.controller.SetRecordingDirectory(loaded.RecordingDirectory);
         lastKnownSystemHighContrast = this.systemThemeReader.IsHighContrast;
         lastAppliedTextScale = this.systemThemeReader.TextScaleFactor;
         powerBridge = new PowerNotificationBridge(
@@ -281,7 +286,7 @@ public partial class MainWindow : Window
         }
 
         // Save off the UI and audio threads so slow disk I/O never delays StopAll/Ctrl+Shift+S/StopSend.
-        latestThemeSaveGeneration = settingsSaveQueue.Enqueue(new AppSettingsData(preference));
+        SaveSettings();
     }
 
     internal bool WaitForSettingsSave(TimeSpan timeout) => settingsSaveQueue.WaitForIdle(timeout);
@@ -301,6 +306,7 @@ public partial class MainWindow : Window
 
         if (succeeded)
         {
+            recordingFolderSavePending = false;
             if (themeSaveErrorNotice is not null)
             {
                 themeSaveErrorNotice = null;
@@ -312,7 +318,9 @@ public partial class MainWindow : Window
         else
         {
             // Keep the chosen display mode active, and notify without exposing any file path or exception details.
-            themeSaveErrorNotice = "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
+            themeSaveErrorNotice = recordingFolderSavePending
+                ? "設定を保存できませんでした。次回起動時は元の設定に戻ることがあります。"
+                : "表示モードを保存できませんでした。次回起動時は元の設定に戻ることがあります。";
             UpdateSettingsThemeControlsInPlace();
             if (lastSnapshot is not null)
                 UpdateFooter(lastSnapshot, lastSnapshot);
@@ -410,12 +418,16 @@ public partial class MainWindow : Window
         PreviewMeterButton.GotKeyboardFocus += (_, _) => PreviewMeterButton.BringIntoView();
         StartCheckButton.GotKeyboardFocus += (_, _) => StartCheckButton.BringIntoView();
         StartSendButton.GotKeyboardFocus += (_, _) => StartSendButton.BringIntoView();
+        StartRecordButton.GotKeyboardFocus += (_, _) => StartRecordButton.BringIntoView();
+        StopRecordButton.GotKeyboardFocus += (_, _) => StopRecordButton.BringIntoView();
+        InitializeRecordTouchGuard();
     }
 
     private void InitializeStaticButtonVisuals()
     {
         SetIconButtonContent(StopAllButton, Icons.StopSquare, "すべて停止", filled: true);
         SetIconButtonContent(StopSendButton, Icons.StopSquare, "送信を停止", filled: true);
+        SetIconButtonContent(StartRecordButton, Icons.RecordDot, "録音を開始", filled: true);
         SetIconButtonContent(StartSendButton, Icons.PlayTriangle, "送信を開始", filled: true);
         SetIconButtonContent(StartCheckButton, Icons.Headphones, "モニター出力で確認", filled: false);
         AutomationProperties.SetName(StartCheckButton, "モニター出力で確認");
@@ -518,15 +530,18 @@ public partial class MainWindow : Window
 
         StatusBadgePanel.MaxWidth = double.PositiveInfinity;
         double statusWidth = MeasureWidth(StatusBadgePanel);
+        double recordingBadgeWidth = MeasureWidth(RecordingStatusBadge);
         double statusDividerWidth = MeasureWidth(StatusPresetDivider);
         double presetGroupWidth = MeasureWidth(PresetPickerGroup);
         double saveBtnWidth = MeasureWidth(PresetSaveMenuButton);
-        double leftNaturalWidth = statusWidth + statusDividerWidth + presetGroupWidth + saveBtnWidth;
+        double leftNaturalWidth = statusWidth + recordingBadgeWidth + statusDividerWidth + presetGroupWidth + saveBtnWidth;
 
         double modeActionsWidth =
             MeasureWidth(SettingsButton) +
             MeasureWidth(PreviewMeterButton) +
             MeasureWidth(StartCheckButton) +
+            MeasureWidth(StartRecordButton) +
+            MeasureWidth(StopRecordButton) +
             MeasureWidth(StartSendButton);
 
         double stopOnlyWidth =
@@ -544,7 +559,7 @@ public partial class MainWindow : Window
         if (shouldWrap != modeActionsInWrapPanel)
         {
             modeActionsInWrapPanel = shouldWrap;
-            Button[] buttons = [SettingsButton, PreviewMeterButton, StartCheckButton, StartSendButton];
+            Button[] buttons = [SettingsButton, PreviewMeterButton, StartCheckButton, StartRecordButton, StopRecordButton, StartSendButton];
 
             if (shouldWrap)
             {
@@ -571,6 +586,7 @@ public partial class MainWindow : Window
         double minButtonWidth = Math.Max(
             Math.Max(MeasureWidth(SettingsButton), MeasureWidth(PreviewMeterButton)),
             Math.Max(Math.Max(MeasureWidth(StartCheckButton), MeasureWidth(StartSendButton)), 160.0 * textScale));
+        minButtonWidth = Math.Max(minButtonWidth, Math.Max(Math.Max(MeasureWidth(StartRecordButton), MeasureWidth(StopRecordButton)), recordingBadgeWidth));
         double minSingleControlWidth = Math.Max(minButtonWidth, Math.Min(statusWidth, usableWidth));
 
         double remainingLeftWidth = usableWidth - stopOnlyWidth - safetyGap;
@@ -719,6 +735,7 @@ public partial class MainWindow : Window
         SyncRowAndHeaderHeights();
         UpdateFooter(snap, prev);
         bool overlayRebuilt = UpdateOverlay(snap, prev);
+        UpdateRecordingSettingsInPlace(snap);
         AnnounceImportantTransitions(snap, prev);
 
         // Remember valid table focus for single-stop Tab re-entry.
@@ -894,7 +911,9 @@ public partial class MainWindow : Window
             prev.StatusText != snap.StatusText ||
             prev.IsStarting != snap.IsStarting ||
             prev.IsStopping != snap.IsStopping ||
-            prev.IsStoppingSend != snap.IsStoppingSend;
+            prev.IsStoppingSend != snap.IsStoppingSend ||
+            prev.IsRecording != snap.IsRecording ||
+            prev.IsStoppingRecording != snap.IsStoppingRecording;
 
         if (headerLayoutAffected)
         {
@@ -960,6 +979,7 @@ public partial class MainWindow : Window
         StopSendButton.ToolTip = stopSendDescription;
         AutomationProperties.SetHelpText(StopSendButton, stopSendDescription);
 
+        UpdateRecordingHeader(snap, overlayBlocking);
         StopAllButton.IsEnabled = snap.CanStopAll;
 
         if (headerLayoutAffected)
@@ -1424,6 +1444,7 @@ public partial class MainWindow : Window
                 overlayEarOverlapErrorText = null;
                 overlayPreviewNoticeBanner = null;
                 overlayPreviewNoticeText = null;
+                ForgetRecordingSettingsControls();
                 lastRenderedOverlay = null;
                 volumeMixerLaunchErrorNotice = null;
                 UpdateVolumeMixerLaunchErrorUi();
@@ -1466,6 +1487,7 @@ public partial class MainWindow : Window
         overlayEarOverlapErrorText = null;
         overlayPreviewNoticeBanner = null;
         overlayPreviewNoticeText = null;
+        ForgetRecordingSettingsControls();
         OverlayBodyPanel.Children.Clear();
 
         DestinationSnapshot? reselectTarget = ov.Kind == OverlayKind.ReselectDestination && ov.TargetId is int tid
@@ -1717,6 +1739,7 @@ public partial class MainWindow : Window
         themeSection.Children.Add(errBanner);
 
         OverlayBodyPanel.Children.Add(themeSection);
+        AddRecordingSettingsSection();
         UpdateSettingsThemeControlsInPlace();
     }
 
@@ -2230,7 +2253,7 @@ public partial class MainWindow : Window
 
         OverlayTitleText.Text = "プリセットを別名で保存";
         OverlayRefreshButton.Visibility = Visibility.Collapsed;
-        OverlayFooterHintText.Text = "保存中も上の欄の停止ボタンは使えます。";
+        OverlayFooterHintText.Text = "［すべて停止］はいつでも、［送信を停止］は送信中に使えます。";
         OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
 
         var body = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };
@@ -2381,6 +2404,8 @@ public partial class MainWindow : Window
         string currentDisplayStatus = FormatDisplayStatusText(snap.StatusText);
         if (currentDisplayStatus != prevDisplayStatus && snap.Mode != AppMode.Error)
             politeMessages.Add(currentDisplayStatus);
+        if (RecordingAnnouncement(snap, prev) is { } recordingMessage && snap.Mode != AppMode.Error)
+            politeMessages.Add(recordingMessage);
 
         var srcNames = snap.Sources.ToDictionary(s => s.Id, s => s.Name);
         var dstNames = snap.Destinations.ToDictionary(d => d.Id, d => d.Name);
@@ -2406,7 +2431,8 @@ public partial class MainWindow : Window
         // 録音終了は上の緊急通知で一度だけ読む。別の終了列の案内に戻ったときも再読しない。
         if (!string.IsNullOrEmpty(snap.Notice) &&
             (snap.Notice != prev.Notice || snap.NoticeVersion != prev.NoticeVersion) &&
-            !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice))
+            !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice) &&
+            ShouldAnnounceNotice(snap))
             politeMessages.Add(snap.Notice);
         else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))
             politeMessages.Add($"{snap.UndoText}。元に戻すことができます。");
@@ -2991,6 +3017,11 @@ public partial class MainWindow : Window
         bool isRepeat = false,
         Key imeProcessedKey = Key.None)
     {
+        // 録音の開始や終了で選択中の場所が移っても、押し続けたキーで移った先のボタンを押さない。
+        if (isRepeat && key is Key.Enter or Key.Space && actualFocusedElement is Button button &&
+            (button == StartRecordButton || button == StopRecordButton || button == StopSendButton || button == StopAllButton))
+            return true;
+
         AppSnapshot snap = controller.GetSnapshot();
         FocusedUiTarget actualFocus = ResolveActualFocusTarget(actualFocusedElement);
 
@@ -3053,9 +3084,10 @@ public partial class MainWindow : Window
                 {
                     MoveSaveAsOverlayTab(reverse: action.Shift);
                 }
-                else if (overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true })
+                else if (overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true } ||
+                    overlayPickRecordingFolderButton is { IsEnabled: true })
                 {
-                    MoveOverlayTabWithVolumeMixer(reverse: action.Shift, snap, actualFocusedElement);
+                    MoveOverlayTabWithWindowButtons(reverse: action.Shift, snap, actualFocusedElement);
                 }
                 else
                 {
@@ -3174,11 +3206,21 @@ public partial class MainWindow : Window
         ring[next].Focus();
     }
 
-    private void MoveOverlayTabWithVolumeMixer(bool reverse, AppSnapshot snap, object? actualFocusedElement)
+    // コントローラーが知らない画面側のボタンも含めて、Tabで一巡する。
+    private void MoveOverlayTabWithWindowButtons(bool reverse, AppSnapshot snap, object? actualFocusedElement)
     {
         var ring = new List<(UIElement Element, FocusTarget? Target)>();
         if (OverlayRefreshButton.Visibility == Visibility.Visible && OverlayRefreshButton.IsEnabled)
             ring.Add((OverlayRefreshButton, new FocusTarget(FocusArea.OverlayRefreshButton)));
+
+        if (overlayAutoReduceButton is not null)
+            ring.Add((overlayAutoReduceButton, new FocusTarget(FocusArea.OverlayAutoReduceToggle)));
+        if (overlayThemeButtons.TryGetValue(currentThemePreference, out RadioButton? themeButton))
+            ring.Add((themeButton, new FocusTarget(FocusArea.OverlayThemeGroup)));
+        if (overlayPickRecordingFolderButton is { IsEnabled: true })
+            ring.Add((overlayPickRecordingFolderButton, null));
+        if (overlayClearRecordingFolderButton is { IsEnabled: true })
+            ring.Add((overlayClearRecordingFolderButton, null));
 
         foreach (OverlayCandidateSnapshot c in snap.Overlay.Candidates)
         {
@@ -3362,6 +3404,8 @@ public partial class MainWindow : Window
             SettingsButton,
             PreviewMeterButton,
             StartCheckButton,
+            StartRecordButton,
+            StopRecordButton,
             StartSendButton,
             StopSendButton,
             StopAllButton
@@ -3466,6 +3510,13 @@ public partial class MainWindow : Window
         if (snap.Overlay.IsOpen &&
             overlayOpenVolumeMixerButton is { Visibility: Visibility.Visible, IsEnabled: true, Focusable: true } &&
             ReferenceEquals(currentFocused, overlayOpenVolumeMixerButton))
+        {
+            return;
+        }
+
+        if (snap.Overlay.IsOpen && currentFocused is Button { IsEnabled: true } focusedButton &&
+            (ReferenceEquals(focusedButton, overlayPickRecordingFolderButton) ||
+                ReferenceEquals(focusedButton, overlayClearRecordingFolderButton)))
         {
             return;
         }

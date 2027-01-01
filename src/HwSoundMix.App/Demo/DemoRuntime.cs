@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO;
+using System.Windows;
 using HwSoundMix.App.Core;
 using HwSoundMix.Capture;
 using HwSoundMix.Mixing;
@@ -28,6 +29,7 @@ internal sealed class DemoRuntime : IDisposable
     public DemoSourceCatalog SourceCatalog => sourceCatalog;
     public DemoDestinationCatalog DestinationCatalog => destinationCatalog;
     public IAppSettingsStore SettingsStore => settingsStore;
+    public IFolderPicker FolderPicker { get; }
     public string TempRootDirForTests => tempRootDir;
 
     public DemoRuntime(bool populateMockLayout = true, bool autoFeedAudio = true)
@@ -39,6 +41,8 @@ internal sealed class DemoRuntime : IDisposable
         destinationCatalog = new DemoDestinationCatalog();
         presetStore = new LocalFilePresetStore(Path.Combine(tempRootDir, "presets"));
         settingsStore = new LocalFileAppSettingsStore(Path.Combine(tempRootDir, "settings.json"));
+
+        FolderPicker = new DemoFolderPicker(Path.Combine(tempRootDir, "recordings"));
 
         Controller = new AppController(
             captureFactory,
@@ -133,6 +137,12 @@ internal sealed class DemoRuntime : IDisposable
             // Ignore temp cleanup failure.
         }
     }
+}
+
+// 見本の録音は、終了時に消える一時フォルダへ書く。利用者のフォルダは開かない。
+internal sealed class DemoFolderPicker(string folder) : IFolderPicker
+{
+    public string? PickFolder(Window owner, string? initialDirectory) => Directory.CreateDirectory(folder).FullName;
 }
 
 internal sealed class DemoCaptureHandle : ICaptureHandle

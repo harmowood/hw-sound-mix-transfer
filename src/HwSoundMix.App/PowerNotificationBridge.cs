@@ -56,6 +56,9 @@ internal sealed class PowerNotificationBridge : IDisposable
     public bool IsRegistered => registrationHandle != nint.Zero;
     public bool IsHookAttached => hookAttached;
 
+    /// <summary>破棄はアプリの終了開始を兼ねる。どの終了の経路でも、音を止める前に破棄する。</summary>
+    public bool IsShuttingDown => disposed;
+
     public bool Attach(nint windowHandle, HwndSource? source)
     {
         if (disposed || windowHandle == nint.Zero)
