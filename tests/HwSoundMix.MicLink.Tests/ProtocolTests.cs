@@ -168,8 +168,8 @@ public sealed class ProtocolTests
         };
         using var output = new StringWriter();
         Assert.AreEqual(1, CliProgram.Run(["--json", "--delay", "0"], _ => mic.Sender, output));
-        Assert.AreEqual($$"""{"schema":1,"result":"error","error":"{{error}}","sentFrames":4800,"silenceFrames":0,"overrunFrames":0}""" +
-            output.NewLine, output.ToString());
+        CliTests.AssertEmptyStatistics(output, error, 4800);
+        Assert.DoesNotContain("private-path", output.ToString());
         Assert.IsTrue(mic.Closed);
         Assert.AreEqual(1, mic.Writes);
     }

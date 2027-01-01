@@ -5,7 +5,72 @@ using HwSoundMix.TestTone;
 namespace HwSoundMix.MicLink;
 
 public sealed record SendResult(int ExitCode, string? Error, int SentFrames = 0,
-    ulong SilenceFrames = 0, ulong OverrunFrames = 0);
+    ulong SilenceFrames = 0, ulong OverrunFrames = 0)
+{
+    public OverrunStatistics Overrun { get; init; } = new();
+
+    // 診断用の時計や明細は送信結果の同一性に含めない。
+    public bool Equals(SendResult? other) => other is not null &&
+        (ExitCode, Error, SentFrames, SilenceFrames, OverrunFrames) ==
+        (other.ExitCode, other.Error, other.SentFrames, other.SilenceFrames, other.OverrunFrames);
+
+    public override int GetHashCode() => HashCode.Combine(ExitCode, Error, SentFrames, SilenceFrames, OverrunFrames);
+}
+
+public sealed record OverrunObservation(long AtMs, ulong Frames, long PollGapMs, UInt128 ProgressFrames, string Operation);
+
+public sealed class OverrunStatistics
+{
+    private const int ItemLimit = 64;
+    private readonly List<OverrunObservation> items = new(ItemLimit);
+    private readonly Queue<(long Time, ulong Frames)> window = new();
+    private ulong burst;
+    private long start, previousTime;
+    private MicStatus previous;
+
+    public int Events { get; private set; }
+    public ulong MaxEventFrames { get; private set; }
+    public ulong MaxBurstFrames { get; private set; }
+    public long? FirstMs { get; private set; }
+    public long? LastMs { get; private set; }
+    public DateTime? StartedUtc { get; private set; }
+    public bool Truncated => Events > ItemLimit;
+    public IReadOnlyList<OverrunObservation> Items => items;
+
+    internal void Observe(MicStatus status, MicLinkOperation operation, long now)
+    {
+        if (StartedUtc is null)
+        {
+            start = now;
+            StartedUtc = DateTime.UtcNow;
+        }
+        else if (status.Overrun > previous.Overrun)
+        {
+            long time = now - start;
+            ulong frames = status.Overrun - previous.Overrun;
+            Events++;
+            FirstMs ??= time;
+            LastMs = time;
+            MaxEventFrames = Math.Max(MaxEventFrames, frames);
+
+            // 明細の上限と独立して、(time - 100, time] の合計を更新する。
+            while (window.TryPeek(out var oldest) && oldest.Time <= time - 100)
+                burst -= window.Dequeue().Frames;
+            window.Enqueue((time, frames));
+            burst += frames;
+            MaxBurstFrames = Math.Max(MaxBurstFrames, burst);
+
+            if (!Truncated)
+            {
+                UInt128 progress = (UInt128)(status.Consumed - previous.Consumed) + (status.Silence - previous.Silence);
+                items.Add(new(time, frames, now - previousTime, progress,
+                    operation == MicLinkOperation.Status ? "status" : "write"));
+            }
+        }
+        previous = status;
+        previousTime = now;
+    }
+}
 
 internal interface ISendClock
 {
@@ -81,7 +146,8 @@ public sealed class MicSender
                 };
         }
 
-        return new(error is null ? 0 : connected ? 1 : 3, error, session.Sent, session.Silence, session.Overrun);
+        return new(error is null ? 0 : connected ? 1 : 3, error, session.Sent, session.Silence, session.Overrun)
+        { Overrun = session.Statistics };
     }
 
     private sealed class Session(ISendClock clock, CancellationToken token)
@@ -94,6 +160,7 @@ public sealed class MicSender
         private long? stalledSince;
         private MicStatusTracker tracker;
 
+        public OverrunStatistics Statistics { get; } = new();
         public int Sent { get; private set; }
         public ulong Silence { get; private set; }
         public ulong Overrun { get; private set; }
@@ -172,6 +239,7 @@ public sealed class MicSender
                 if (!draining)
                     Silence = status.Silence - baseline.Silence;
                 Overrun = status.Overrun - baseline.Overrun;
+                Statistics.Observe(status, operation, clock.NowMs);
             }
 
             token.ThrowIfCancellationRequested();
@@ -179,8 +247,6 @@ public sealed class MicSender
                 return "INTERRUPTED";
             if (Silence > 0)
                 return "UNDERRUN";
-            if (Overrun > 0)
-                return "OVERRUN";
 
             if (Sent < total)
             {
@@ -206,7 +272,7 @@ public sealed class MicSender
                 if (Observe(status, MicLinkOperation.Status) is string error)
                     return error;
             }
-            return null;
+            return Overrun > 0 ? "OVERRUN" : null;
         }
     }
 }
