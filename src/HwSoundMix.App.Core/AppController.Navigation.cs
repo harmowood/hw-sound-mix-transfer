@@ -1386,7 +1386,8 @@ public sealed partial class AppController
             focus,
             CanStartPreview: CanStartPreviewLocked,
             HasUnconfirmedInputs: HasUnconfirmedInputsLocked,
-            NoticeVersion: noticeVersion);
+            // 電源通知の登録失敗を表示している間、背後の通知更新で同じ失敗を再読しない。
+            NoticeVersion: powerNotificationBlocked && powerNotificationError is not null ? 0 : noticeVersion);
     }
 
     private string? BuildNoticeLocked(List<DestinationSnapshot> columns)

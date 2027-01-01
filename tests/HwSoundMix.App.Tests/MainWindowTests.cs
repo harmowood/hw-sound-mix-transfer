@@ -204,6 +204,14 @@ public sealed class MainWindowTests
                 CheckNotice(FailSave, failure);
                 CheckNotice(() => Assert.IsTrue(ui.ReselectSourceToMicrophone(row,
                     new Microphone("m2", "別のマイク")).Succeeded), "ミュートを解除すると送信します");
+
+                const string powerFailure = "電源通知を登録できませんでした。";
+                CheckNotice(() => ui.SetPowerNotificationRegistrationFailed(powerFailure), powerFailure);
+                int count = win.PoliteAnnouncementCountForTests;
+                FailSave();
+                win.ForceApplySnapshotForTests();
+                Assert.AreEqual(powerFailure, win.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(count, win.PoliteAnnouncementCountForTests);
             }
             finally { win.Close(); }
         });
