@@ -8,6 +8,7 @@
       "src\\HwSoundMix.MicLink\\HwSoundMix.MicLink.csproj",
       "src\\HwSoundMix.MicSend.Cli\\HwSoundMix.MicSend.Cli.csproj",
       "src\\HwSoundMix.Mixing\\HwSoundMix.Mixing.csproj",
+      "src\\HwSoundMix.Recording\\HwSoundMix.Recording.csproj",
       "src\\HwSoundMix.TestTone\\HwSoundMix.TestTone.csproj",
       "src\\HwSoundMix.TestTone.Cli\\HwSoundMix.TestTone.Cli.csproj",
       "tests\\HwSoundMix.App.Core.Tests\\HwSoundMix.App.Core.Tests.csproj",
@@ -22,6 +23,7 @@
       "tests\\HwSoundMix.M4.Acceptance.Tests\\HwSoundMix.M4.Acceptance.Tests.csproj",
       "tests\\HwSoundMix.MicLink.Tests\\HwSoundMix.MicLink.Tests.csproj",
       "tests\\HwSoundMix.Mixing.Tests\\HwSoundMix.Mixing.Tests.csproj",
+      "tests\\HwSoundMix.Recording.Tests\\HwSoundMix.Recording.Tests.csproj",
       "tests\\HwSoundMix.TestTone.Tests\\HwSoundMix.TestTone.Tests.csproj"
     ]
   }
