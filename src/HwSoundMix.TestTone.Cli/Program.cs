@@ -11,6 +11,8 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter output, TextWriter error)
     {
+        if (args is ["check-recording", ..])
+            return CheckRecording(args, output, error);
         if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
             return Generate(destination, overwrite, error);
         if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json, out int repeat))
@@ -18,7 +20,57 @@ internal static class Program
 
         error.WriteLine("hwtone generate --out <file> [--force]");
         error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--repeat <1-30>] [--json] (WAV <= 120 s)");
+        error.WriteLine("hwtone check-recording <session-dir> [--sync-freq <Hz>] [--sync-ms <ms>] " +
+            "[--max-drift-samples <N>] [--exclude-track <filename> --exclude-freq <Hz>] [--max-leak-db <dB>] [--json]");
         return 2;
+    }
+
+    private static int CheckRecording(string[] args, TextWriter output, TextWriter error)
+    {
+        bool json = args.Contains("--json");
+        try
+        {
+            if (args.Length < 2 || !IsFile(args[1])) throw new ArgumentException();
+            var options = new RecordingCheckOptions();
+            var seen = new HashSet<string>();
+            for (int i = 2; i < args.Length; i++)
+            {
+                string key = args[i];
+                if (!seen.Add(key)) throw new ArgumentException();
+                if (key == "--json") continue;
+                if (++i == args.Length) throw new ArgumentException();
+                string value = args[i];
+                double Number() => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
+                options = key switch
+                {
+                    "--sync-freq" => options with { SyncFreq = Number() },
+                    "--sync-ms" => options with { SyncMs = int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture) },
+                    "--max-drift-samples" => options with { MaxDriftSamples = long.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture) },
+                    "--exclude-freq" => options with { ExcludeFreq = Number() },
+                    "--exclude-track" => options with { ExcludeTrack = value },
+                    "--max-leak-db" => options with { MaxLeakDb = Number() },
+                    _ => throw new ArgumentException()
+                };
+            }
+            RecordingReport report = RecordingCheck.Analyze(args[1], options);
+            if (json) output.WriteLine(JsonSerializer.Serialize(report, JsonOptions));
+            else
+            {
+                output.WriteLine($"{report.Result} totalSamples={report.TotalSamples} skippedBlocks={report.SkippedBlocks} " +
+                    $"referenceTrack={report.ReferenceTrack ?? "none"} maxDriftSamples={report.MaxDriftSamples} " +
+                    $"maxDriftMs={report.MaxDriftMs} excludedSourceDbfs={report.ExcludedSourceDbfs} sumLeakDbfs={report.SumLeakDbfs}");
+                foreach (var track in report.Tracks)
+                    output.WriteLine($"{track.File} startSample={track.StartSample} endSample={track.EndSample} startDriftSamples={track.StartDriftSamples} startDriftMs={track.StartDriftMs} endDriftSamples={track.EndDriftSamples} endDriftMs={track.EndDriftMs} maxDriftSamples={track.MaxDriftSamples} maxDriftMs={track.MaxDriftMs} totalSamples={track.TotalSamples} leakDbfs={track.LeakDbfs}");
+                foreach (string code in report.Codes) output.WriteLine(code);
+            }
+            return report.Result == "pass" ? 0 : 1;
+        }
+        catch (Exception ex) when (IsFileError(ex) || ex is InvalidDataException or JsonException or FormatException or OverflowException)
+        {
+            if (json) output.WriteLine("""{"schema":1,"result":"error","codes":["INVALID_INPUT"]}""");
+            else error.WriteLine("Invalid check-recording options or incomplete/invalid recording session.");
+            return 2;
+        }
     }
 
     private static bool ParseGenerateOptions(ReadOnlySpan<string> args, out string path, out bool overwrite)
