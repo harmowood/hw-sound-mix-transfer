@@ -20,6 +20,8 @@ internal static class Program
 
         error.WriteLine("hwtone generate --out <file> [--force]");
         error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--repeat <1-30>] [--json] (WAV <= 120 s)");
+        error.WriteLine("hwtone check-recording <session-dir> [--sync-freq <Hz>] [--sync-ms <ms>] " +
+            "[--max-drift-samples <N>] [--exclude-track <filename> --exclude-freq <Hz>] [--max-leak-db <dB>] [--json]");
         return 2;
     }
 
@@ -54,7 +56,9 @@ internal static class Program
             if (json) output.WriteLine(JsonSerializer.Serialize(report, JsonOptions));
             else
             {
-                output.WriteLine($"{report.Result} totalSamples={report.TotalSamples} skippedBlocks={report.SkippedBlocks} maxDriftSamples={report.MaxDriftSamples} maxDriftMs={report.MaxDriftMs} sumLeakDbfs={report.SumLeakDbfs}");
+                output.WriteLine($"{report.Result} totalSamples={report.TotalSamples} skippedBlocks={report.SkippedBlocks} " +
+                    $"referenceTrack={report.ReferenceTrack ?? "none"} maxDriftSamples={report.MaxDriftSamples} " +
+                    $"maxDriftMs={report.MaxDriftMs} excludedSourceDbfs={report.ExcludedSourceDbfs} sumLeakDbfs={report.SumLeakDbfs}");
                 foreach (var track in report.Tracks)
                     output.WriteLine($"{track.File} startSample={track.StartSample} endSample={track.EndSample} startDriftSamples={track.StartDriftSamples} startDriftMs={track.StartDriftMs} endDriftSamples={track.EndDriftSamples} endDriftMs={track.EndDriftMs} maxDriftSamples={track.MaxDriftSamples} maxDriftMs={track.MaxDriftMs} totalSamples={track.TotalSamples} leakDbfs={track.LeakDbfs}");
                 foreach (string code in report.Codes) output.WriteLine(code);

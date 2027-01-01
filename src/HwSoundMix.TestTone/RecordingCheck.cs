@@ -18,7 +18,8 @@ public sealed record TrackMeasurement(string File, long TotalSamples, long? Star
 }
 
 public sealed record RecordingReport(string Result, long TotalSamples, long SkippedBlocks,
-    long? MaxDriftSamples, double? SumLeakDbfs, TrackMeasurement[] Tracks, string[] Codes)
+    long? MaxDriftSamples, double? SumLeakDbfs, TrackMeasurement[] Tracks, string[] Codes,
+    string? ReferenceTrack, double? ExcludedSourceDbfs)
 {
     public int Schema => 1;
     public int SampleRate => 48000;
@@ -57,36 +58,63 @@ public static class RecordingCheck
 
         var tracks = new TrackMeasurement[marker.Files.Length];
         var codes = new HashSet<string>();
-        Complex sum = Complex.Zero;
+        Complex[]? sum = null;
+        double? excludedSourceDbfs = null;
         for (int i = 0; i < tracks.Length; i++)
         {
             string name = marker.Files[i];
             using var stream = Open(directory, name);
             CheckHeader(stream, samples);
-            bool measureLeak = exclude > 0 && i != 0 && i != exclude;
-            var (start, end, component) = RecordingSignal.Scan(stream, samples, o, measureLeak);
+            bool measure = exclude > 0 && i != 0;
+            var (start, end, components) = RecordingSignal.Scan(stream, samples, o, measure);
             if (start is null || end is null) codes.Add("MISSING_SYNC");
-            sum += component;
+            double? leak = null;
+            if (i == exclude)
+            {
+                excludedSourceDbfs = PeakDb(components);
+                // 振幅 0.1（約 −20 dBFS）の試験音を想定。微小な漏れだけでは除外元と認めない。
+                if (excludedSourceDbfs is null or < -60) codes.Add("WEAK_EXCLUDED_SOURCE");
+            }
+            else if (measure)
+            {
+                leak = PeakDb(components);
+                if (leak > o.MaxLeakDb) codes.Add("LEAK");
+                // 同じ窓の複素成分を加算してから最大値を取る。時間の違うピークは合成しない。
+                sum ??= new Complex[components.Length];
+                for (int w = 0; w < components.Length; w++) sum[w] += components[w];
+            }
             // 表示名には個人名が含まれ得る。番号と種類だけ残し、実名も親フォルダも渡さない。
             string label = i == 0 ? name : name[..7] + "redacted.wav";
-            var track = new TrackMeasurement(label, samples, start, end,
-                start - (i == 0 ? start : tracks[0].StartSample),
-                end - (i == 0 ? end : tracks[0].EndSample), measureLeak ? Db(component) : null);
+            tracks[i] = new(label, samples, start, end, null, null, leak);
+        }
+
+        // 全体で位相が打ち消し合った場合も、両端がそろう同じ音源を基準に比較する。
+        var reference = tracks.FirstOrDefault(t => t.StartSample.HasValue && t.EndSample.HasValue);
+        for (int i = 0; i < tracks.Length; i++)
+        {
+            var track = tracks[i] with
+            {
+                StartDriftSamples = tracks[i].StartSample - reference?.StartSample,
+                EndDriftSamples = tracks[i].EndSample - reference?.EndSample
+            };
             if (Math.Abs(track.StartDriftSamples ?? 0) > o.MaxDriftSamples ||
                 Math.Abs(track.EndDriftSamples ?? 0) > o.MaxDriftSamples) codes.Add("DRIFT");
-            if (track.LeakDbfs > o.MaxLeakDb) codes.Add("LEAK");
             tracks[i] = track;
         }
 
-        // DFT は線形なので、複素数のまま合計すればサンプル和の DFT と等しい。
-        double? sumDb = exclude > 0 ? Db(sum) : null;
+        double? sumDb = sum is null ? null : PeakDb(sum);
         if (sumDb > o.MaxLeakDb) codes.Add("SUM_LEAK");
-        long? max = tracks.Any(t => t.MaxDriftSamples is null) ? null : tracks.Max(t => t.MaxDriftSamples);
-        return new(codes.Count == 0 ? "pass" : "fail", samples, marker.SkippedBlocks, max, sumDb, tracks, [.. codes]);
+        return new(codes.Count == 0 ? "pass" : "fail", samples, marker.SkippedBlocks,
+            tracks.Max(t => t.MaxDriftSamples), sumDb, tracks, [.. codes], reference?.File, excludedSourceDbfs);
     }
 
     // 完全な無音 (-∞) は JSON 数値で表せないため null とする。
-    private static double? Db(Complex value) => value == Complex.Zero ? null : 20 * Math.Log10(value.Magnitude);
+    private static double? PeakDb(Complex[] components)
+    {
+        double peak = 0;
+        foreach (var value in components) peak = Math.Max(peak, value.Magnitude);
+        return peak == 0 ? null : 20 * Math.Log10(peak);
+    }
 
     private static FileStream Open(string directory, string name)
     {

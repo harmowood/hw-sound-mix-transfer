@@ -6,8 +6,9 @@ namespace HwSoundMix.TestTone;
 internal static class RecordingSignal
 {
     private const double Radians = 2 * Math.PI / 48000;
+    private const int LeakWindow = 48000;
 
-    public static (long? Start, long? End, Complex Component) Scan(
+    public static (long? Start, long? End, Complex[] Components) Scan(
         Stream stream, long samples, RecordingCheckOptions options, bool measureLeak)
     {
         int length = options.SyncMs * 48;
@@ -16,16 +17,19 @@ internal static class RecordingSignal
         var last = new Burst();
         double omega = Radians * options.ExcludeFreq.GetValueOrDefault();
         Complex step = Complex.FromPolarCoordinates(1, omega);
-        Complex component = Complex.Zero;
+        Complex[] components = measureLeak ? new Complex[(samples + LeakWindow - 1) / LeakWindow] : [];
         byte[] buffer = new byte[16384];
         for (long offset = 0; offset < samples;)
         {
-            int count = (int)Math.Min(buffer.Length / 2, samples - offset);
+            // 窓の境界で読み取りを区切る。無音を飛ばしても全音源の窓番号と位相をそろえる。
+            int within = (int)(offset % LeakWindow);
+            int count = (int)Math.Min(Math.Min(buffer.Length / 2, LeakWindow - within), samples - offset);
             var chunk = buffer.AsSpan(0, 2 * count);
             stream.ReadExactly(chunk);
             if (!window.Empty || chunk.ContainsAnyExcept((byte)0))
             {
-                Complex phase = Complex.FromPolarCoordinates(1, offset * omega);
+                Complex phase = Complex.FromPolarCoordinates(1, within * omega);
+                Complex component = Complex.Zero;
                 for (int i = 0; i < count; i++)
                 {
                     short x = BinaryPrimitives.ReadInt16LittleEndian(chunk[(2 * i)..]);
@@ -42,11 +46,16 @@ internal static class RecordingSignal
                         if (position >= samples / 2) last.Observe(position, purity);
                     }
                 }
+                if (measureLeak) components[offset / LeakWindow] += component;
             }
             offset += count;
         }
-        return (first.Position(length), last.Position(length),
-            samples == 0 ? Complex.Zero : component * (2.0 / (32768 * samples)));
+        for (int i = 0; i < components.Length; i++)
+        {
+            long count = Math.Min(LeakWindow, samples - (long)i * LeakWindow);
+            components[i] *= 2.0 / (32768 * count);
+        }
+        return (first.Position(length), last.Position(length), components);
     }
 
     // 各半区間に孤立したバーストを1個ずつ要求する。連続音を同期音と誤認しない。
