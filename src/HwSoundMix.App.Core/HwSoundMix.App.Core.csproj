@@ -14,5 +14,6 @@
     <ProjectReference Include="../HwSoundMix.Engine/HwSoundMix.Engine.csproj" />
     <ProjectReference Include="../HwSoundMix.MicLink/HwSoundMix.MicLink.csproj" />
     <ProjectReference Include="../HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+    <ProjectReference Include="../HwSoundMix.Recording/HwSoundMix.Recording.csproj" />
   </ItemGroup>
 </Project>

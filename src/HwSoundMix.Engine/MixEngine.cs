@@ -12,6 +12,7 @@ public sealed class MixEngine : IDisposable
     private readonly float[] inputBuffer = new float[MixFormat.MaxSources * MixFormat.BlockFrames];
     private readonly float[] outputBuffer = new float[MixFormat.MaxOutputs * MixFormat.BlockFrames];
     private readonly QueueReadResult[] sourceReads = new QueueReadResult[MixFormat.MaxSources];
+    private readonly int[] activeSourceGenerations = new int[MixFormat.MaxSources];
     private readonly bool[] outputAdopted = new bool[MixFormat.MaxOutputs];
     private readonly bool[] activeOutputs = new bool[MixFormat.MaxOutputs];
     private readonly bool[] hasBoundary = new bool[MixFormat.MaxSources * MixFormat.MaxOutputs];
@@ -51,6 +52,10 @@ public sealed class MixEngine : IDisposable
 
     private Thread? workerThread;
     private IEngineTimer? runTimer;
+    private IMixRecordingSink? recordingSink;
+
+    /// <summary>入力を読んだ後、ブロックを終える前に割り込む、テスト用の処理。</summary>
+    internal Action? OnAfterReadInputsForTests { get; set; }
 
     public MixEngine()
         : this(CreateDefaultTimer, DefaultStopTimeout, useMmcss: true)
@@ -110,6 +115,13 @@ public sealed class MixEngine : IDisposable
             }
         }
     }
+
+    /// <summary>次に始まるブロックから取得音を渡す。処理中のブロックは渡さない。ロックせず、合成を待たない。</summary>
+    public void SetRecordingSink(IMixRecordingSink? sink) => Volatile.Write(ref recordingSink, sink);
+
+    /// <summary>渡し先がまだ<paramref name="expected"/>なら外す。後から始めた録音は外さない。進行中の呼び出しは待たない。</summary>
+    public void ClearRecordingSink(IMixRecordingSink expected) =>
+        Interlocked.CompareExchange(ref recordingSink, null, expected);
 
     public SourceId AddSource(AudioQueue queue)
     {
@@ -562,6 +574,8 @@ public sealed class MixEngine : IDisposable
                     nextBlockIndex += skipped;
                 }
 
+                // 入力を読む前に決める。途中で始まった録音に、開始前の音を渡さない。
+                IMixRecordingSink? blockSink = Volatile.Read(ref recordingSink);
                 EnginePlan plan = Volatile.Read(ref currentPlan);
                 onAfterReadPlan?.Invoke();
                 if (!ReferenceEquals(plan, lastPlan))
@@ -584,6 +598,7 @@ public sealed class MixEngine : IDisposable
                 {
                     SourceSlot srcSlot = plan.Sources[s];
                     Span<float> slice = inputBuffer.AsSpan(s * MixFormat.BlockFrames, MixFormat.BlockFrames);
+                    activeSourceGenerations[s] = srcSlot.Queue is not null ? srcSlot.Generation : 0;
                     if (srcSlot.Queue is not null)
                     {
                         sourceReads[s] = srcSlot.Queue.ReadWithInfo(slice);
@@ -596,6 +611,7 @@ public sealed class MixEngine : IDisposable
                     }
                 }
 
+                OnAfterReadInputsForTests?.Invoke();
                 PrepareOutputMasks(plan);
                 mixer.Process(inputBuffer, outputBuffer, activeOutputs, sourceSkipFrames);
 
@@ -610,6 +626,7 @@ public sealed class MixEngine : IDisposable
                     }
                 }
 
+                NotifyRecording(blockSink, nextBlockIndex);
                 nextBlockIndex++;
 
                 lock (statusLock)
@@ -630,6 +647,21 @@ public sealed class MixEngine : IDisposable
         {
             if (mmcssHandle != 0 && OperatingSystem.IsWindows())
                 Win32Native.AvRevertMmThreadCharacteristics(mmcssHandle);
+        }
+    }
+
+    private void NotifyRecording(IMixRecordingSink? sink, long blockIndex)
+    {
+        if (sink is null)
+            return;
+        try
+        {
+            sink.OnBlock(blockIndex, inputBuffer, activeSourceGenerations);
+        }
+        catch (Exception)
+        {
+            // 例外は渡し先が処理する約束。破られても合成と送信は続け、同じ例外を繰り返さない。
+            ClearRecordingSink(sink);
         }
     }
 

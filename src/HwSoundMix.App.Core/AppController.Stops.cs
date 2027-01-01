@@ -41,6 +41,7 @@ public sealed partial class AppController
         public bool OverrunsClosed;
         public bool QueueCheckedAfterStop;
         public Exception? QueueError;
+        public long RecordingGen;
     }
 
     private sealed record Completion(StopResult Result, long At);
@@ -171,6 +172,8 @@ public sealed partial class AppController
             else
                 Volatile.Write(ref lastMonitorTicks, now);
         }
+
+        PollRecordingLocked(now);
 
         int delay = 50;
         foreach (var p in parts.ToArray())
@@ -519,7 +522,7 @@ public sealed partial class AppController
                 ApplyOutputTerminalStateLocked(p.Id, p.Version, terminal, p.Handle as IOutputHandle);
         }
 
-        if (result.Outcome != StopOutcome.Succeeded)
+        if (result.Outcome != StopOutcome.Succeeded && !TryKeepRunningAfterSaveFailureLocked(p, result))
         {
             if (previewStopActive)
             {
@@ -771,30 +774,6 @@ public sealed partial class AppController
             }
             return false;
         }
-    }
-
-    internal void StartRecording(IRecordingHandle handle)
-    {
-        ArgumentNullException.ThrowIfNull(handle);
-        Part p;
-        lock (stateLock)
-        {
-            if (disposed || isStarting || isStopping || mode is not (AppMode.Checking or AppMode.Sending)
-                || parts.Any(x => x.Kind == PartKind.Recording)
-                || unavailable.Any(x => x.Kind == PartKind.Recording)) return;
-            p = ReserveLocked(PartKind.Recording);
-        }
-        if (Prepare(p, () => handle, _ => handle.Start(p.Permit)))
-        {
-            lock (stateLock) if (!p.Cancelled) p.Permit.TryActivate();
-        }
-    }
-
-    internal void StopRecording()
-    {
-        lock (stateLock)
-            foreach (var p in parts.Where(x => x.Kind == PartKind.Recording))
-                RequestLocked(p, clock.GetTimestamp());
     }
 
     private static bool SameSourceEndpoint(SourceTarget? a, SourceTarget? b)

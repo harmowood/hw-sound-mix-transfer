@@ -282,6 +282,11 @@ public sealed record AppSnapshot(
     FocusTarget Focus,
     bool CanStartPreview = false,
     bool HasUnconfirmedInputs = false,
-    long NoticeVersion = 0);
+    long NoticeVersion = 0,
+    bool IsRecording = false,
+    bool IsStoppingRecording = false,
+    bool CanStartRecording = false,
+    bool CanStopRecording = false,
+    string? RecordingDirectory = null);
 
 public readonly record struct ActionResult(bool Succeeded, string? Message = null, int? ExistingId = null);

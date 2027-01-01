@@ -20,6 +20,9 @@ internal sealed class StepTimer : IEngineTimer
     // 合成スレッド自身が、ブロックの処理を終えるたびに記録する累計の割り当て量。
     public long Allocated;
 
+    // 次の時刻をこの分だけ遅らせ、処理の遅れを起こす。
+    public long LateTicks;
+
     public long Frequency => 1000;
     public long GetTimestamp() => now;
 
@@ -37,11 +40,14 @@ internal sealed class StepTimer : IEngineTimer
         idle.Set();
         advance.WaitOne();
         if (stopping) return TimerWaitResult.StopRequested;
-        now = targetTicks;
+        now = targetTicks + Interlocked.Exchange(ref LateTicks, 0);
         return TimerWaitResult.Ready;
     }
 
     public void AwaitIdle() => Assert.IsTrue(idle.WaitOne(FiveAppsRig.Watchdog), "合成が応答しません");
+
+    // 合成の完了を待たずに1ブロック進める。
+    public void StepWithoutWaiting() => advance.Set();
 
     public void Step()
     {
@@ -184,7 +190,7 @@ internal sealed class FiveAppsRig : ICaptureFactory, IOutputFactory, ISourceCata
     public OutputDeviceInfo[] Ears = [Ear(1)];
     public int Blocks;
 
-    public FiveAppsRig(ConcurrentDictionary<string, string>? files = null)
+    public FiveAppsRig(ConcurrentDictionary<string, string>? files = null, DiagnosticLog? diagnostics = null)
     {
         Files = files ?? new();
         Ui = new AppController(() => Engine = new MixEngine(() =>
@@ -192,7 +198,7 @@ internal sealed class FiveAppsRig : ICaptureFactory, IOutputFactory, ISourceCata
             var timer = new StepTimer();
             Timers.Enqueue(timer);
             return timer;
-        }, outputObserver: this), this, this, this, this, this, this);
+        }, outputObserver: this), this, this, this, this, this, this, diagnostics: diagnostics);
     }
 
     public AppSnapshot S => Ui.GetSnapshot();
@@ -246,15 +252,26 @@ internal sealed class FiveAppsRig : ICaptureFactory, IOutputFactory, ISourceCata
     {
         for (int i = 0; i < blocks; i++)
         {
-            foreach (Port input in Ports)
-                if (input.Input && input.State == CaptureState.Running) input.Feed(Waves[input.Id]);
+            FeedInputs();
             Tick();
         }
+    }
+
+    public void FeedInputs()
+    {
+        foreach (Port input in Ports)
+            if (input.Input && input.State == CaptureState.Running) input.Feed(Waves[input.Id]);
     }
 
     private void Tick()
     {
         Timer.Step();
+        ReadOutputs();
+    }
+
+    // 合成を終えた1ブロックを、全出力から読む。
+    public void ReadOutputs()
+    {
         Blocks++;
         foreach (Port output in Ports)
         {
@@ -269,6 +286,12 @@ internal sealed class FiveAppsRig : ICaptureFactory, IOutputFactory, ISourceCata
     {
         Interlocked.Add(ref now, 50);
         Ui.Poll();
+    }
+
+    public void AdvanceClock(long milliseconds)
+    {
+        Interlocked.Add(ref now, milliseconds);
+        Ui.CheckMonitorNow();
     }
 
     public long Frequency => 1000;

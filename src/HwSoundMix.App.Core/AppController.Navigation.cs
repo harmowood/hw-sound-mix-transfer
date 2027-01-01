@@ -1387,13 +1387,18 @@ public sealed partial class AppController
             CanStartPreview: CanStartPreviewLocked,
             HasUnconfirmedInputs: HasUnconfirmedInputsLocked,
             // 電源通知の登録失敗を表示している間、背後の通知更新で同じ失敗を再読しない。
-            NoticeVersion: powerNotificationBlocked && powerNotificationError is not null ? 0 : noticeVersion);
+            NoticeVersion: powerNotificationBlocked && powerNotificationError is not null ? 0 : noticeVersion,
+            IsRecording: ActiveRecordingLocked is { Cancelled: false },
+            IsStoppingRecording: ActiveRecordingLocked is { Cancelled: true },
+            CanStartRecording: CanStartRecordingLocked,
+            CanStopRecording: ActiveRecordingLocked is { Cancelled: false },
+            RecordingDirectory: recordingDirectory);
     }
 
     private string? BuildNoticeLocked(List<DestinationSnapshot> columns)
     {
         if (powerNotificationBlocked)
-            return powerNotificationError ?? notice;
+            return powerNotificationError ?? NoticeTextLocked();
         for (int i = 0; i < columns.Count; i++)
         {
             var d = columns[i];
@@ -1404,7 +1409,7 @@ public sealed partial class AppController
         if (notice is null && mode == AppMode.Sending && rewaitingDestinationId is int id &&
             columns.FirstOrDefault(d => d.Id == id) is { RuntimeState: CaptureState.Stopped or CaptureState.Starting } waiting)
             return $"{waiting.Name}：再接続待ちを受け付けました";
-        return notice;
+        return NoticeTextLocked();
     }
 
     private string? BuildSourceStatusText(SourceEntry s)

@@ -365,7 +365,9 @@ public sealed partial class AppController
                 return;
             if (isStopping || !activeStopTask.IsCompleted)
                 return;
-            if (mode is AppMode.Error or AppMode.Stopped || parts.Any(x => x.Cancelled && !x.Detached))
+            // 録音の後始末は待たない。待つと、その間のミュートや音量の操作が送信に届かない。
+            if (mode is AppMode.Error or AppMode.Stopped ||
+                parts.Any(x => x.Cancelled && !x.Detached && x.Kind != PartKind.Recording))
                 return;
 
             plan = CaptureReconcilePlanLocked();
