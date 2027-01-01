@@ -194,7 +194,7 @@ portclsは、ドライバー全体の要求の入口（`MajorFunction`）を使�
 2. 録音が始まったら、その `captureGeneration` を覚え、指定された秒数だけ待つ。この間は無音になり、`STATUS` での確認を続ける。
 3. 約10 msごとに、`queuedFrames` が4,800（100 ms）になるように補充する。受け取られなかった分は、次の回に続きから送る。
 4. `WRITE` には、手順2で覚えた番号を付ける。番号を覚えた後のすべての応答（手順2で待つ間を含む）で、`capturing` と `captureGeneration` を確かめる。0になるか番号が変わったら、残りを送らずに失敗とする。続きから再開しない。
-5. 1フレーム以上を受け取られた最初の応答を基準とし、最後のフレームが受け取られるまでに `silenceFrames` が増えたら、音切れとして失敗にする。`overrunFrames` は、送り終わりの確認まで増えたら失敗にする。すべてのフレームが受け取られる前に、待ち行列に音があるのに `consumedFrames` が1秒間増えなければ、停滞（`STALLED`）として失敗にする。
+5. 1フレーム以上を受け取られた最初の応答を基準とし、最後のフレームが受け取られるまでに `silenceFrames` が増えたら、音切れとして失敗にする。`overrunFrames` が増えても送信を続け、送り終わりの確認まで増分を記録する。すべてのフレームが受け取られる前に、待ち行列に音があるのに `consumedFrames` が1秒間増えなければ、停滞（`STALLED`）として失敗にする。
 6. 最後まで送ったら、`queuedFrames` が0になり、`consumedFrames` が送った数と一致するまで待ってから閉じる。待つ間も手順4の確認を続ける。1秒たっても満たさなければ `DRAIN_TIMEOUT` とする。待つ間に補われた無音は音切れに数えない。
 7. 利用者が止めたときは、待たずに閉じる。
 8. 応答の長さ、`size`、`version`、`reserved`、`capacityFrames` が仕様と違う場合や、`acceptedFrames` が送った数を、`queuedFrames` が容量を超える場合は、不正な応答として失敗にする。次の場合も同じ。
@@ -203,7 +203,7 @@ portclsは、ドライバー全体の要求の入口（`MajorFunction`）を使�
    - 3つの累積の数が前の応答より減った、または `consumedFrames` が受け取られた合計を超えた
    - `WRITE` の応答で `capturing` が1、録音の番号が一致し、待ち行列に空きがあるのに、`acceptedFrames` が0
 
-1つの応答に複数の失敗が当てはまるときは、`PROTOCOL`、`INTERRUPTED`、`UNDERRUN`、`OVERRUN`、`STALLED` または `DRAIN_TIMEOUT` の順に、先のものを返す。
+手順8の形式・累計検査を最優先する（`PROTOCOL`）。手順5の基準より前も逆行を検査する。基準以降の正常な応答で差分を集計してから、取り消し、`INTERRUPTED`、`UNDERRUN`、送信中の `STALLED` または消費待ちの `DRAIN_TIMEOUT` を判定する。通信失敗もその時点で終了し、最後の正常応答までの統計を残す。全量受理、残量0、消費量と送信量の一致をすべて確認できた場合に限り、あふれがあれば `OVERRUN`（終了コード1）を返す。消費待ち中の不足は集計せず、あふれは最後の確認応答も含める。消費後にOSが読み損ねた音は録音の解析で別に調べる。
 
 100 msは音切れを避けるためのM1の値。遅延はM1の合否に含めず、M2以降で見直す。
 
@@ -243,10 +243,28 @@ hwmicsend [--delay <秒>] [--wait <秒>] [--repeat <回数>] [--json]
 - `--json` は次の形式で標準出力に1つだけ書く。成功なら `error` は `null`。数が分からないときは0とする。
 
 ```json
-{ "schema": 1, "result": "ok", "error": null, "sentFrames": 144000, "silenceFrames": 0, "overrunFrames": 0 }
+{
+  "schema": 1, "result": "error", "error": "OVERRUN",
+  "sentFrames": 144000, "silenceFrames": 0, "overrunFrames": 480,
+  "overrun": {
+    "events": 1, "maxEventFrames": 480, "maxBurstFrames": 480,
+    "firstMs": 30, "lastMs": 30, "startedUtc": "2027-01-01T00:00:00Z",
+    "truncated": false,
+    "items": [
+      { "atMs": 30, "frames": 480, "pollGapMs": 10, "progressFrames": 480, "operation": "status" }
+    ]
+  }
+}
 ```
 
-`result` は `ok` か `error`。`sentFrames` はドライバーが受け取った数、`silenceFrames` は、手順5の基準から最後のフレームが受け取られるまでの増加量、`overrunFrames` は、同じ基準から送り終わりの確認までの増加量。
+`result` は `ok` か `error`。`sentFrames` はドライバーが受け取った数、`silenceFrames` は、手順5の基準から最後のフレームが受け取られるまでの増加量、`overrunFrames` は、同じ基準から最後の正常応答までの増加量。
+
+版1の既存項目を保ち、引数エラーも含めて末尾に `overrun` を追加する。
+
+- 最初の `acceptedFrames > 0` の応答が起点。対応するUTCが `startedUtc`（未受理なら `null`）。`atMs` は起点からの単調時計による経過ミリ秒。`firstMs` と `lastMs` は最初と最後の増加の観測時刻で、0件なら両方 `null`。
+- `events` は前回正常応答から増加した観測回数。`frames` は増加量、`maxEventFrames` はその最大値。`maxBurstFrames` は任意の100 ms窓 `(t−100, t]` の最大合計。0、90、180 msに各480なら960。0件なら最大値も0。
+- `items` は先頭64件。65件目から `truncated=true` にし、総量・件数・両最大値・最終時刻は更新し続ける。`operation` は観測した応答の `status` または `write`。`pollGapMs` は増加しなかった応答も含めた直前の正常応答からの時間差、`progressFrames` は同区間の消費増分と補った無音の増分の和。直後の書き込みでは時間差0もある。
+- 観測1件に複数の飛びが含まれ得る。進行量はOSが実際に読み取った量を示さない。通常間隔で進行中なら読み取り遅れ、長い間隔なら送信側やVMの停止、停滞後の急進なら位置更新の遅れなどが候補になる。確定にはETW等の別の観測が必要。
 
 | 終了コード | 場面 | `error` |
 | ---: | --- | --- |

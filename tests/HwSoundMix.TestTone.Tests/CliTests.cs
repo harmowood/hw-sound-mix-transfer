@@ -131,6 +131,9 @@ public sealed class CliTests
             writer.Write(frames * 2);
         }
         AssertInputError("TOO_LONG");
+        var repeated = Run("analyze", WavePath, "--repeat", "30", "--json");
+        Assert.AreEqual(2, repeated.ExitCode);
+        Assert.Contains("TOO_LONG", repeated.Output);
     }
 
     [TestMethod]
@@ -154,6 +157,10 @@ public sealed class CliTests
     [DataRow("generate", "--out", "--force")]
     [DataRow("generate", "--out", "a.wav", "--out", "b.wav")]
     [DataRow("generate", "--out", "", "--out", "b.wav")]
+    [DataRow("analyze", "a.wav", "--repeat")]
+    [DataRow("analyze", "a.wav", "--repeat", "0")]
+    [DataRow("analyze", "a.wav", "--repeat", "31")]
+    [DataRow("analyze", "a.wav", "--repeat", "2", "--repeat", "2")]
     [DataRow("analyze")]
     [DataRow("analyze", "a.wav", "b.wav")]
     [DataRow("analyze", "", "b.wav")]
@@ -165,6 +172,21 @@ public sealed class CliTests
         var result = Run(args);
         Assert.AreEqual(2, result.ExitCode);
         Assert.Contains("hwtone analyze", result.Error);
+    }
+
+    [TestMethod]
+    public void RepeatOnePreservesJsonAndTwoAnalyzesWholeRecording()
+    {
+        Assert.AreEqual(0, Run("generate", "--out", WavePath).ExitCode);
+        Assert.AreEqual(Run("analyze", WavePath, "--json"), Run("analyze", "--repeat", "1", WavePath, "--json"));
+        short[] tone = TestToneGenerator.Generate();
+        using (var output = File.Create(WavePath))
+            WaveFile.Write(output, [.. tone, .. new short[48000], .. tone]);
+        var result = Run("analyze", "--repeat", "2", WavePath, "--json");
+        Assert.AreEqual(0, result.ExitCode, result.Output);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual(0, json.RootElement.GetProperty("channels")[0].GetProperty("loss").GetProperty("observedFrames").GetInt32());
+        Assert.AreEqual(1, Run("analyze", WavePath).ExitCode);
     }
 
     [TestMethod]
