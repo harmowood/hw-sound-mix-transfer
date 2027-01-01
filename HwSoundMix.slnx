@@ -6,6 +6,7 @@
   <Project Path="src/HwSoundMix.MicLink/HwSoundMix.MicLink.csproj" />
   <Project Path="src/HwSoundMix.MicSend.Cli/HwSoundMix.MicSend.Cli.csproj" />
   <Project Path="src/HwSoundMix.Mixing/HwSoundMix.Mixing.csproj" />
+  <Project Path="src/HwSoundMix.Recording/HwSoundMix.Recording.csproj" />
   <Project Path="src/HwSoundMix.TestTone/HwSoundMix.TestTone.csproj" />
   <Project Path="src/HwSoundMix.TestTone.Cli/HwSoundMix.TestTone.Cli.csproj" />
   <Project Path="tests/HwSoundMix.App.Core.Tests/HwSoundMix.App.Core.Tests.csproj" />
@@ -22,5 +23,6 @@
   <Project Path="tests/HwSoundMix.M4.Acceptance.Tests/HwSoundMix.M4.Acceptance.Tests.csproj" />
   <Project Path="tests/HwSoundMix.MicLink.Tests/HwSoundMix.MicLink.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Mixing.Tests/HwSoundMix.Mixing.Tests.csproj" />
+  <Project Path="tests/HwSoundMix.Recording.Tests/HwSoundMix.Recording.Tests.csproj" />
   <Project Path="tests/HwSoundMix.TestTone.Tests/HwSoundMix.TestTone.Tests.csproj" />
 </Solution>
