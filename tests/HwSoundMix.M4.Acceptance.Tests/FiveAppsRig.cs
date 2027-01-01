@@ -59,6 +59,21 @@ internal sealed class StepTimer : IEngineTimer
     public void Dispose() => Interlocked.Increment(ref Disposals);
 }
 
+// 停止処理を途中で止める待機点。解除を忘れても、上限で失敗として戻る。
+internal sealed class StopHold
+{
+    private readonly ManualResetEventSlim entered = new(), released = new();
+
+    public void Visit()
+    {
+        entered.Set();
+        if (!released.Wait(FiveAppsRig.Watchdog)) throw new TimeoutException("停止の待機が解除されません");
+    }
+
+    public void AwaitEntered() => Assert.IsTrue(entered.Wait(FiveAppsRig.Watchdog), "停止処理に届きません");
+    public void Release() => released.Set();
+}
+
 // 取得と出力で共用する仮の機器。
 internal sealed class Port(string id, bool input) : ICaptureHandle, IOutputHandle
 {
@@ -71,6 +86,8 @@ internal sealed class Port(string id, bool input) : ICaptureHandle, IOutputHandl
     public volatile CaptureState State;
     public CaptureStatus Status => new(State, State == CaptureState.Lost ? -1 : 0, Fed, 0);
     public int Starts, Stops, Disposals;
+
+    public volatile StopHold? Hold;
 
     // 入力へ書いた合計。次に書く音の位置も表す。
     public int Fed;
@@ -91,6 +108,7 @@ internal sealed class Port(string id, bool input) : ICaptureHandle, IOutputHandl
     public void Stop()
     {
         Interlocked.Increment(ref Stops);
+        Hold?.Visit();
         if (State != CaptureState.Lost) State = CaptureState.Stopped;
     }
 

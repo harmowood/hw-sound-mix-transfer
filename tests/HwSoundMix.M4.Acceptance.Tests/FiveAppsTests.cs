@@ -146,14 +146,28 @@ public sealed class FiveAppsTests
         void Lose(int app, PlayingApp[] apps)
         {
             Port lost = rig[AppId(app)];
-            rig.Apps = apps;
-            lost.State = CaptureState.Lost;
-            fed[app] = lost.Fed;
+            var hold = new StopHold();
+            lost.Hold = hold;
+            try
+            {
+                rig.Apps = apps;
+                lost.State = CaptureState.Lost;
+                fed[app] = lost.Fed;
 
-            // 画面が気づく前も、行を外している最中も、合成は進み続ける。
-            rig.Pump(3);
-            rig.Poll();
-            rig.Pump(10);
+                // 画面が気づく前も合成は進み続ける。
+                rig.Pump(3);
+                rig.Poll();
+
+                // 取り外しを停止処理の途中で止めたまま、合成を進める。
+                hold.AwaitEntered();
+                rig.Pump(10);
+                Assert.AreEqual((1, 0), (lost.Stops, lost.Disposals), "取り外しが先に終わっています");
+                for (int o = 0; o < OutputIds.Length; o++) AssertContinuous(rig, o, fed);
+            }
+            finally
+            {
+                hold.Release();
+            }
             rig.Idle();
         }
 
@@ -226,6 +240,8 @@ public sealed class FiveAppsTests
         Assert.AreEqual(EngineState.Stopped, rig.Engine.Status.State);
 
         // エンジン本体は次の開始に備えて残り、アプリの終了時に破棄される。
+        // 状態は破棄後も読めるので、破棄後に例外となる設定の取得で見分ける。
+        Assert.IsTrue(rig.Engine.AutoReduce);
         rig.Ui.Dispose();
         AssertStoppedOnce();
         Assert.ThrowsExactly<ObjectDisposedException>(() => rig.Engine.AutoReduce);
@@ -308,6 +324,42 @@ public sealed class FiveAppsTests
         // 36マスをすべて違う音量にし、行と列の取り違えを見分ける。
         static int Volume(int s, int d) => 5 * (1 + 6 * s + d);
         static bool Muted(int s, int d) => (s + 2 * d) % 3 == 0;
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Cond05_AmbiguousOrMissingDevicesStayUnassigned(bool duplicated)
+    {
+        var files = new ConcurrentDictionary<string, string>();
+        using (var saved = new FiveAppsRig(files))
+        {
+            saved.Table();
+            await saved.Ui.SavePresetAsync("five").WaitAsync(Watchdog);
+        }
+
+        // 同じIDが2件ある場合と、名前だけが同じ別のIDしかない場合。
+        using var rig = new FiveAppsRig(files);
+        rig.Mics = duplicated ? [Mic(1), Mic(1)] : [Mic(1) with { Id = "other-m1" }];
+        rig.Virtuals = Replace(rig.Virtuals);
+        rig.Ears = Replace(rig.Ears);
+        await rig.Ui.LoadPresetAsync("five").WaitAsync(Watchdog);
+        rig.Idle();
+
+        var loaded = rig.S;
+        Assert.HasCount(AppCount + 1, loaded.Sources);
+        Assert.IsTrue(loaded.Sources.All(s => !s.Target.IsAssigned));
+        Assert.AreEqual(MicId, loaded.Sources[0].Target.SavedMicrophoneId);
+        Assert.IsTrue(loaded.Destinations.All(d => !d.Target.IsAssigned));
+        CollectionAssert.AreEqual(new[] { EarId, "v1", "v2", "v3", "v4", "v5" },
+            loaded.Destinations.Select(d => d.Target.SavedDeviceId).ToArray());
+
+        rig.Start();
+        Assert.IsEmpty(rig.Ports);
+
+        OutputDeviceInfo[] Replace(OutputDeviceInfo[] devices) => duplicated
+            ? [.. devices, .. devices]
+            : [.. devices.Select(d => d with { Id = "other-" + d.Id })];
     }
 
     private static void UseTones(FiveAppsRig rig)
