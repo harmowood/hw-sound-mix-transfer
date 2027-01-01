@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory)] [string] $DevCon,
     [Parameter(Mandatory)] [string] $OutDir,
     [Parameter(Mandatory)] [ValidateSet('1-2','2-1')] [string] $InstallOrder,
-    [ValidateRange(1, 100)] [int] $TrialsPerCondition = 10
+    [ValidateRange(1, 100)] [int] $TrialsPerCondition = 10,
+    [ValidateNotNullOrEmpty()] [ValidateSet('A','B','C','D','E','F')] [string[]] $Conditions = @('A','C','D'),
+    [string] $TonePath = "$ToolsDir/hwtone.exe"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +18,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'Only for manual dispatch on a disposable GitHub-hosted runner.'
 }
 
+if (($Conditions | Sort-Object -Unique | Measure-Object).Count -ne $Conditions.Count) {
+    throw 'Duplicate diagnostic condition'
+}
 $null = New-Item -ItemType Directory -Force -Path $OutDir
 $ids = @{ '1' = 'ROOT\HwSoundMixVirtualMic'; '2' = 'ROOT\HwSoundMixVirtualMic2'; sample = 'ROOT\SimpleAudioSample' }
 $packages = @{ virtual = $DriverPackage; sample = $SimpleAudioPackage }
@@ -26,7 +31,6 @@ $certPaths = [Collections.Generic.List[string]]::new()
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
 $aliases = @{}
 $labels = @{}
-$conditions = 'A','B','C','D','E','F'
 $owned = $false
 $failed = $false
 $verifying = $false
@@ -220,23 +224,44 @@ function Clear-Installation {
     }
 }
 
-function Start-Tool([string] $Exe, [string[]] $Arguments) {
-    $info = [Diagnostics.ProcessStartInfo]::new("$ToolsDir/$Exe.exe")
+function Start-Tool([string] $Path, [string[]] $Arguments, [switch] $Recorder) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Path)
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     $child = [Diagnostics.Process]::Start($info)
     $children.Add($child)
-    return $child
+    # Drain both pipes while the child is running. Never publish stderr or command lines.
+    $stderr = $child.StandardError.ReadToEndAsync()
+    $line = $null
+    if ($Recorder) {
+        $start = $child.StandardOutput.ReadLineAsync()
+        if (-not $start.Wait(15000)) { throw 'Recording start timeout' }
+        $line = $start.Result
+    }
+    $stdout = $child.StandardOutput.ReadToEndAsync()
+    return [pscustomobject]@{ Process = $child; Stdout = $stdout; Stderr = $stderr; StartLine = $line }
 }
 function Start-Sender([string] $Mic, [int] $Repeat) {
-    Start-Tool 'hwmicsend' @('--mic', $Mic, '--delay','1','--wait','30','--repeat',"$Repeat",'--json')
+    Start-Tool "$ToolsDir/hwmicsend.exe" @('--mic', $Mic, '--delay','1','--wait','30','--repeat',"$Repeat",'--json')
 }
 function Read-Result($Child) {
-    if (-not $Child.WaitForExit(45000)) { throw 'Audio tool timeout' }
-    $json = $Child.StandardOutput.ReadToEnd() | ConvertFrom-Json
-    if (-not $json.result) { throw 'Invalid audio tool output' }
-    return $json
+    try {
+        if (-not $Child.Process.WaitForExit(45000)) {
+            $Child.Process.Kill()
+            if (-not $Child.Process.WaitForExit(5000)) { throw 'Child did not exit' }
+            throw 'Audio tool timeout'
+        }
+        $null = $Child.Stderr.GetAwaiter().GetResult()
+        $json = $Child.Stdout.GetAwaiter().GetResult() | ConvertFrom-Json
+        if (-not $json.result) { throw 'Invalid audio tool output' }
+        return $json
+    } catch {
+        # Keep collecting the other tools' results, including the WAV analysis.
+        $script:failed = $true
+        return [pscustomobject]@{ result = 'error'; error = 'TOOL_FAILURE' }
+    }
 }
 function Close-Tools {
     foreach ($child in $children) {
@@ -249,12 +274,134 @@ function Close-Tools {
     $children.Clear()
 }
 
+# The sender reports increments since the previous successful poll, not exact loss times.
+function Get-ObservationPhase($Row, $Item) {
+    if (-not $Row.overrun.startedUtc -or $null -eq $Item.atMs -or $null -eq $Item.pollGapMs -or
+        $Item.pollGapMs -lt 0 -or $Item.pollGapMs -gt $Item.atMs) { return 'boundary_unknown' }
+    $origin = ([datetime]$Row.overrun.startedUtc).ToUniversalTime()
+    $start = ([datetime]$Row.startUtc).ToUniversalTime()
+    $end = ([datetime]$Row.endUtc).ToUniversalTime()
+    if ($end -lt $start) { return 'boundary_unknown' }
+    $at = $origin.AddMilliseconds($Item.atMs)
+    $earliest = $at.AddMilliseconds(-$Item.pollGapMs - $Row.clockMarginMs)
+    $latest = $at.AddMilliseconds($Row.clockMarginMs)
+    if ($latest -lt $start) { return 'before' }
+    if ($earliest -gt $end) { return 'after' }
+    if ($earliest -gt $start -and $latest -lt $end) { return 'during' }
+    return 'boundary_unknown'
+}
+
+function Measure-Observations($Row) {
+    $stats = $Row.overrun
+    $Row.events = $stats.events
+    $Row.maxEventFrames = $stats.maxEventFrames
+    $Row.maxBurstFrames = $stats.maxBurstFrames
+    $Row.truncated = $stats.truncated
+    $Row.firstMs = $stats.firstMs
+    $Row.lastMs = $stats.lastMs
+    if ($stats.startedUtc) { $Row.startedUtc = ([datetime]$stats.startedUtc).ToUniversalTime().ToString('o') }
+    $phases = foreach ($item in $stats.items) {
+        $phase = Get-ObservationPhase $Row $item
+        $item | Add-Member -NotePropertyName phase -NotePropertyValue $phase
+        $Row[$phase]++
+        if ($item.operation -eq 'status') { $Row.statusEvents++ }
+        if ($item.operation -eq 'write') { $Row.writeEvents++ }
+        $phase
+    }
+    # Flatten the phases for CSV in the same order as the retained JSON items.
+    $Row.eventPhases = $phases -join ','
+    if ($stats.items.Count) {
+        $Row.maxPollGapMs = ($stats.items | Measure-Object pollGapMs -Maximum).Maximum
+        $Row.maxProgressFrames = ($stats.items | Measure-Object progressFrames -Maximum).Maximum
+    }
+}
+
+function Test-OverrunStatistics($Row) {
+    $stats = $Row.overrun
+    if (-not $stats.startedUtc -or $stats.truncated -isnot [bool] -or $stats.truncated -or
+        $stats.items -isnot [array] -or $stats.events -ne $stats.items.Count -or $stats.events -gt 64 -or
+        $null -eq $stats.PSObject.Properties['firstMs'] -or $null -eq $stats.PSObject.Properties['lastMs']) {
+        return $false
+    }
+    if ($stats.events -eq 0) {
+        return $Row.overrunFrames -eq 0 -and $stats.maxEventFrames -eq 0 -and $stats.maxBurstFrames -eq 0 -and
+            $null -eq $stats.firstMs -and $null -eq $stats.lastMs
+    }
+    $total = $largest = $burst = $maxBurst = $left = $previous = 0
+    foreach ($item in $stats.items) {
+        if ($item.frames -le 0 -or $item.atMs -lt $previous -or $item.pollGapMs -lt 0 -or
+            $item.pollGapMs -gt ($item.atMs - $previous) -or $item.progressFrames -lt 0 -or
+            $item.operation -notin 'status','write') { return $false }
+        $previous = $item.atMs
+        $total += $item.frames
+        if ($item.frames -gt $largest) { $largest = $item.frames }
+        # Same open left edge as MicSender: (t - 100, t].
+        while ($stats.items[$left].atMs -le ($item.atMs - 100)) {
+            $burst -= $stats.items[$left].frames
+            ++$left
+        }
+        $burst += $item.frames
+        if ($burst -gt $maxBurst) { $maxBurst = $burst }
+    }
+    return $Row.overrunFrames -eq $total -and $stats.maxEventFrames -eq $largest -and
+        $stats.maxBurstFrames -eq $maxBurst -and $stats.firstMs -eq $stats.items[0].atMs -and
+        $stats.lastMs -eq $stats.items[-1].atMs
+}
+
+function Measure-Tone($Row) {
+    $tone = $Row.tone
+    $Row.toneResult = $tone.result
+    $Row.toneCodes = (@($tone.error; foreach ($channel in $tone.channels) { $channel.codes }) |
+        Where-Object { $_ } | Sort-Object -Unique) -join ','
+    # Preserve per-channel details in JSON; never add identical losses across channels.
+    $Row.tonePass = $Row.toneCode -eq 0 -and $tone.result -eq 'pass' -and $tone.sampleRate -eq 48000 -and
+        $tone.channels.Count -gt 0 -and -not $Row.toneCodes
+    foreach ($channel in $tone.channels) {
+        $loss = $channel.loss
+        if ($null -eq $loss -or $loss.compressedFrames -lt 0 -or $loss.silencedFrames -lt 0 -or
+            $loss.observedFrames -ne ($loss.compressedFrames + $loss.silencedFrames) -or
+            $loss.observedFrames -gt $Row.overrunFrames) { $Row.tonePass = $false }
+        foreach ($field in 'compressedFrames','silencedFrames','observedFrames') {
+            if ($loss.$field -gt $Row[$field]) { $Row[$field] = $loss.$field }
+        }
+    }
+}
+
+function Set-TrialResult($Row) {
+    Measure-Observations $Row
+    Measure-Tone $Row
+    $Row.statsValid = Test-OverrunStatistics $Row
+    $Row.withinLimits = $Row.statsValid -and $Row.events -le 3 -and $Row.maxBurstFrames -le 960 -and
+        $Row.overrunFrames -le 1440
+    $senderOk = ($Row.senderCode -eq 0 -and $Row.senderResult -eq 'ok' -and
+        -not $Row.senderError -and $Row.overrunFrames -eq 0) -or
+        ($Row.senderCode -eq 1 -and $Row.senderResult -eq 'error' -and
+        $Row.senderError -eq 'OVERRUN' -and $Row.overrunFrames -gt 0)
+    $Row.complete = $senderOk -and $Row.sentFrames -eq 912000 -and $Row.silenceFrames -eq 0 -and
+        $Row.recorderCode -eq 0 -and $Row.recorderResult -eq 'ok' -and -not $Row.recorderError -and
+        $Row.recordedFrames -eq 1200000 -and $Row.lastSoundMs -ge 19700 -and
+        $Row.activeBefore -and $Row.activeAfter
+    $Row.operationOk = ($Row.target -eq 'idle' -or $Row.pnpCode -eq 0) -and
+        ($Row.target -notin '1','2' -or ($Row.waitingCode -eq 1 -and $Row.waitingError -eq 'DEVICE_LOST'))
+    $Row.continuationPass = $Row.complete -and $Row.withinLimits -and $Row.tonePass
+    $Row.otherFailure = -not ($Row.operationOk -and $Row.complete -and $Row.statsValid -and $Row.tonePass)
+    $Row.result = if ($Row.otherFailure) { 'error' } elseif ($Row.rawOverrun) { 'overrun' } else { 'clean' }
+}
+
 function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
     $peer = if ($Case -eq 'D') { '1' } else { '2' }
     $target = switch ($Case) { D { '2' } E { 'idle' } F { 'sample' } default { '1' } }
     $row = [ordered]@{
         condition = $Case; order = $InstallOrder; trial = $Trial; peer = $peer; target = $target
-        rules = $Rules; result = 'incomplete'; overrun = $false; otherFailure = $true
+        rules = $Rules; result = 'incomplete'; rawOverrun = $false; otherFailure = $true
+        complete = $false; statsValid = $false; withinLimits = $false; continuationPass = $false; operationOk = $false
+        senderResult = $null; recorderResult = $null; waitingCode = $null
+        overrun = $null; events = $null; maxEventFrames = $null; maxBurstFrames = $null; truncated = $null
+        startedUtc = $null; firstMs = $null; lastMs = $null; clockMarginMs = $null
+        eventPhases = ''; before = 0; during = 0; after = 0; boundary_unknown = 0
+        statusEvents = 0; writeEvents = 0; maxPollGapMs = $null; maxProgressFrames = $null
+        tone = $null; toneCode = $null; toneResult = $null; tonePass = $false; toneCodes = ''
+        compressedFrames = $null; silencedFrames = $null; observedFrames = $null
         senderCode = $null; senderError = $null; sentFrames = $null; silenceFrames = $null; overrunFrames = $null
         recorderCode = $null; recorderError = $null; recordedFrames = $null; lastSoundMs = $null
         waitingError = $null; recordingStartUtc = $null; activeBefore = $false; activeAfter = $false
@@ -270,12 +417,12 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
             if ($devices.Count -ne 1 -or $devices[0].Status -ne 'OK') { throw "Invalid target $target" }
             $instance = $devices[0].InstanceId
         }
+        $baseUtc = [datetime]::UtcNow
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         $send = Start-Sender $peer 5
         Start-Sleep 1
-        $rec = Start-Tool 'hwrec' @('record', $Pair[$peer], '25', $wave)
-        $line = $rec.StandardOutput.ReadLineAsync()
-        if (-not $line.Wait(15000)) { throw 'Recording start timeout' }
-        $started = ($line.Result | ConvertFrom-Json).startedUtc
+        $rec = Start-Tool "$ToolsDir/hwrec.exe" @('record', $Pair[$peer], '25', $wave) -Recorder
+        $started = ($rec.StartLine | ConvertFrom-Json).startedUtc
         if (-not $started) { throw 'Recording failed to start' }
         $row.recordingStartUtc = ([DateTime]$started).ToUniversalTime().ToString('o')
         Start-Sleep 2
@@ -287,8 +434,9 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
         $row.trimsBefore = $before.Trims
         $row.flagsBefore = $before.Flags
         $row.irqlBefore = $before.ForceIRQL
-        $row.activeBefore = -not $send.HasExited -and -not $rec.HasExited
-        $row.startUtc = [DateTime]::UtcNow.ToString('o')
+        $row.activeBefore = -not $send.Process.HasExited -and -not $rec.Process.HasExited
+        $startUtc = [datetime]::UtcNow
+        $startMs = $clock.Elapsed.TotalMilliseconds
         $timer = [Diagnostics.Stopwatch]::StartNew()
         if ($target -eq 'idle') {
             Start-Sleep 10
@@ -298,9 +446,12 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
             if ($row.pnpCode -eq 3010) { $script:rebootRequired = $true }
         }
         $timer.Stop()
-        $row.endUtc = [DateTime]::UtcNow.ToString('o')
+        $endUtc = [datetime]::UtcNow
+        $endMs = $clock.Elapsed.TotalMilliseconds
+        $row.startUtc = $startUtc.ToString('o')
+        $row.endUtc = $endUtc.ToString('o')
         $row.elapsedMs = $timer.ElapsedMilliseconds
-        $row.activeAfter = -not $send.HasExited -and -not $rec.HasExited
+        $row.activeAfter = -not $send.Process.HasExited -and -not $rec.Process.HasExited
         $row.defaultAfter = Get-CaptureAlias
         $after = Read-Verifier
         $row.trimsAfter = $after.Trims
@@ -310,32 +461,42 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
             $row.trimsDelta = $row.trimsAfter - $row.trimsBefore
             if ($row.elapsedMs -gt 0) { $row.trimsPerSec = 1000.0 * $row.trimsDelta / $row.elapsedMs }
         }
-        if ($null -ne $row.pnpCode -and $row.pnpCode -ne 0) { throw "remove-device failed ($($row.pnpCode))" }
-        if ($waiting) { $row.waitingError = (Read-Result $waiting).error }
         $sent = Read-Result $send
-        $row.senderCode = $send.ExitCode
+        $row.senderCode = $send.Process.ExitCode
+        $row.senderResult = $sent.result
         $row.senderError = $sent.error
         $row.sentFrames = $sent.sentFrames
         $row.silenceFrames = $sent.silenceFrames
         $row.overrunFrames = $sent.overrunFrames
-        $row.overrun = $sent.error -eq 'OVERRUN' -or $sent.overrunFrames -gt 0
+        $row.overrun = $sent.overrun
+        $row.rawOverrun = $sent.error -eq 'OVERRUN' -or $sent.overrunFrames -gt 0 -or $sent.overrun.events -gt 0
         $record = Read-Result $rec
-        $row.recorderCode = $rec.ExitCode
+        $row.recorderCode = $rec.Process.ExitCode
+        $row.recorderResult = $record.result
         $row.recorderError = $record.error
         $row.recordedFrames = $record.frames
         $row.lastSoundMs = $record.lastSoundMs
-        $clean = $row.activeBefore -and $row.activeAfter -and $send.ExitCode -eq 0 -and
-            $sent.sentFrames -eq (5 * 192000 - 48000) -and $sent.silenceFrames -eq 0 -and
-            $sent.overrunFrames -eq 0 -and $record.lastSoundMs -ge 19700
-        $row.otherFailure = $rec.ExitCode -ne 0 -or $record.frames -ne (25 * 48000) -or
-            ($waiting -and ($waiting.ExitCode -ne 1 -or $row.waitingError -ne 'DEVICE_LOST')) -or
-            (-not $row.overrun -and -not $clean) -or $sent.silenceFrames -gt 0 -or
-            ($sent.error -and $sent.error -ne 'OVERRUN')
-        $row.result = if ($row.overrun) { 'overrun' } elseif ($row.otherFailure) { 'error' } else { 'clean' }
+
+        # Include observed wall-clock drift plus 1 ms for integer timestamps.
+        $drifts = @(0
+            ($startUtc - $baseUtc).TotalMilliseconds - $startMs
+            ($endUtc - $baseUtc).TotalMilliseconds - $endMs
+            ([datetime]::UtcNow - $baseUtc).TotalMilliseconds - $clock.Elapsed.TotalMilliseconds
+        ) | Measure-Object -Minimum -Maximum
+        $row.clockMarginMs = 1 + [math]::Ceiling($drifts.Maximum - $drifts.Minimum)
+        if ($waiting) {
+            $row.waitingError = (Read-Result $waiting).error
+            $row.waitingCode = $waiting.Process.ExitCode
+        }
+        $analyzer = Start-Tool $TonePath @('analyze', $wave, '--repeat','5','--min-tail','2.5','--json')
+        $row.tone = Read-Result $analyzer
+        $row.toneCode = $analyzer.Process.ExitCode
+        Set-TrialResult $row
+        if ($null -ne $row.pnpCode -and $row.pnpCode -ne 0) { throw "remove-device failed ($($row.pnpCode))" }
     } finally {
         $rows.Add([pscustomobject]$row)
-        $rows[-1] | ConvertTo-Json | Set-Content "$OutDir/$Case-$Trial.json"
-        Write-Host "$Case $Trial $($row.result) overrun=$($row.overrunFrames) pnp=$($row.pnpCode)"
+        $rows[-1] | ConvertTo-Json -Depth 12 | Set-Content "$OutDir/$Case-$Trial.json"
+        Write-Host "$Case $Trial $($row.result) overrun=$($row.overrunFrames) continuation=$($row.continuationPass) pnp=$($row.pnpCode)"
         Close-Tools
         Remove-Item -LiteralPath $wave -ErrorAction SilentlyContinue
     }
@@ -346,18 +507,43 @@ function Invoke-Trial([string] $Case, [int] $Trial, [string] $Rules, $Pair) {
 }
 
 function Export-Diagnostics {
-    ConvertTo-Json -InputObject $rows.ToArray() -Depth 4 | Set-Content "$OutDir/trials.json"
-    if ($rows.Count) { $rows | Export-Csv "$OutDir/trials.csv" -NoTypeInformation }
-    else { 'condition,order,trial,result' | Set-Content "$OutDir/trials.csv" }
-    $table = @('| Condition | Order | Status | Trials | OVERRUN before | OVERRUN since start | Other failures | Trims n | Median | Sum | trimsPerSec (mean) |',
-               '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|')
-    foreach ($case in $conditions) {
+    ConvertTo-Json -InputObject $rows.ToArray() -Depth 12 | Set-Content "$OutDir/trials.json"
+    if ($rows.Count) {
+        $rows | Select-Object * -ExcludeProperty overrun,tone | Export-Csv "$OutDir/trials.csv" -NoTypeInformation
+    } else { 'condition,order,trial,result' | Set-Content "$OutDir/trials.csv" }
+    $table = @("| Condition | Order | Status | Trials / planned | Raw OVERRUN trials | Events | Continuation pass | Fail | Other failures | Truncated |",
+               '|---|---|---|---:|---:|---:|---:|---:|---:|---:|')
+    $observations = @('| Condition | Before | During | After | Boundary unknown | Status | Write | Max pollGapMs | Max progressFrames |',
+                      '|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+    $audio = @('| Condition | Tone pass | Shortened trials | Silenced trials | Observed < sent overrun | Observed > sent overrun | Tone codes (trials) |',
+               '|---|---:|---:|---:|---:|---:|---|')
+    $trims = @('| Condition | Trims n | Median | Sum | trimsPerSec (mean) |',
+               '|---|---:|---:|---:|---:|')
+    foreach ($case in $Conditions) {
         $group = @($rows | Where-Object condition -eq $case)
-        $pre = @($group | Where-Object { $_.overrun -and -not $_.activeBefore }).Count
-        $during = @($group | Where-Object { $_.overrun -and $_.activeBefore }).Count
+        $raw = @($group | Where-Object rawOverrun).Count
+        $passed = @($group | Where-Object continuationPass).Count
+        $other = @($group | Where-Object otherFailure).Count
+        $truncated = @($group | Where-Object truncated).Count
+        $totals = @{}
+        foreach ($field in 'events','before','during','after','boundary_unknown','statusEvents','writeEvents') {
+            $totals[$field] = [long]($group | Measure-Object $field -Sum).Sum
+        }
+        $table += "| $case | $InstallOrder | $($statusByCase[$case]) | $($group.Count) / $TrialsPerCondition | $raw | $($totals.events) | $passed | $($group.Count - $passed) | $other | $truncated |"
+        $gap = ($group | Measure-Object maxPollGapMs -Maximum).Maximum
+        $progress = ($group | Measure-Object maxProgressFrames -Maximum).Maximum
+        $observations += "| $case | $($totals.before) | $($totals.during) | $($totals.after) | $($totals.boundary_unknown) | $($totals.statusEvents) | $($totals.writeEvents) | $gap | $progress |"
+        $tonePassed = @($group | Where-Object tonePass).Count
+        $shortened = @($group | Where-Object compressedFrames -gt 0).Count
+        $silenced = @($group | Where-Object silencedFrames -gt 0).Count
+        $measured = @($group | Where-Object { $null -ne $_.observedFrames -and $null -ne $_.overrunFrames })
+        $less = @($measured | Where-Object { $_.observedFrames -lt $_.overrunFrames }).Count
+        $more = @($measured | Where-Object { $_.observedFrames -gt $_.overrunFrames }).Count
+        $codes = ($group | Where-Object toneCodes | ForEach-Object { $_.toneCodes.Split(',') } |
+            Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
+        $audio += "| $case | $tonePassed | $shortened | $silenced | $less | $more | $codes |"
         $rates = @($group | Where-Object { $_.trimsPerSec -ne 'N/A' })
         $mean = if ($rates.Count) { [Math]::Round(($rates | Measure-Object trimsPerSec -Average).Average, 3) } else { 'N/A' }
-        $other = @($group | Where-Object otherFailure).Count
         $values = @($group | Where-Object { $_.trimsDelta -is [long] } | ForEach-Object trimsDelta | Sort-Object)
         $n = $values.Count
         $median = $sum = 'N/A'
@@ -365,8 +551,15 @@ function Export-Diagnostics {
             $median = ($values[[Math]::Floor(($n-1)/2)] + $values[[Math]::Floor($n/2)]) / 2
             $sum = ($values | Measure-Object -Sum).Sum
         }
-        $table += "| $case | $InstallOrder | $($statusByCase[$case]) | $($group.Count) | $pre | $during | $other | $n | $median | $sum | $mean |"
+        $trims += "| $case | $n | $median | $sum | $mean |"
     }
+    $table += '', 'Raw counts include failed trials. Other failures include operation, completion, invalid statistics and audio failures. Loss above 1,440 frames can also fail the audio check, so counts may overlap.'
+    $table += '', 'Event timing and operations cover retained items only (up to 64 per trial).', ''
+    $table += $observations
+    $table += '', 'WAV analysis (per-trial maxima across channels, categories may overlap).', ''
+    $table += $audio
+    $table += ''
+    $table += $trims
     $table += '', "Diagnostic only. Infrastructure failure: $failed. Endpoint aliases are local to this job."
     $table | Set-Content "$OutDir/summary.md"
     $table | Out-Host
@@ -415,7 +608,7 @@ try {
         }
     }
 
-    foreach ($case in $conditions) {
+    foreach ($case in $Conditions) {
         $statusByCase[$case] = 'running'
         try {
             foreach ($key in $InstallOrder.Split('-')) { Install-Target $key }
