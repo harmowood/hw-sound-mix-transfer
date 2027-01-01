@@ -36,6 +36,9 @@ public sealed partial class AppController
         public volatile Completion? Finished;
         public CaptureStatus? FinalStatus;
         public bool TerminalRecorded;
+        public OverrunCounts PendingOverruns;
+        public long? LastOverrunLogTicks;
+        public bool OverrunsClosed;
         public bool QueueCheckedAfterStop;
         public Exception? QueueError;
     }
@@ -561,6 +564,8 @@ public sealed partial class AppController
         {
             RefreshOverlayCandidateStatesLocked();
         }
+        // Give the existing failure record priority if the queue has only one slot left.
+        RecordOverrunsLocked(p, final: true);
         if (p.Kind == PartKind.Capture)
             CheckPreviewEmptyAndStopLocked(clearNotice: false);
         UpdateStopIndicatorsLocked();
@@ -1080,6 +1085,28 @@ public sealed partial class AppController
             });
         }
         return Task.WaitAny(completed.Task, p.Done.Task) == 0 && completed.Task.Result;
+    }
+
+    // stateLock serializes Poll, stop collection (including timeout) and shutdown.
+    // A rejected batch stays with this handle for the next Poll. At final collection
+    // make one attempt only, without waiting for the worker or the log queue.
+    private void RecordOverrunsLocked(Part p, bool final)
+    {
+        if (diagnostics is null || p.OverrunsClosed || p.Handle is not VirtualMicOutput mic) return;
+        long now = clock.GetTimestamp();
+        if (!final && p.LastOverrunLogTicks is long last && now - last < 60 * clock.Frequency) return;
+
+        p.OverrunsClosed = final;
+        p.PendingOverruns = p.PendingOverruns.Merge(mic.TakeOverruns());
+        if (p.PendingOverruns.Events == 0 ||
+            DestinationValidator.ResolveVirtualMic(p.Target?.DeviceId) is not { } target) return;
+
+        if (diagnostics.TryRecord(new OverrunSummaryEvent(DateTime.UtcNow, (int)target.Port,
+            p.PendingOverruns, mode, final)))
+        {
+            p.LastOverrunLogTicks = now;
+            p.PendingOverruns = default;
+        }
     }
 
     // Registration, Poll and stop collection can all observe the same terminal state.

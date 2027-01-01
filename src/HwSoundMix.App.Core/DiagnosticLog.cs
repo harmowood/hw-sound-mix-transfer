@@ -18,33 +18,48 @@ internal readonly record struct FailureEvent(
     DateTime Utc, DiagnosticTarget Target, CaptureState State, FailureStage Stage,
     int ErrorCode, AppMode Mode, VirtualMicFailureReason MicReason = VirtualMicFailureReason.None);
 
+internal readonly record struct OverrunSummaryEvent(
+    DateTime Utc, int MicNumber, OverrunCounts Counts, AppMode Mode, bool Final);
+
 internal sealed class DiagnosticLog : IDisposable
 {
     internal const int MaxBytes = 512 * 1024;
-    private readonly Channel<FailureEvent> queue;
+    private readonly record struct Entry(FailureEvent Failure, OverrunSummaryEvent? Summary);
+    private readonly Channel<Entry> queue;
     private readonly Task writer;
 
-    internal DiagnosticLog(string? directory = null, int capacity = 128, Action<FailureEvent>? write = null)
+    internal DiagnosticLog(string? directory = null, int capacity = 128, Action<FailureEvent>? write = null,
+        Action<OverrunSummaryEvent>? writeSummary = null)
     {
-        queue = Channel.CreateBounded<FailureEvent>(new BoundedChannelOptions(capacity)
+        queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(capacity)
         {
             SingleReader = true,
             AllowSynchronousContinuations = false,
             // Only TryWrite is used. Wait mode reports a full queue by returning false.
             FullMode = BoundedChannelFullMode.Wait
         });
-        write ??= entry => Append(directory, entry);
+        // A test sink replaces file output entirely, even if it observes only one event type.
+        if (write is null && writeSummary is null)
+        {
+            write = entry => Append(directory, Format(entry));
+            writeSummary = entry => Append(directory, Format(entry));
+        }
         writer = Task.Run(async () =>
         {
-            await foreach (FailureEvent entry in queue.Reader.ReadAllAsync())
+            await foreach (Entry entry in queue.Reader.ReadAllAsync())
             {
-                try { write(entry); }
-                catch (Exception) { /* Drop this event and retry on the next failure. */ }
+                try
+                {
+                    if (entry.Summary is { } summary) writeSummary?.Invoke(summary);
+                    else write?.Invoke(entry.Failure);
+                }
+                catch (Exception) { /* Drop this event only. */ }
             }
         });
     }
 
-    internal bool TryRecord(FailureEvent entry) => queue.Writer.TryWrite(entry);
+    internal bool TryRecord(FailureEvent entry) => queue.Writer.TryWrite(new(entry, null));
+    internal bool TryRecord(OverrunSummaryEvent entry) => queue.Writer.TryWrite(new(default, entry));
 
     public void Dispose()
     {
@@ -54,7 +69,22 @@ internal sealed class DiagnosticLog : IDisposable
         catch (AggregateException) { }
     }
 
-    private static void Append(string? directory, FailureEvent entry)
+    private static string Format(FailureEvent entry)
+    {
+        string stage = entry.MicReason == VirtualMicFailureReason.None
+            ? entry.Stage.ToString() : entry.MicReason.ToString();
+        return FormattableString.Invariant(
+            $"{entry.Utc:O}|{entry.Target}|{entry.State}|{stage}|0x{entry.ErrorCode:X8}|{entry.Mode}\n");
+    }
+
+    private static string Format(OverrunSummaryEvent entry)
+    {
+        var c = entry.Counts;
+        return FormattableString.Invariant(
+            $"{entry.Utc:O}|VirtualMic|Overrun|{entry.MicNumber}|{c.Events}|{c.OverrunFrames}|{c.MaxEventFrames}|{c.SilenceFrames}|{entry.Mode}|{(entry.Final ? "Final" : "Poll")}\n");
+    }
+
+    private static void Append(string? directory, string line)
     {
         if (directory is null)
         {
@@ -63,10 +93,6 @@ internal sealed class DiagnosticLog : IDisposable
             directory = Path.Combine(local, "HwSoundMix", "logs");
         }
 
-        string stage = entry.MicReason == VirtualMicFailureReason.None
-            ? entry.Stage.ToString() : entry.MicReason.ToString();
-        string line = FormattableString.Invariant(
-            $"{entry.Utc:O}|{entry.Target}|{entry.State}|{stage}|0x{entry.ErrorCode:X8}|{entry.Mode}\n");
         byte[] bytes = Encoding.UTF8.GetBytes(line);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "diagnostics.log");
