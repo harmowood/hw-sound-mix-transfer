@@ -2404,7 +2404,8 @@ public partial class MainWindow : Window
             politeMessages.Add("注意：親子関係にあるアプリが両方選ばれており、同じ音が2回入るおそれがあります");
 
         // 録音終了は上の緊急通知で一度だけ読む。別の終了列の案内に戻ったときも再読しない。
-        if (!string.IsNullOrEmpty(snap.Notice) && snap.Notice != prev.Notice &&
+        if (!string.IsNullOrEmpty(snap.Notice) &&
+            (snap.Notice != prev.Notice || snap.NoticeVersion != prev.NoticeVersion) &&
             !snap.Destinations.Any(d => d.ReceiverEndedNotice == snap.Notice))
             politeMessages.Add(snap.Notice);
         else if (snap.CanUndo && snap.UndoText != prev.UndoText && !string.IsNullOrEmpty(snap.UndoText))

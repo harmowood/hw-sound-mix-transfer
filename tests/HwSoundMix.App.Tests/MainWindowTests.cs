@@ -89,9 +89,15 @@ public sealed class MainWindowTests
                 ui.SetExternalOverlayOpen(true);
                 win.ForceApplySnapshotForTests();
                 Assert.IsFalse(button.IsEnabled);
+                Assert.IsTrue(ToolTipService.GetShowOnDisabled(button));
+                Assert.AreEqual("受け手の次の録音を待ちます", button.ToolTip);
+                Assert.Contains("使えるようになってから", win.FooterNoticeTextForTests.Text);
+                int polite = win.PoliteAnnouncementCountForTests;
                 ui.SetExternalOverlayOpen(false);
                 win.ForceApplySnapshotForTests();
                 Assert.IsTrue(button.IsEnabled);
+                Assert.AreEqual(message, win.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(polite, win.PoliteAnnouncementCountForTests);
 
                 // 文字倍率ごとの最小列幅で、ミュート表示が増えてもメニューと重ならない。
                 foreach (var (theme, scale, width, height) in new[]
@@ -140,6 +146,64 @@ public sealed class MainWindowTests
                 Assert.IsNull(button.ToolTip);
                 Assert.IsTrue(FindAllTextBlocks(cell).Any(t => t.Text == "機器なし"));
                 Assert.AreEqual("仮想マイク 1は機器がありません", win.FooterNoticeTextForTests.Text);
+            }
+            finally { win.Close(); }
+        });
+    }
+
+    [TestMethod]
+    public void ReceiverEndSupersedesOldNoticeButAllowsNewAndRepeatedNotices()
+    {
+        StaTestRunner.Run(() =>
+        {
+            using var ended = new ManualResetEventSlim();
+            var factory = new ScriptedLiveOutputFactory(
+                () => throw new InvalidOperationException(),
+                () => new ScriptedTestLiveOutput(ctx =>
+                {
+                    ctx.MarkLost(VirtualMicOutput.HResultCaptureEnded);
+                    ended.Set();
+                    return StopResult.Success;
+                }));
+            using var ui = new AppController(new DemoCaptureFactory(false), factory,
+                new DemoSourceCatalog(), new ScriptedDestinationCatalog(), new InMemoryPresetStoreForUi(failSave: true));
+            int row = ui.AddMicrophoneSource(new Microphone("m", "マイク")).ExistingId!.Value;
+            int id = ui.AddDestination(new("v", "仮想マイク", DestinationKind.VirtualMic, false)).ExistingId!.Value;
+            var win = new MainWindow(ui, isDemoMode: false, ownsController: false);
+            win.StopPollingForTests();
+            try
+            {
+                const string failure = "プリセットを保存できませんでした。";
+                ui.StartSend();
+                Assert.IsTrue(ended.Wait(5000));
+                // Poll が終了を取り込む前の失敗通知は、終了案内を隠さない。
+                void FailSave() => Assert.IsTrue(ui.SavePresetAsync("test").Wait(5000));
+                FailSave();
+                win.ForceApplySnapshotForTests();
+                Assert.AreEqual(failure, win.FooterNoticeTextForTests.Text);
+                int before = win.AssertiveAnnouncementCountForTests;
+                ui.Poll();
+                ui.WaitForReconcileIdle();
+                win.ForceApplySnapshotForTests();
+                Assert.Contains("受け手の録音が終了しました", win.FooterNoticeTextForTests.Text);
+                Assert.AreEqual(before + 1, win.AssertiveAnnouncementCountForTests);
+
+                void CheckNotice(Action action, string expected)
+                {
+                    int polite = win.PoliteAnnouncementCountForTests;
+                    action();
+                    win.ForceApplySnapshotForTests();
+                    win.ForceApplySnapshotForTests();
+                    Assert.AreEqual(expected, win.FooterNoticeTextForTests.Text);
+                    Assert.AreEqual(expected, win.LastPoliteAnnouncementForTests);
+                    Assert.AreEqual(polite + 1, win.PoliteAnnouncementCountForTests);
+                    Assert.AreEqual(before + 1, win.AssertiveAnnouncementCountForTests);
+                    Assert.AreEqual("再接続待ち", win.GetDestHeaderForTests(id)!.ReselectButton.Content);
+                }
+                CheckNotice(FailSave, failure);
+                CheckNotice(FailSave, failure);
+                CheckNotice(() => Assert.IsTrue(ui.ReselectSourceToMicrophone(row,
+                    new Microphone("m2", "別のマイク")).Succeeded), "ミュートを解除すると送信します");
             }
             finally { win.Close(); }
         });
@@ -3339,11 +3403,14 @@ public sealed class MainWindowTests
         protected override StopResult RunAfterRegistered(LiveOutputContext context) => run(context);
     }
 
-    private sealed class InMemoryPresetStoreForUi : IPresetStore
+    private sealed class InMemoryPresetStoreForUi(bool failSave = false) : IPresetStore
     {
         public IReadOnlyList<string> ListNames() => [];
         public string? ReadJson(string name) => null;
-        public void WriteJsonAtomic(string name, string json) { }
+        public void WriteJsonAtomic(string name, string json)
+        {
+            if (failSave) throw new IOException();
+        }
         public void Delete(string name) { }
     }
 }

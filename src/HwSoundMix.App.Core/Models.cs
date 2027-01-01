@@ -182,9 +182,9 @@ public sealed record DestinationSnapshot(
     bool ReceiverEnded = false,
     bool CanRewait = false)
 {
-    public string? ReceiverEndedNotice => ReceiverEnded
+    public string? ReceiverEndedNotice => !ReceiverEnded ? null : CanRewait
         ? $"{Name}：{StatusText}。続けるには［再接続待ち］を押してください"
-        : null;
+        : $"{Name}：{StatusText}。続けるには［再接続待ち］が使えるようになってから押してください";
 }
 
 public sealed record CellSnapshot(
@@ -281,6 +281,7 @@ public sealed record AppSnapshot(
     OverlaySnapshot Overlay,
     FocusTarget Focus,
     bool CanStartPreview = false,
-    bool HasUnconfirmedInputs = false);
+    bool HasUnconfirmedInputs = false,
+    long NoticeVersion = 0);
 
 public readonly record struct ActionResult(bool Succeeded, string? Message = null, int? ExistingId = null);

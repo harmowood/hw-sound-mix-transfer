@@ -283,6 +283,7 @@ internal sealed class DestinationHeaderControl : Border
             Cursor = Cursors.Hand
         };
         reselectButton.SetResourceReference(StyleProperty, "MixButtonStyle");
+        ToolTipService.SetShowOnDisabled(reselectButton, true);
         reselectButton.SetResourceReference(Control.ForegroundProperty, "InkBrush");
         reselectButton.Click += (_, _) =>
         {

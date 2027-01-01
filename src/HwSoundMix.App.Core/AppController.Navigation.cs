@@ -1385,15 +1385,20 @@ public sealed partial class AppController
             overlaySnap,
             focus,
             CanStartPreview: CanStartPreviewLocked,
-            HasUnconfirmedInputs: HasUnconfirmedInputsLocked);
+            HasUnconfirmedInputs: HasUnconfirmedInputsLocked,
+            NoticeVersion: noticeVersion);
     }
 
     private string? BuildNoticeLocked(List<DestinationSnapshot> columns)
     {
         if (powerNotificationBlocked)
             return powerNotificationError ?? notice;
-        if (columns.FirstOrDefault(d => d.ReceiverEnded) is { } ended)
-            return ended.ReceiverEndedNotice;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var d = columns[i];
+            if (d.ReceiverEnded && !endedAtNotice.Contains((d.Id, destinations[i].InstanceVersion)))
+                return d.ReceiverEndedNotice;
+        }
         // 再接続後の機器喪失や失敗を、受付時の案内で隠さない。
         if (notice is null && mode == AppMode.Sending && rewaitingDestinationId is int id &&
             columns.FirstOrDefault(d => d.Id == id) is { RuntimeState: CaptureState.Stopped or CaptureState.Starting } waiting)

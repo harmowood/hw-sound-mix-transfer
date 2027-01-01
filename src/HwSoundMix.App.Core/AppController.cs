@@ -72,7 +72,25 @@ public sealed partial class AppController : IDisposable
     private UndoRecord? undoRecord;
     private string? presetName;
     private List<string> presetNames = [];
-    private string? notice;
+    private long noticeVersion;
+    private readonly HashSet<(int Id, int Version)> endedAtNotice = [];
+    private string? notice
+    {
+        get;
+        set
+        {
+            field = value;
+            endedAtNotice.Clear();
+            if (value is null)
+                return;
+
+            // 画面更新を挟まない終了と通知も、stateLock 内での発生順に扱う。
+            noticeVersion++;
+            foreach (var d in destinations)
+                if (d.ReceiverEnded)
+                    endedAtNotice.Add((d.Id, d.InstanceVersion));
+        }
+    }
     private int? rewaitingDestinationId;
 
     private OverlayKind overlayKind = OverlayKind.None;
