@@ -50,6 +50,26 @@ public sealed class AppSettingsTests
     }
 
     [TestMethod]
+    public void RecordingDirectoryRoundTripsAndOlderSettingsStillLoad()
+    {
+        var settings = new AppSettingsData(ThemePreference.Dark, Path.Combine(Path.GetTempPath(), "録音 \"1\""));
+        Assert.AreEqual(settings, AppSettingsSerializer.DeserializeOrDefault(AppSettingsSerializer.Serialize(settings)));
+
+        // 保存先のない設定は、これまでと同じ形で書き、読み込む。
+        string withoutDirectory = AppSettingsSerializer.Serialize(new AppSettingsData(ThemePreference.Light));
+        Assert.DoesNotContain("recordingDirectory", withoutDirectory);
+        foreach (string json in new[]
+        {
+            withoutDirectory,
+            "{\"version\":1,\"theme\":\"light\"}",
+            "{\"version\":1,\"theme\":\"light\",\"recordingDirectory\":null}",
+            "{\"version\":1,\"theme\":\"light\",\"recordingDirectory\":\" \"}",
+            "{\"version\":1,\"theme\":\"light\",\"recordingDirectory\":5}"
+        })
+            Assert.AreEqual(new AppSettingsData(ThemePreference.Light), AppSettingsSerializer.DeserializeOrDefault(json), json);
+    }
+
+    [TestMethod]
     public void CorruptJsonWrongVersionAndUnknownThemeValuesFallbackToSystem()
     {
         string[] invalidInputs =

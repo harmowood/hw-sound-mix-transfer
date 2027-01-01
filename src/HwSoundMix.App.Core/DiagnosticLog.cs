@@ -1,6 +1,7 @@
 using System.Text;
 using System.Threading.Channels;
 using HwSoundMix.Capture;
+using HwSoundMix.Recording;
 
 namespace HwSoundMix.App.Core;
 
@@ -21,15 +22,19 @@ internal readonly record struct FailureEvent(
 internal readonly record struct OverrunSummaryEvent(
     DateTime Utc, int MicNumber, OverrunCounts Counts, AppMode Mode, bool Final);
 
+internal readonly record struct RecordingFailureEvent(
+    DateTime Utc, RecordingStopOutcome Outcome, RecordingFailureKind Kind, int ErrorCode, AppMode Mode);
+
 internal sealed class DiagnosticLog : IDisposable
 {
     internal const int MaxBytes = 512 * 1024;
-    private readonly record struct Entry(FailureEvent Failure, OverrunSummaryEvent? Summary);
+    private readonly record struct Entry(
+        FailureEvent Failure, OverrunSummaryEvent? Summary, RecordingFailureEvent? Recording = null);
     private readonly Channel<Entry> queue;
     private readonly Task writer;
 
     internal DiagnosticLog(string? directory = null, int capacity = 128, Action<FailureEvent>? write = null,
-        Action<OverrunSummaryEvent>? writeSummary = null)
+        Action<OverrunSummaryEvent>? writeSummary = null, Action<RecordingFailureEvent>? writeRecording = null)
     {
         queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(capacity)
         {
@@ -39,10 +44,11 @@ internal sealed class DiagnosticLog : IDisposable
             FullMode = BoundedChannelFullMode.Wait
         });
         // A test sink replaces file output entirely, even if it observes only one event type.
-        if (write is null && writeSummary is null)
+        if (write is null && writeSummary is null && writeRecording is null)
         {
             write = entry => Append(directory, Format(entry));
             writeSummary = entry => Append(directory, Format(entry));
+            writeRecording = entry => Append(directory, Format(entry));
         }
         writer = Task.Run(async () =>
         {
@@ -51,6 +57,7 @@ internal sealed class DiagnosticLog : IDisposable
                 try
                 {
                     if (entry.Summary is { } summary) writeSummary?.Invoke(summary);
+                    else if (entry.Recording is { } recording) writeRecording?.Invoke(recording);
                     else write?.Invoke(entry.Failure);
                 }
                 catch (Exception) { /* Drop this event only. */ }
@@ -60,6 +67,7 @@ internal sealed class DiagnosticLog : IDisposable
 
     internal bool TryRecord(FailureEvent entry) => queue.Writer.TryWrite(new(entry, null));
     internal bool TryRecord(OverrunSummaryEvent entry) => queue.Writer.TryWrite(new(default, entry));
+    internal bool TryRecord(RecordingFailureEvent entry) => queue.Writer.TryWrite(new(default, null, entry));
 
     public void Dispose()
     {
@@ -83,6 +91,9 @@ internal sealed class DiagnosticLog : IDisposable
         return FormattableString.Invariant(
             $"{entry.Utc:O}|VirtualMic|Overrun|{entry.MicNumber}|{c.Events}|{c.OverrunFrames}|{c.MaxEventFrames}|{c.SilenceFrames}|{entry.Mode}|{(entry.Final ? "Final" : "Poll")}\n");
     }
+
+    private static string Format(RecordingFailureEvent entry) => FormattableString.Invariant(
+        $"{entry.Utc:O}|Recording|{entry.Outcome}|{entry.Kind}|0x{entry.ErrorCode:X8}|{entry.Mode}\n");
 
     private static void Append(string? directory, string line)
     {

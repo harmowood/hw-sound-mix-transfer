@@ -10,7 +10,7 @@ public enum ThemePreference
     Dark
 }
 
-public sealed record AppSettingsData(ThemePreference Theme)
+public sealed record AppSettingsData(ThemePreference Theme, string? RecordingDirectory = null)
 {
     public static AppSettingsData Default => new(ThemePreference.System);
 }
@@ -42,6 +42,8 @@ public static class AppSettingsSerializer
             writer.WriteStartObject();
             writer.WriteNumber("version", CurrentVersion);
             writer.WriteString("theme", themeToken);
+            if (settings.RecordingDirectory is not null)
+                writer.WriteString("recordingDirectory", settings.RecordingDirectory);
             writer.WriteEndObject();
         }
 
@@ -73,13 +75,20 @@ public static class AppSettingsSerializer
                 return AppSettingsData.Default;
             }
 
+            string? recordingDirectory =
+                doc.RootElement.TryGetProperty("recordingDirectory", out JsonElement directoryEl) &&
+                directoryEl.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(directoryEl.GetString())
+                    ? directoryEl.GetString()
+                    : null;
+
             string? raw = themeEl.GetString();
             if (string.Equals(raw, "system", StringComparison.OrdinalIgnoreCase))
-                return new AppSettingsData(ThemePreference.System);
+                return new AppSettingsData(ThemePreference.System, recordingDirectory);
             if (string.Equals(raw, "light", StringComparison.OrdinalIgnoreCase))
-                return new AppSettingsData(ThemePreference.Light);
+                return new AppSettingsData(ThemePreference.Light, recordingDirectory);
             if (string.Equals(raw, "dark", StringComparison.OrdinalIgnoreCase))
-                return new AppSettingsData(ThemePreference.Dark);
+                return new AppSettingsData(ThemePreference.Dark, recordingDirectory);
 
             return AppSettingsData.Default;
         }

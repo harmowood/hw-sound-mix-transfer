@@ -5,6 +5,16 @@ namespace HwSoundMix.Engine;
 public readonly record struct SourceId(int Slot, int Generation);
 public readonly record struct OutputId(int Slot, int Generation);
 
+/// <summary>合成と同じ時刻の取得音を受け取る。経路の音量とミュートは反映しない。</summary>
+public interface IMixRecordingSink
+{
+    /// <summary>
+    /// 合成スレッドから、出力の後に1ブロックごとに呼ぶ。待機、I/O、ヒープ割り当て、例外を避けること。
+    /// 番号は処理が遅れると飛ぶ。入力はスロット順に並び、世代が0のスロットは未使用。呼び出し後は参照しないこと。
+    /// </summary>
+    void OnBlock(long blockIndex, ReadOnlySpan<float> inputBuffer, ReadOnlySpan<int> sourceGenerations);
+}
+
 public enum EngineState { Stopped, Running, Failed }
 
 public readonly record struct EngineStatus(
