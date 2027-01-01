@@ -34,10 +34,23 @@ internal static class RepeatAnalyzer
             int first = 0;
             while (first < samples.Length && Math.Abs(samples[first]) < amplitude * SampleTolerance)
                 first++;
-            if (first != start) loss = Align(samples, reference, first, length, rate, amplitude);
-            if (loss is null && first > 0) loss = Align(samples, reference, first - 1, length, rate, amplitude);
+            // 2音目までの短縮量は刻みの整数倍。最初の有音を越えない最も遅い開始位置を試す。
+            int second = FindStart(samples, reference.AsSpan(2 * rate), rate, amplitude, tones[1].StartMs);
+            int shifted = second - 2 * rate;
+            int step = StepFrames(rate);
+            int compressed = Math.Clamp((first - shifted) / step * step, 0, rate * BudgetMs / 1000);
+            foreach (int candidate in new[] { shifted + compressed, first, first - 1 }.Distinct())
+            {
+                if (candidate < 0 || candidate > first || candidate == start) continue;
+                loss = Align(samples, reference, candidate, length, rate, amplitude);
+                if (loss is not null) break;
+            }
         }
-        if (loss is null) codes.Add("UNEXPLAINED");
+        if (loss is null)
+        {
+            if (quiet > -50) codes.Add("NOISE");
+            codes.Add("UNEXPLAINED");
+        }
         else if (loss.ObservedFrames > rate * BudgetMs / 1000) codes.Add("LOSS_LIMIT");
         return new ChannelAnalysis(codes, level, quiet, null, tail, tones) { Loss = loss };
     }
@@ -56,10 +69,10 @@ internal static class RepeatAnalyzer
         return period;
     }
 
-    // RMS の立ち上がりは ms 単位。最初のフェードを使いサンプル単位に合わせる。
-    private static int FindStart(ReadOnlySpan<float> samples, float[] reference, int rate, double amplitude, int onsetMs)
+    // RMS の立ち上がりは ms 単位。指定した音のフェードを使いサンプル単位に合わせる。
+    private static int FindStart(ReadOnlySpan<float> samples, ReadOnlySpan<float> reference, int rate, double amplitude, int onsetMs)
     {
-        int onset = onsetMs * rate / 1000;
+        int onset = (int)((long)onsetMs * rate / 1000);
         int best = 0;
         double minimum = double.PositiveInfinity;
         int left = Math.Max(0, onset - rate / 100);
@@ -81,11 +94,13 @@ internal static class RepeatAnalyzer
         return best;
     }
 
+    // 48 kHz は 1 ms 刻み。44.1 kHz では整数フレームになる 10 ms 刻み。
+    private static int StepFrames(int rate) => rate == 48000 ? 48 : 441;
+
     private static ObservedLoss? Align(ReadOnlySpan<float> samples, float[] reference, int start,
         int length, int rate, double amplitude)
     {
-        // 48 kHz は 1 ms 刻み。44.1 kHz では整数フレームになる 10 ms 刻み。
-        int step = rate == 48000 ? 48 : 441;
+        int step = StepFrames(rate);
         int budget = rate * BudgetMs / 1000;
         if (samples.Length - start < length - budget) return null;
         const int invalid = int.MaxValue;
@@ -120,9 +135,13 @@ internal static class RepeatAnalyzer
                 else if (silent && i < silentEnd && inTone &&
                     (Math.Abs(expected) > SampleTolerance || (frame % rate >= rate / 100 && frame % rate < rate - rate / 100)))
                 {
-                    // 置換直後の元のサンプルもゼロなら、無音が1フレーム長く見える。
-                    bool crossing = i == silentEnd - 1 && (silentEnd - silentStart) % step == 1 &&
-                        Math.Abs(expected) < 0.001;
+                    // 両端がゼロ交差でも、刻みからはみ出た1フレームだけを末尾で引く。
+                    int runLength = silentEnd - silentStart;
+                    int firstFrame = frame - runLength + 1;
+                    bool crossing = i == silentEnd - 1 && runLength % step == 1 &&
+                        (Math.Abs(expected) < 0.001 ||
+                         (frame % rate >= runLength - 1 + rate / 100 &&
+                          Math.Abs(reference[firstFrame % reference.Length]) < 0.001));
                     muted[j] = crossing ? least : least + 1;
                 }
                 else if (Math.Abs(value - expected) <= (inTone ? SampleTolerance : 0.003))

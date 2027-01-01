@@ -21,6 +21,12 @@ public sealed class RepeatTests
 
     [TestMethod]
     [DataRow(0, 0)]
+    [DataRow(9, Packet)]
+    [DataRow(57, Packet * 2)]
+    [DataRow(200, Packet)]
+    [DataRow(409, Packet * 2)]
+    [DataRow(650, Packet)]
+    [DataRow(200, Packet * 3)]
     [DataRow(Rate / 2 + 10, 48)]
     [DataRow(Rate / 2 + 10, 30 * 48)]
     [DataRow(Rate / 2, Packet)]
@@ -43,6 +49,10 @@ public sealed class RepeatTests
 
     [TestMethod]
     [DataRow(Rate / 2, Packet)]
+    [DataRow(Rate / 2 + 1, Packet)]
+    [DataRow(Rate / 2 + 1, Packet * 3)]
+    [DataRow(Rate / 2 - Packet, Packet)]
+    [DataRow(Rate / 2, 1200)]
     [DataRow(2 * Rate + 3277, Packet * 2)]
     [DataRow(4 * Rate + 12000, Packet)]
     public void RecognizesSilentReplacement(int at, int frames)
@@ -53,6 +63,32 @@ public sealed class RepeatTests
         Assert.IsEmpty(result.Codes);
         Assert.AreEqual(0, result.Loss!.CompressedFrames);
         Assert.AreEqual(frames, result.Loss.SilencedFrames);
+    }
+
+    [TestMethod]
+    [DataRow(2 * Rate + 200)]
+    [DataRow(3 * Rate - 2 * Packet - 200)]
+    public void AcceptsSilentReplacementBesideFadeFragment(int at)
+    {
+        var data = Record();
+        data.AsSpan(Lead + at, 2 * Packet).Clear();
+        var result = Analyze(data);
+        Assert.IsTrue(result.QuietDb > -50);
+        Assert.IsEmpty(result.Codes, string.Join(",", result.Codes));
+        Assert.AreEqual(0, result.Loss!.CompressedFrames);
+        // 置換した960フレームのうち、フェード内の3フレームは元の振幅も許容誤差以内。
+        Assert.AreEqual(957, result.Loss.SilencedFrames);
+    }
+
+    [TestMethod]
+    public void ReportsUnexplainedNoiseBetweenTones()
+    {
+        var data = Record();
+        data.AsSpan(Lead + Rate + 5000, Packet).Fill(0.005f);
+        var result = Analyze(data);
+        Assert.HasCount(4, result.Segments);
+        Assert.Contains("NOISE", result.Codes);
+        Assert.IsNull(result.Loss);
     }
 
     [TestMethod]
@@ -104,7 +140,9 @@ public sealed class RepeatTests
     }
 
     [TestMethod]
-    public void AlignsAt44100WithOneMissingPacket()
+    [DataRow(44100 / 2)]
+    [DataRow(200)]
+    public void AlignsAt44100WithOneMissingPacket(int at)
     {
         const int rate = 44100;
         var data = new float[7 * rate];
@@ -118,7 +156,7 @@ public sealed class RepeatTests
                     Math.Sin(Math.Tau * hz * i / rate));
             }
         }
-        var result = ToneAnalyzer.Analyze(Cut(data, rate / 2, 441), rate, repeat: 2);
+        var result = ToneAnalyzer.Analyze(Cut(data, at, 441), rate, repeat: 2);
         Assert.IsEmpty(result.Codes);
         Assert.AreEqual(441, result.Loss!.CompressedFrames);
     }

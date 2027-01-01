@@ -46,10 +46,12 @@ public static class ToneAnalyzer
                     tones.Add(segment);
             }
             double? quiet = MeasureQuiet(rms, tones, peak);
+            // 無音置換の外に残ったフェードも雑音に見えるため、区間数が合えば波形照合を優先する。
+            if (tones.Count == 2 * repeat)
+                return RepeatAnalyzer.Analyze(samples, sampleRate, minTail, tones, level, quiet);
             if (quiet > -50) codes.Add("NOISE");
-            if (tones.Count != 2 * repeat) codes.Add("SEGMENTS");
-            if (codes.Count != 0) return new(codes, level, quiet, null, null, tones);
-            return RepeatAnalyzer.Analyze(samples, sampleRate, minTail, tones, level, quiet);
+            codes.Add("SEGMENTS");
+            return new(codes, level, quiet, null, null, tones);
         }
 
         if (segments.Count != 2)
