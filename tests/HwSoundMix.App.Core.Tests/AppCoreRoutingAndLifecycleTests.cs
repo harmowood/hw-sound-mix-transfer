@@ -27,7 +27,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         AppSnapshot snap = h.Controller.GetSnapshot();
         Assert.AreEqual(AppMode.Stopped, snap.Mode);
         Assert.IsEmpty(snap.Sources);
-        Assert.IsEmpty(snap.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, snap.Destinations.Single().Kind);
         Assert.IsEmpty(h.Captures.Created);
         Assert.IsEmpty(h.Outputs.Created);
         Assert.AreEqual(EngineState.Stopped, h.CurrentEngine.Status.State);
@@ -327,7 +327,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         h.Controller.LoadPresetAsync("座談会").Wait(TimeSpan.FromSeconds(5));
         int appRowId = h.Controller.GetSnapshot().Sources[0].Id;
         int micRowId = h.Controller.GetSnapshot().Sources[1].Id;
-        int vmicId = h.Controller.GetSnapshot().Destinations[0].Id;
+        int vmicId = h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
         Assert.IsTrue(h.Controller.ReselectSourceToApp(appRowId, new PlayingApp(new ProcessKey(101, 1000), "chat.exe")).Succeeded);
         Assert.IsFalse(h.Controller.GetSnapshot().Sources[0].RowMuted);
@@ -343,7 +343,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         h.Controller.WaitForReconcileIdle();
         appRowId = h.Controller.GetSnapshot().Sources[0].Id;
         micRowId = h.Controller.GetSnapshot().Sources[1].Id;
-        vmicId = h.Controller.GetSnapshot().Destinations[0].Id;
+        vmicId = h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
 
         h.Controller.SetRowMute(micRowId, true); // isolate appRow
         h.Controller.StartSend();
@@ -385,6 +385,12 @@ public sealed class AppCoreRoutingAndLifecycleTests
         Assert.IsFalse(h.Controller.GetSnapshot().Destinations.First(d => d.Id == vmicId).ColumnMuted);
         Assert.IsTrue(h.Controller.ReselectDestination(vmicId, new OutputDeviceInfo("vmic-1", "通話Bへ", DestinationKind.VirtualMic, false)).Succeeded);
         Assert.IsTrue(h.Controller.GetSnapshot().Destinations.First(d => d.Id == vmicId).ColumnMuted);
+        Assert.AreEqual("ミュートを解除すると送信します", h.Controller.GetSnapshot().Notice);
+
+        int monitorId = h.Controller.GetSnapshot().Destinations.Single(d => d.Kind == DestinationKind.Ear).Id;
+        Assert.IsTrue(h.Controller.ReselectDestination(monitorId, new OutputDeviceInfo("ear", "Ear", DestinationKind.Ear, false)).Succeeded);
+        Assert.IsTrue(h.Controller.GetSnapshot().Destinations.Single(d => d.Id == monitorId).ColumnMuted);
+        Assert.AreEqual("ミュートを解除するとモニター出力で聴こえます", h.Controller.GetSnapshot().Notice);
 
         h.Controller.StopAll();
         h.Controller.WaitForReconcileIdle();
@@ -851,7 +857,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         // R2: Table has only Ear (no virtual mic); StopSend must clear IsStoppingSend.
         using var h = new TestHarness();
         int a = h.Controller.AddMicrophoneSource(new Microphone("a", "a")).ExistingId!.Value;
-        h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+        h.Controller.AddDestination(new OutputDeviceInfo("ear", "モニター出力", DestinationKind.Ear, false));
 
         h.Controller.StartSend();
         h.Controller.WaitForReconcileIdle();
@@ -879,7 +885,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
             });
 
             h.Controller.AddMicrophoneSource(new Microphone("a", "a"));
-            h.Controller.AddDestination(new OutputDeviceInfo("ear", "自分の耳", DestinationKind.Ear, false));
+            h.Controller.AddDestination(new OutputDeviceInfo("ear", "モニター出力", DestinationKind.Ear, false));
 
             h.Controller.StartSend();
             Assert.IsTrue(ent.Wait(5_000));
@@ -1048,7 +1054,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
             hungTimer.IgnoreStop = true;
             h.Outputs.LatestFor("v1")!.ThrowOnStop = new TimeoutException("v1 failed");
 
-            h.Controller.RemoveDestination(h.Controller.GetSnapshot().Destinations[0].Id);
+            h.Controller.RemoveDestination(h.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id);
 
             // Both capture (mic:a) and remaining output (v2) MUST enter Stop() immediately WITHOUT waiting for hung MixEngine.Stop()!
             Assert.IsTrue(capStopEntered.Wait(5_000), "Capture.Stop() must run in parallel with MixEngine.Stop().");
@@ -1208,7 +1214,7 @@ public sealed class AppCoreRoutingAndLifecycleTests
         // While discarded v1 is blocked in Stop(), GetSnapshot() and controls return immediately!
         Assert.AreEqual(AppMode.Checking, h2.Controller.GetSnapshot().Mode);
         h2.Controller.SetColumnMute(v, true);
-        Assert.IsTrue(h2.Controller.GetSnapshot().Destinations[0].ColumnMuted);
+        Assert.IsTrue(h2.Controller.GetSnapshot().Destinations.First(d => d.Kind == DestinationKind.VirtualMic).ColumnMuted);
 
         outStopRelease.Set();
         h2.Controller.WaitForReconcileIdle();

@@ -4,19 +4,27 @@ public sealed record ToneSegment(int StartMs, int LengthMs, double? FrequencyHz,
 
 public sealed record ChannelAnalysis(
     IReadOnlyList<string> Codes, double LevelDbfs, double? QuietDb, int? GapMs, double? TailSec,
-    IReadOnlyList<ToneSegment> Segments);
+    IReadOnlyList<ToneSegment> Segments)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ObservedLoss? Loss { get; init; }
+}
 
 public static class ToneAnalyzer
 {
+    public const int MaxRepeat = 30;
     private const int EdgeExclusionMs = 20;
     private const double MinimumRms = 1e-6;
 
-    public static ChannelAnalysis Analyze(ReadOnlySpan<float> samples, int sampleRate, double minTail = 0)
+    public static ChannelAnalysis Analyze(ReadOnlySpan<float> samples, int sampleRate, double minTail = 0, int repeat = 1)
     {
         if (sampleRate is not (44_100 or 48_000))
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
         if (!double.IsFinite(minTail) || minTail < 0)
             throw new ArgumentOutOfRangeException(nameof(minTail));
+
+        if (repeat is < 1 or > MaxRepeat)
+            throw new ArgumentOutOfRangeException(nameof(repeat));
 
         double[] rms = MeasureRms(samples, sampleRate);
         double peak = rms.Length == 0 ? MinimumRms : rms.Max();
@@ -26,6 +34,26 @@ public static class ToneAnalyzer
 
         var codes = new List<string>();
         List<ToneSegment> segments = FindSegments(rms, peak / 2);
+        if (repeat > 1)
+        {
+            // 無音置換で分かれた有音をまとめる。中の全サンプルは参照波形と照合する。
+            List<ToneSegment> tones = [];
+            foreach (var segment in segments)
+            {
+                if (tones.Count > 0 && segment.StartMs - EndMs(tones[^1]) <= 30)
+                    tones[^1] = tones[^1] with { LengthMs = EndMs(segment) - tones[^1].StartMs };
+                else
+                    tones.Add(segment);
+            }
+            double? quiet = MeasureQuiet(rms, tones, peak);
+            // 無音置換の外に残ったフェードも雑音に見えるため、区間数が合えば波形照合を優先する。
+            if (tones.Count == 2 * repeat)
+                return RepeatAnalyzer.Analyze(samples, sampleRate, minTail, tones, level, quiet);
+            if (quiet > -50) codes.Add("NOISE");
+            codes.Add("SEGMENTS");
+            return new(codes, level, quiet, null, null, tones);
+        }
+
         if (segments.Count != 2)
             codes.Add("SEGMENTS");
 

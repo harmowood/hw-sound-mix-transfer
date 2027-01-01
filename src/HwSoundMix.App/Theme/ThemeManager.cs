@@ -137,6 +137,14 @@ internal static class ThemeManager
         else
             ApplyLightColors(resources);
 
+        if (effective == AppThemeMode.HighContrast)
+        {
+            resources["MonitorHeadBrush"] = resources["HeadBrush"];
+            resources["MonitorCellBrush"] = resources["PaperBrush"];
+            resources["MonitorOffBrush"] = resources["OffBrush"];
+            resources["MonitorEdgeBrush"] = resources["EdgeBrush"];
+        }
+
         resources["IsHighContrast"] = effective == AppThemeMode.HighContrast;
         resources["FocusBorderThickness"] = effective == AppThemeMode.HighContrast
             ? new Thickness(3)
@@ -178,6 +186,10 @@ internal static class ThemeManager
         SetBrush(r, "BgBrush", "#EEF2F6");
         SetBrush(r, "PaperBrush", "#FFFFFF");
         SetBrush(r, "HeadBrush", "#F4F7FA");
+        SetBrush(r, "MonitorHeadBrush", "#E3EEFA");
+        SetBrush(r, "MonitorCellBrush", "#F3F8FE");
+        SetBrush(r, "MonitorOffBrush", "#EEF4FB");
+        SetBrush(r, "MonitorEdgeBrush", "#1557A0");
         SetBrush(r, "InkBrush", "#16293C");
         SetBrush(r, "SubBrush", "#506173");
         SetBrush(r, "EdgeBrush", "#C6D0DC");
@@ -215,6 +227,10 @@ internal static class ThemeManager
         SetBrush(r, "BgBrush", "#10151D");
         SetBrush(r, "PaperBrush", "#1B2430");
         SetBrush(r, "HeadBrush", "#222E3C");
+        SetBrush(r, "MonitorHeadBrush", "#1D3B5A");
+        SetBrush(r, "MonitorCellBrush", "#1A2C40");
+        SetBrush(r, "MonitorOffBrush", "#182636");
+        SetBrush(r, "MonitorEdgeBrush", "#76B8FF");
         SetBrush(r, "InkBrush", "#F2F6FC");
         SetBrush(r, "SubBrush", "#C1CFDF");
         SetBrush(r, "EdgeBrush", "#415064");

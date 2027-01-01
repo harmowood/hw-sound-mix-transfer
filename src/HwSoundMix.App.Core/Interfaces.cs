@@ -164,7 +164,7 @@ public sealed class PlaceholderDestinationCatalog : IDestinationCatalog
 
     public IReadOnlyList<OutputDeviceInfo> GetPlaybackDevices() =>
     [
-        new OutputDeviceInfo("placeholder-ear-1", "仮の自分の耳（音は鳴りません）", DestinationKind.Ear, IsPlaceholder: true)
+        new OutputDeviceInfo("placeholder-ear-1", "仮のモニター出力（音は鳴りません）", DestinationKind.Ear, IsPlaceholder: true)
     ];
 }
 

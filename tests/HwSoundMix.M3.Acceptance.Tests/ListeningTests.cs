@@ -103,7 +103,7 @@ public sealed class ListeningTests
     [TestMethod]
     [DataRow("remove source")]
     [DataRow("remove destination")]
-    [DataRow("remove ear")]
+    [DataRow("clear ear")]
     [DataRow("lose source")]
     [DataRow("lose destination")]
     [DataRow("lose ear")]
@@ -125,7 +125,7 @@ public sealed class ListeningTests
         {
             case "remove source": b.Ui.RemoveSource(b.A); break;
             case "remove destination": b.Ui.RemoveDestination(b.V); break;
-            case "remove ear": b.Ui.RemoveDestination(b.E); break;
+            case "clear ear": b.Ui.ClearMonitorDevice(b.E); break;
             case "lose source": b["m1"].State = CaptureState.Lost; break;
             case "lose destination": b["v1"].State = CaptureState.Lost; break;
             case "lose ear": b["e1"].State = CaptureState.Lost; break;

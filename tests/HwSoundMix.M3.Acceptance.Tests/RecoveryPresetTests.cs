@@ -50,18 +50,19 @@ public sealed class RecoveryPresetTests
         Assert.IsFalse(s.AutoReduce);
         if (scenario == "empty")
         {
-            Assert.AreEqual(0, s.Sources.Count + s.Destinations.Count + s.Cells.Count);
+            Assert.AreEqual(0, s.Sources.Count + s.Cells.Count);
+            Assert.AreEqual(DestinationKind.Ear, s.Destinations.Single().Kind);
             return;
         }
         Assert.AreEqual(2, s.Sources.Count);
-        Assert.AreEqual(1, s.Destinations.Count);
+        Assert.AreEqual(2, s.Destinations.Count);
         Assert.AreEqual(scenario == "normal" ? "m1" : null, s.Sources[0].Target.MicrophoneId);
-        Assert.AreEqual(scenario == "normal" ? "v1" : null, s.Destinations[0].Target.DeviceId);
+        Assert.AreEqual(scenario == "normal" ? "v1" : null, s.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Target.DeviceId);
         Assert.IsFalse(s.Sources[1].Target.IsAssigned);
-        Assert.AreEqual(r.B, s.Destinations[0].TargetAppSourceId);
+        Assert.AreEqual(r.B, s.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).TargetAppSourceId);
         Assert.IsFalse(s.Sources[0].RowMuted);
         Assert.IsTrue(s.Sources[1].RowMuted);
-        Assert.IsTrue(s.Destinations[0].ColumnMuted);
+        Assert.IsTrue(s.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).ColumnMuted);
         var a = s.Cells[(r.A, r.V)];
         var b = s.Cells[(r.B, r.V)];
         Assert.AreEqual((75, false, true), (a.VolumePercent, a.CellMuted, a.Locked));
@@ -110,7 +111,8 @@ public sealed class RecoveryPresetTests
         r.Idle();
         Assert.AreEqual(data, r.Files["bad"]);
         Assert.AreEqual(AppMode.Stopped, r.S.Mode);
-        Assert.AreEqual(0, r.S.Sources.Count + r.S.Destinations.Count + r.S.Cells.Count);
+        Assert.AreEqual(0, r.S.Sources.Count + r.S.Cells.Count);
+        Assert.AreEqual(DestinationKind.Ear, r.S.Destinations.Single().Kind);
         Assert.IsFalse(string.IsNullOrWhiteSpace(r.S.Notice));
         Assert.IsTrue(r.Parts.All(p => p.Stops == 1));
         Level(r["v1"].Read(), 0);

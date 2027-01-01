@@ -59,8 +59,8 @@ public sealed class PresetTests
         Assert.HasCount(2, s.Destinations);
         var mic = s.Sources[0];
         var app = s.Sources[1];
-        var output = s.Destinations[0];
-        var ear = s.Destinations[1];
+        var output = s.Destinations.First(d => d.Kind == DestinationKind.VirtualMic);
+        var ear = s.Destinations.Single(d => d.Kind == DestinationKind.Ear);
         Assert.AreEqual(("voice", SourceKind.Microphone, false), (mic.Name, mic.Kind, mic.RowMuted));
         Assert.AreEqual(("guest", SourceKind.App, true), (app.Name, app.Kind, app.RowMuted));
         Assert.AreEqual("call.exe", app.Target.AppExeName);
@@ -99,7 +99,7 @@ public sealed class PresetTests
         await b.Ui.LoadPresetAsync("bad");
         b.Idle();
         Assert.IsEmpty(b.S.Sources);
-        Assert.IsEmpty(b.S.Destinations);
+        Assert.AreEqual(DestinationKind.Ear, b.S.Destinations.Single().Kind);
         Assert.IsEmpty(b.S.Cells);
         Assert.IsFalse(string.IsNullOrEmpty(b.S.Notice));
         Assert.AreEqual(damaged, b.Files["bad"]);

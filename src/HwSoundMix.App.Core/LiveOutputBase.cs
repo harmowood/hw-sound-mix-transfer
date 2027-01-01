@@ -147,8 +147,10 @@ internal sealed class LiveOutputContext
         startFlag?.Signal();
     }
 
-    public void MarkLost(int errorCode) => owner.SetTerminalState(CaptureState.Lost, errorCode);
-    public void MarkFailed(int errorCode) => owner.SetTerminalState(CaptureState.Failed, errorCode);
+    public void MarkLost(int errorCode, FailureStage stage = FailureStage.Exception) =>
+        owner.SetTerminalState(CaptureState.Lost, errorCode, stage);
+    public void MarkFailed(int errorCode, FailureStage stage = FailureStage.Exception) =>
+        owner.SetTerminalState(CaptureState.Failed, errorCode, stage);
     public void UpdateCounters(long droppedFrames, long silenceFrames) => owner.UpdateCounters(droppedFrames, silenceFrames);
 }
 
@@ -188,6 +190,9 @@ internal abstract class LiveOutputBase : ILiveOutput
     internal Action? OnAfterFinalStopResultBeforeWorkerExit { get; set; }
 
     public CaptureStatus Status => ReadStatus().Status;
+
+    // Written once under stateLock and read only after observing a terminal status.
+    internal FailureStage TerminalStage { get; private set; } = FailureStage.Exception;
 
     public LiveOutputStatus ReadStatus()
     {
@@ -392,13 +397,14 @@ internal abstract class LiveOutputBase : ILiveOutput
         }
     }
 
-    internal void SetTerminalState(CaptureState terminal, int hr)
+    internal void SetTerminalState(CaptureState terminal, int hr, FailureStage stage = FailureStage.Exception)
     {
         lock (stateLock)
         {
             if (state is CaptureState.Lost or CaptureState.Failed)
                 return;
             state = terminal;
+            TerminalStage = stage;
             waitReason = OutputWaitReason.None;
             errorCode = hr;
         }

@@ -224,6 +224,7 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
     private readonly Lock gate = new();
     private CaptureState state = CaptureState.Stopped;
     private int errorCode;
+    private long capturedFrames;
     private int session;
 
     public string Tag { get; }
@@ -254,7 +255,7 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
             if (ThrowOnStatus is not null)
                 throw ThrowOnStatus;
             lock (gate)
-                return new CaptureStatus(state, errorCode, 0, 0);
+                return new CaptureStatus(state, errorCode, capturedFrames, 0);
         }
     }
 
@@ -270,6 +271,7 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
         {
             StartCalls++;
             session = Queue.Start();
+            capturedFrames = 0;
             state = CaptureState.Running;
             errorCode = 0;
         }
@@ -309,7 +311,10 @@ internal sealed class FakeCaptureHandle : ICaptureHandle
     {
         int s;
         lock (gate)
+        {
             s = session;
+            capturedFrames += samples.Length;
+        }
         Queue.Write(s, samples);
     }
 

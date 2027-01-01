@@ -70,7 +70,7 @@ internal sealed class DemoRuntime : IDisposable
         int vAId = Controller.AddDestination(new OutputDeviceInfo("demo-vmic-a", "通話Aへ", DestinationKind.VirtualMic, IsPlaceholder: true)).ExistingId!.Value;
         int vBId = Controller.AddDestination(new OutputDeviceInfo("demo-vmic-b", "通話Bへ", DestinationKind.VirtualMic, IsPlaceholder: true)).ExistingId!.Value;
         int vCId = Controller.AddDestination(new OutputDeviceInfo("demo-vmic-c", "通話Cへ", DestinationKind.VirtualMic, IsPlaceholder: true)).ExistingId!.Value;
-        int earId = Controller.AddDestination(new OutputDeviceInfo("demo-ear-1", "自分の耳", DestinationKind.Ear, IsPlaceholder: true)).ExistingId!.Value;
+        int earId = Controller.AddDestination(new OutputDeviceInfo("demo-ear-1", "ヘッドホン（見本）", DestinationKind.Ear, IsPlaceholder: true)).ExistingId!.Value;
 
         Controller.SetDestinationTargetApp(vAId, appAId);
         Controller.SetDestinationTargetApp(vBId, appBId);

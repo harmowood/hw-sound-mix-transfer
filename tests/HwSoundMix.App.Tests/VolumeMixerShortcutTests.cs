@@ -149,17 +149,21 @@ public sealed class VolumeMixerShortcutTests
                 Assert.AreEqual("Windowsの音量ミキサーを開く", AutomationProperties.GetName(window.OpenVolumeMixerButtonForTests));
                 Assert.AreEqual(Visibility.Collapsed, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                // 2. Tab order includes OpenVolumeMixerButton right before DismissEarOverlapButton.
+                // 2. Tab order follows visual layout: Table -> OpenVolumeMixerButton -> DismissEarOverlapButton (and reverse).
                 AppSnapshot snap = demo.Controller.GetSnapshot();
                 TableCellControl cell = window.GetCellForTests(appId, earId)!;
-                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: true, snap));
+                Assert.IsTrue(window.TryHandleRegionTab(cell, reverse: false, snap));
+                Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
                 Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 Assert.IsTrue(window.TryHandleRegionTab(window.DismissEarOverlapButtonForTests, reverse: true, snap));
                 Assert.AreSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
 
-                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: false, snap));
-                Assert.AreSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
+                Assert.IsTrue(window.TryHandleRegionTab(window.OpenVolumeMixerButtonForTests, reverse: true, snap));
+                Assert.AreNotSame(window.OpenVolumeMixerButtonForTests, window.LastRegionTabTargetForTests);
+                Assert.AreNotSame(window.DismissEarOverlapButtonForTests, window.LastRegionTabTargetForTests);
 
                 // 3. UIA Invoke triggers ms-settings:apps-volume and shows no error on success.
                 InvokeButton(window, window.OpenVolumeMixerButtonForTests);
@@ -202,7 +206,7 @@ public sealed class VolumeMixerShortcutTests
     }
 
     [TestMethod]
-    public void AddDestinationAndReselectOverlays_EarOverlapAdvisoryButton_AccessibleTabOrderAndLaunchStates()
+    public void MonitorSelectionOverlay_EarOverlapAdvisoryButton_AccessibleTabOrderAndLaunchStates()
     {
         StaTestRunner.Run(() =>
         {
@@ -222,8 +226,8 @@ public sealed class VolumeMixerShortcutTests
 
             try
             {
-                // 1. AddDestination overlay shows the volume mixer button inside overlayEarOverlapAdvisory.
-                demo.Controller.OpenAddDestinationOverlay();
+                // 1. monitor selection overlay shows the volume mixer button inside overlayEarOverlapAdvisory.
+                demo.Controller.OpenReselectDestinationOverlay(demo.Controller.GetSnapshot().Destinations[0].Id);
                 Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().Overlay.IsLoading, 5_000));
                 window.ForceApplySnapshotForTests();
 
@@ -237,7 +241,7 @@ public sealed class VolumeMixerShortcutTests
                 Assert.AreEqual("Windowsの音量ミキサーを開く", AutomationProperties.GetName(overlayBtn));
                 Assert.AreEqual(Visibility.Collapsed, overlayErr.Visibility);
 
-                // 2. Keyboard Tab inside AddDestination overlay reaches the volume mixer button.
+                // 2. Keyboard Tab inside monitor selection overlay reaches the volume mixer button.
                 UIElement? current = window.OverlayRefreshButton;
                 bool reachedButton = false;
                 for (int i = 0; i < 16; i++)
@@ -250,7 +254,7 @@ public sealed class VolumeMixerShortcutTests
                         break;
                     }
                 }
-                Assert.IsTrue(reachedButton, "Tab navigation in AddDestination overlay must reach OverlayOpenVolumeMixerButton.");
+                Assert.IsTrue(reachedButton, "Tab navigation in monitor selection overlay must reach OverlayOpenVolumeMixerButton.");
 
                 // Shift+Tab from the button moves away, and forward Tab returns to it.
                 Assert.IsTrue(window.DispatchKeyDown(Key.Tab, ctrl: false, shift: true, overlayBtn));
@@ -374,17 +378,17 @@ public sealed class VolumeMixerShortcutTests
                         host.UpdateLayout();
                     }
 
-                    // 1. Fail on main banner, then scroll BannerScrollViewer away from the error text.
+                    // 1. Fail on main banner, then scroll EarOverlapScrollViewer away from the error text.
                     Assert.AreEqual(Visibility.Visible, window.EarOverlapBannerForTests.Visibility);
                     InvokeButton(window, window.OpenVolumeMixerButtonForTests);
                     FlushLayout();
                     Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                    ScrollViewer bannerScroll = window.BannerScrollViewerForTests;
-                    Assert.IsGreaterThan(0.0, bannerScroll.ScrollableHeight, "BannerScrollViewer should be scrollable at 540x420 @ 200% text.");
-                    bannerScroll.ScrollToVerticalOffset(0.0);
+                    ScrollViewer earOverlapScroll = window.EarOverlapScrollViewerForTests;
+                    Assert.IsGreaterThan(0.0, earOverlapScroll.ScrollableHeight, "EarOverlapScrollViewer should be scrollable at 540x420 @ 200% text.");
+                    earOverlapScroll.ScrollToVerticalOffset(0.0);
                     FlushLayout();
-                    double bannerOffsetBefore = bannerScroll.VerticalOffset;
+                    double bannerOffsetBefore = earOverlapScroll.VerticalOffset;
 
                     for (int i = 0; i < 3; i++)
                     {
@@ -392,11 +396,11 @@ public sealed class VolumeMixerShortcutTests
                         FlushLayout();
                     }
 
-                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
-                        "Periodic snapshot refresh must not snap BannerScrollViewer back to error text.");
+                    Assert.AreEqual(bannerOffsetBefore, earOverlapScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap EarOverlapScrollViewer back to error text.");
 
-                    // 2. Keep banner visible, open AddDestination overlay, fail inside overlay, scroll overlay away.
-                    demo.Controller.OpenAddDestinationOverlay();
+                    // 2. Keep banner visible, open monitor selection overlay, fail inside overlay, scroll overlay away.
+                    demo.Controller.OpenReselectDestinationOverlay(demo.Controller.GetSnapshot().Destinations[0].Id);
                     Assert.IsTrue(SpinWait.SpinUntil(() => !demo.Controller.GetSnapshot().Overlay.IsLoading, 5_000));
                     window.ForceApplySnapshotForTests();
                     FlushLayout();
@@ -430,8 +434,8 @@ public sealed class VolumeMixerShortcutTests
 
                     Assert.AreEqual(expectedOverlayOffset, overlayScroll.VerticalOffset, 0.5,
                         "Periodic snapshot refresh must not snap overlay ScrollViewer back to error text.");
-                    Assert.AreEqual(bannerOffsetBefore, bannerScroll.VerticalOffset, 0.5,
-                        "Periodic snapshot refresh must not snap BannerScrollViewer while overlay is open.");
+                    Assert.AreEqual(bannerOffsetBefore, earOverlapScroll.VerticalOffset, 0.5,
+                        "Periodic snapshot refresh must not snap EarOverlapScrollViewer while overlay is open.");
 
                     demo.Controller.CloseOverlay();
                     window.ForceApplySnapshotForTests();
@@ -489,8 +493,8 @@ public sealed class VolumeMixerShortcutTests
                 InvokeButton(window, window.OpenVolumeMixerButtonForTests);
                 Assert.AreEqual(Visibility.Visible, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                // 2. Open AddDestination overlay -> previous banner error is cleared (not carried into overlay).
-                controller.OpenAddDestinationOverlay();
+                // 2. Open monitor selection overlay -> previous banner error is cleared (not carried into overlay).
+                controller.OpenReselectDestinationOverlay(earId);
                 Assert.IsTrue(SpinWait.SpinUntil(() => !controller.GetSnapshot().Overlay.IsLoading, 5_000));
                 window.ForceApplySnapshotForTests();
 
@@ -498,7 +502,7 @@ public sealed class VolumeMixerShortcutTests
                 Assert.AreEqual(Visibility.Collapsed, window.OverlayEarOverlapErrorTextForTests.Visibility);
                 Assert.AreEqual(Visibility.Collapsed, window.EarOverlapLaunchErrorTextForTests.Visibility);
 
-                // 3. Fail inside AddDestination overlay -> error visible inside overlay.
+                // 3. Fail inside monitor selection overlay -> error visible inside overlay.
                 Button? overlayBtn = window.OverlayOpenVolumeMixerButtonForTests;
                 Assert.IsNotNull(overlayBtn);
                 InvokeButton(window, overlayBtn);

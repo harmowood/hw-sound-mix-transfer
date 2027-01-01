@@ -6,7 +6,7 @@
         Width="1280"
         Height="780"
         MinWidth="540"
-        MinHeight="420"
+        MinHeight="600"
         Background="{DynamicResource BgBrush}"
         Foreground="{DynamicResource InkBrush}"
         FontFamily="Segoe UI, Yu Gothic UI, Meiryo"
@@ -28,7 +28,9 @@
             <RowDefinition Height="Auto" />
             <!-- Row 2: Main sticky-header mixer table -->
             <RowDefinition Height="*" />
-            <!-- Row 3: Footer bar -->
+            <!-- Row 3: Ear overlap advisory banner (below table so mixer table Y never shifts) -->
+            <RowDefinition Height="Auto" />
+            <!-- Row 4: Footer bar -->
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
@@ -94,7 +96,7 @@
                                     Click="OnStartCheckClick"
                                     Margin="0,0,8,0"
                                     ToolTip="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。"
-                                    a:AutomationProperties.Name="自分の耳で確認"
+                                    a:AutomationProperties.Name="モニター出力で確認"
                                     a:AutomationProperties.HelpText="入力の音量を表示し、選んだ再生機器で音を聴けます。相手には送りません。" />
                             <Button x:Name="StartSendButton"
                                     Style="{DynamicResource PrimaryButtonStyle}"
@@ -109,9 +111,9 @@
                                 Click="OnStopSendClick"
                                 Visibility="Collapsed"
                                 Margin="0,0,4,0"
-                                ToolTip="自分の耳には引き続き聞こえます"
+                                ToolTip="モニター出力には引き続き聞こえます"
                                 a:AutomationProperties.Name="送信を停止"
-                                a:AutomationProperties.HelpText="自分の耳には引き続き聞こえます" />
+                                a:AutomationProperties.HelpText="モニター出力には引き続き聞こえます" />
                         <Border x:Name="StopDivider"
                                 Width="1"
                                 Height="30"
@@ -276,55 +278,6 @@
                 </DockPanel>
             </Border>
 
-            <Border x:Name="EarOverlapBanner"
-                    Visibility="Collapsed"
-                    Background="{DynamicResource BannerBgBrush}"
-                    BorderBrush="{DynamicResource BannerEdgeBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Padding="12,7,12,7"
-                    Margin="0,0,0,4">
-                <DockPanel LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Right"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Center"
-                                Margin="12,0,0,0">
-                        <Button x:Name="OpenVolumeMixerButton"
-                                Style="{DynamicResource MixButtonStyle}"
-                                Content="音量ミキサーを開く"
-                                Foreground="{DynamicResource InkBrush}"
-                                Padding="10,0,10,0"
-                                Margin="0,0,8,0"
-                                Click="OnOpenVolumeMixerClick"
-                                ToolTip="Windowsの音量ミキサーを開きます"
-                                a:AutomationProperties.Name="Windowsの音量ミキサーを開く" />
-                        <Button x:Name="DismissEarOverlapButton"
-                                Style="{DynamicResource MixButtonStyle}"
-                                Content="閉じる"
-                                Foreground="{DynamicResource InkBrush}"
-                                Click="OnDismissEarOverlapClick"
-                                a:AutomationProperties.Name="二重再生の案内を閉じる" />
-                    </StackPanel>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="EarOverlapBannerText"
-                                   Text="同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。"
-                                   FontSize="{DynamicResource FontSmall}"
-                                   Foreground="{DynamicResource BannerFgBrush}"
-                                   FontWeight="SemiBold"
-                                   TextWrapping="Wrap"
-                                   VerticalAlignment="Center"
-                                   a:AutomationProperties.Name="同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、［聴］を解除し、そのアプリの「自分の耳」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。" />
-                        <TextBlock x:Name="EarOverlapLaunchErrorText"
-                                   Visibility="Collapsed"
-                                   FontSize="{DynamicResource FontSmall}"
-                                   Foreground="{DynamicResource MuteBrush}"
-                                   FontWeight="SemiBold"
-                                   TextWrapping="Wrap"
-                                   Margin="0,6,0,0" />
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
             <Border x:Name="ErrorBanner"
                     Visibility="Collapsed"
                     Background="{DynamicResource PinkBrush}"
@@ -405,30 +358,29 @@
                             Background="{DynamicResource HeadBrush}"
                             BorderBrush="{DynamicResource EdgeBrush}"
                             BorderThickness="0,0,1,1"
-                            Padding="14,10,14,10">
+                            Padding="14,5,14,5">
                         <Grid VerticalAlignment="Center">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="10" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <DockPanel Grid.Row="0">
-                                <TextBlock Text="音源 ↓"
-                                           FontWeight="Bold"
-                                           FontSize="{DynamicResource FontBody}"
+                            <StackPanel Grid.Row="0">
+                                <TextBlock x:Name="SourceAxisLabel" Text="音源（取り込む音）↓"
+                                           a:AutomationProperties.Name="音源（取り込む音）"
+                                           FontWeight="Bold" FontSize="{DynamicResource FontBody}"
                                            Foreground="{DynamicResource InkBrush}" />
-                                <TextBlock Text="送り先 →"
-                                           DockPanel.Dock="Right"
+                                <TextBlock x:Name="DestinationAxisLabel" Text="送り先（届ける先）→"
+                                           a:AutomationProperties.Name="送り先（届ける先）"
                                            HorizontalAlignment="Right"
-                                           FontWeight="Bold"
-                                           FontSize="{DynamicResource FontBody}"
+                                           FontWeight="Bold" FontSize="{DynamicResource FontBody}"
                                            Foreground="{DynamicResource InkBrush}" />
-                            </DockPanel>
+                            </StackPanel>
                             <Grid Grid.Row="2">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="2*" />
                                     <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="3*" />
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="AddSourceButton"
                                         Grid.Column="0"
@@ -447,7 +399,7 @@
                                         FontSize="{DynamicResource FontButton}"
                                         Padding="6,2,6,2"
                                         Click="OnAddDestinationClick"
-                                        a:AutomationProperties.Name="送り先を追加" />
+                                        a:AutomationProperties.Name="仮想マイクを追加" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -494,7 +446,7 @@
                             <Grid x:Name="CellGrid" />
                         </ScrollViewer>
                         <TextBlock x:Name="EmptyTableHint"
-                                   Text="左上の［＋音源］と［＋送り先］から追加してください。&#x0a;新しく追加したマスはすべてミュートで始まります。"
+                                   Text="左上の［＋音源］と［＋仮想マイク］から追加してください。&#x0a;新しく追加したマスはすべてミュートで始まります。"
                                    Visibility="Collapsed"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
@@ -515,9 +467,64 @@
                     IsHitTestVisible="False" />
         </Grid>
 
-        <!-- ROW 3: Footer Bar (DockPanel layout so long notices wrap cleanly) -->
+        <!-- ROW 3: Ear Overlap Advisory Banner (fixed-height slot below mixer table so table/buttons never shift vertically) -->
+        <ScrollViewer x:Name="EarOverlapScrollViewer"
+                      Grid.Row="3"
+                      Margin="16,6,16,0"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <Border x:Name="EarOverlapBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource BannerBgBrush}"
+                    BorderBrush="{DynamicResource BannerEdgeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,7,12,7">
+                <DockPanel LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0">
+                        <Button x:Name="OpenVolumeMixerButton"
+                                Style="{DynamicResource MixButtonStyle}"
+                                Content="音量ミキサーを開く"
+                                Foreground="{DynamicResource InkBrush}"
+                                Padding="10,0,10,0"
+                                Margin="0,0,8,0"
+                                Click="OnOpenVolumeMixerClick"
+                                ToolTip="Windowsの音量ミキサーを開きます"
+                                a:AutomationProperties.Name="Windowsの音量ミキサーを開く" />
+                        <Button x:Name="DismissEarOverlapButton"
+                                Style="{DynamicResource MixButtonStyle}"
+                                Content="閉じる"
+                                Foreground="{DynamicResource InkBrush}"
+                                Click="OnDismissEarOverlapClick"
+                                a:AutomationProperties.Name="二重再生の案内を閉じる" />
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="EarOverlapBannerText"
+                                   FontSize="{DynamicResource FontSmall}"
+                                   Foreground="{DynamicResource BannerFgBrush}"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
+                                   a:AutomationProperties.Name="同じ音が二重に聞こえますか？ 元のアプリが同じヘッドホンで鳴っているときは、リスニングボタンを解除し、そのアプリの「モニター出力」のマスをミュートしてください。相手への音は変わりません。ミキサーで調整した音だけを聴くには、元のアプリの再生先を、音が外に出ない別の機器に変更してください。" />
+                        <TextBlock x:Name="EarOverlapLaunchErrorText"
+                                   Visibility="Collapsed"
+                                   FontSize="{DynamicResource FontSmall}"
+                                   Foreground="{DynamicResource MuteBrush}"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   Margin="0,6,0,0" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </ScrollViewer>
+
+        <!-- ROW 4: Footer Bar (DockPanel layout so long notices wrap cleanly) -->
         <Border x:Name="FooterBar"
-                Grid.Row="3"
+                Grid.Row="4"
                 Padding="18,8,18,8"
                 MinHeight="48">
             <DockPanel LastChildFill="True">
@@ -599,10 +606,10 @@
             </DockPanel>
         </Border>
 
-        <!-- OVERLAY LAYER: Covers ONLY Rows 1..3 (STRICTLY BELOW Header Row 0 so Stop buttons stay uncovered!) -->
+        <!-- OVERLAY LAYER: Covers ONLY Rows 1..4 (STRICTLY BELOW Header Row 0 so Stop buttons stay uncovered!) -->
         <Grid x:Name="OverlayVeil"
               Grid.Row="1"
-              Grid.RowSpan="3"
+              Grid.RowSpan="4"
               Background="{DynamicResource VeilBrush}"
               Visibility="Collapsed"
               Panel.ZIndex="20"

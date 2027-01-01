@@ -18,6 +18,7 @@ public sealed partial class AppController : IDisposable
     private readonly IDestinationCatalog destinationCatalog;
     private readonly IPresetStore presetStore;
     private readonly IClock clock;
+    private readonly DiagnosticLog? diagnostics;
 
     private readonly Action? onBeforeReconcileStep;
     private readonly Action? onBeforeRemoveVirtualMic;
@@ -98,7 +99,8 @@ public sealed partial class AppController : IDisposable
             new WindowsDestinationCatalog(),
             new LocalFilePresetStore(),
             new SystemClock(),
-            enableMonitorGapStop: true)
+            enableMonitorGapStop: true,
+            diagnostics: new DiagnosticLog())
     {
     }
 
@@ -131,7 +133,8 @@ public sealed partial class AppController : IDisposable
         IClock clock,
         Action? onBeforeReconcileStep = null,
         Action? onBeforeRemoveVirtualMic = null,
-        bool enableMonitorGapStop = false)
+        bool enableMonitorGapStop = false,
+        DiagnosticLog? diagnostics = null)
     {
         this.engineFactory = engineFactory;
         this.captureFactory = captureFactory;
@@ -140,10 +143,12 @@ public sealed partial class AppController : IDisposable
         this.destinationCatalog = destinationCatalog;
         this.presetStore = presetStore;
         this.clock = clock;
+        this.diagnostics = diagnostics;
         this.onBeforeReconcileStep = onBeforeReconcileStep;
         this.onBeforeRemoveVirtualMic = onBeforeRemoveVirtualMic;
         this.enableMonitorGapStop = enableMonitorGapStop;
 
+        AddMonitorLocked();
         engine = engineFactory();
         reconcilerThread = new Thread(ReconcileLoop)
         {
@@ -524,41 +529,33 @@ public sealed partial class AppController : IDisposable
             if (!DestinationValidator.IsValidDeviceId(device.Id))
                 return new ActionResult(false, "機器の識別子が正しくありません。");
 
+            if (device.Kind == DestinationKind.Ear)
+            {
+                DestinationEntry monitor = destinations[0];
+                if (!monitor.Target.IsAssigned && string.IsNullOrEmpty(monitor.Target.SavedDeviceId))
+                    return ReselectDestination(monitor.Id, device);
+
+                focus = new FocusTarget(FocusArea.DestinationHeader, monitor.Id);
+                notice = "「モニター出力」は1列だけ追加できます。";
+                return new ActionResult(false, notice, monitor.Id);
+            }
+
             if (destinations.Count >= MixFormat.MaxOutputs)
                 return new ActionResult(false, $"送り先は最大{MixFormat.MaxOutputs}個までです。");
 
-            if (device.Kind == DestinationKind.Ear)
+            DestinationEntry? existingVmic = destinations.FirstOrDefault(d =>
+                d.Kind == DestinationKind.VirtualMic &&
+                string.Equals(d.Target.DeviceId, device.Id, StringComparison.OrdinalIgnoreCase));
+            if (existingVmic is not null)
             {
-                DestinationEntry? existingEar = destinations.FirstOrDefault(d => d.Kind == DestinationKind.Ear);
-                if (existingEar is not null)
-                {
-                    focus = new FocusTarget(FocusArea.DestinationHeader, existingEar.Id);
-                    notice = "「自分の耳」は1列だけ追加できます。";
-                    return new ActionResult(false, notice, existingEar.Id);
-                }
-            }
-            else
-            {
-                DestinationEntry? existingVmic = destinations.FirstOrDefault(d =>
-                    d.Kind == DestinationKind.VirtualMic &&
-                    string.Equals(d.Target.DeviceId, device.Id, StringComparison.OrdinalIgnoreCase));
-                if (existingVmic is not null)
-                {
-                    focus = new FocusTarget(FocusArea.DestinationHeader, existingVmic.Id);
-                    notice = $"「{existingVmic.Name}」はすでに追加されています。";
-                    return new ActionResult(false, notice, existingVmic.Id);
-                }
+                focus = new FocusTarget(FocusArea.DestinationHeader, existingVmic.Id);
+                notice = $"「{existingVmic.Name}」はすでに追加されています。";
+                return new ActionResult(false, notice, existingVmic.Id);
             }
 
             int id = nextRowColId++;
-            string displayName = device.Kind == DestinationKind.Ear ? "自分の耳" : device.Name;
-            var entry = new DestinationEntry(id, displayName, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder));
-            if (IsUnavailableLocked(device.Kind, device.Id))
-            {
-                entry.RuntimeState = CaptureState.Failed;
-                entry.ErrorCode = unchecked((int)0x800705B4);
-                entry.WaitReason = OutputWaitReason.None;
-            }
+            var entry = new DestinationEntry(id, device.Name, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder, DeviceName: device.Name));
+            CheckPreviousOutputLocked(entry);
             destinations.Add(entry);
             destMeters[id] = new MeterTracker();
             foreach (SourceEntry s in sources)
@@ -751,18 +748,14 @@ public sealed partial class AppController : IDisposable
                 }
             }
 
-            entry.Target = new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder);
-            entry.RuntimeState = CaptureState.Stopped;
-            entry.ErrorCode = 0;
-            entry.WaitReason = OutputWaitReason.None;
-            entry.InstanceVersion++;
-            if (destMeters.TryGetValue(destId, out MeterTracker? m))
-                m.Reset();
+            ChangeOutputLocked(entry, new DestinationTarget(device.Kind, device.Id, device.IsPlaceholder, DeviceName: device.Name));
 
             if (mode == AppMode.Sending || isStoppingSend)
             {
                 entry.ColumnMuted = true;
-                notice = "ミュートを解除すると送信します";
+                notice = entry.Kind == DestinationKind.Ear
+                    ? "ミュートを解除するとモニター出力で聴こえます"
+                    : "ミュートを解除すると送信します";
             }
 
             undoRecord = null;
@@ -881,6 +874,35 @@ public sealed partial class AppController : IDisposable
             StartParentChildCheckAsync();
     }
 
+    private void ChangeOutputLocked(DestinationEntry entry, DestinationTarget target)
+    {
+        entry.Target = target;
+        entry.RuntimeState = CaptureState.Stopped;
+        entry.ErrorCode = 0;
+        entry.WaitReason = OutputWaitReason.None;
+        entry.InstanceVersion++;
+        if (destMeters.TryGetValue(entry.Id, out MeterTracker? m))
+            m.Reset();
+    }
+
+    public void ClearMonitorDevice(int destId)
+    {
+        lock (stateLock)
+        {
+            DestinationEntry monitor = destinations[0];
+            if (disposed || monitor.Id != destId ||
+                (!monitor.Target.IsAssigned && string.IsNullOrEmpty(monitor.Target.SavedDeviceId)))
+                return;
+
+            listening = ListeningTarget.None;
+            ChangeOutputLocked(monitor, DestinationTarget.Unassigned(DestinationKind.Ear, null));
+            notice = "モニター出力の機器の選択を解除しました";
+            undoRecord = null;
+            presetRequestGen++;
+            MarkTopologyChangedLocked();
+        }
+    }
+
     public void RemoveDestination(int destId)
     {
         lock (stateLock)
@@ -890,6 +912,12 @@ public sealed partial class AppController : IDisposable
                 return;
 
             DestinationEntry removed = destinations[idx];
+            if (removed.Kind == DestinationKind.Ear)
+            {
+                notice = "モニター出力の列は削除できません。音を止めるには［…］から機器の選択を解除してください";
+                return;
+            }
+
             var savedCells = new Dictionary<int, CellSettings>();
             foreach (SourceEntry s in sources)
             {
@@ -900,8 +928,7 @@ public sealed partial class AppController : IDisposable
             destinations.RemoveAt(idx);
             destMeters.Remove(destId);
 
-            if (removed.Kind == DestinationKind.Ear ||
-                (listening.Kind != ListeningKind.None && listening.DestinationId == destId))
+            if (listening.Kind != ListeningKind.None && listening.DestinationId == destId)
             {
                 listening = ListeningTarget.None;
             }
@@ -986,11 +1013,7 @@ public sealed partial class AppController : IDisposable
                 }
                 entry.WaitReason = OutputWaitReason.None;
                 entry.InstanceVersion++;
-                if (IsUnavailableLocked(entry.Kind, entry.Target.DeviceId ?? entry.Target.SavedDeviceId))
-                {
-                    entry.RuntimeState = CaptureState.Failed;
-                    entry.ErrorCode = unchecked((int)0x800705B4);
-                }
+                CheckPreviousOutputLocked(entry);
                 if (entry.TargetAppSourceId is int tid && sources.All(s => s.Id != tid || s.Target.Kind != SourceKind.App))
                     entry.TargetAppSourceId = null;
 
@@ -1430,6 +1453,13 @@ public sealed partial class AppController : IDisposable
             if (disposed || mode == AppMode.Error || presetRequestGen != gen)
                 return;
 
+            if (data.Destinations.Count == MixFormat.MaxOutputs &&
+                data.Destinations.All(d => d.Kind != DestinationKind.Ear))
+            {
+                notice = $"モニター出力の列が必要なため、仮想マイクが{MixFormat.MaxOutputs}列あるプリセットは読み込めません。";
+                return;
+            }
+
             previewSwitchTarget = null;
 
             // Transition to Stopped FIRST inside the same lock before replacing the table!
@@ -1477,37 +1507,43 @@ public sealed partial class AppController : IDisposable
             for (int i = 0; i < data.Destinations.Count; i++)
             {
                 PresetDestinationData pd = data.Destinations[i];
-                int id = nextRowColId++;
-                newDestIds[i] = id;
-
                 OutputDeviceInfo? matched = DestinationValidator.MatchPresetDestination(
                     pd.Kind,
                     pd.DeviceId,
                     pd.Kind == DestinationKind.VirtualMic ? vmics : playbacks);
 
                 DestinationTarget target = matched is not null
-                    ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder)
+                    ? new DestinationTarget(pd.Kind, matched.Id, matched.IsPlaceholder, DeviceName: matched.Name)
                     : DestinationTarget.Unassigned(pd.Kind, pd.DeviceId);
 
                 int? targetAppId = pd.TargetAppSourceIndex is int idx ? newSourceIds[idx] : null;
-                var entry = new DestinationEntry(id, pd.Name, target)
+                string destName = pd.Kind == DestinationKind.Ear && string.Equals(pd.Name, "自分の耳", StringComparison.Ordinal)
+                    ? "モニター出力"
+                    : pd.Name;
+                DestinationEntry entry;
+                if (pd.Kind == DestinationKind.Ear)
                 {
-                    ColumnMuted = pd.ColumnMuted,
-                    TargetAppSourceId = targetAppId
-                };
-                if (IsUnavailableLocked(pd.Kind, target.DeviceId ?? target.SavedDeviceId))
-                {
-                    entry.RuntimeState = CaptureState.Failed;
-                    entry.ErrorCode = unchecked((int)0x800705B4);
+                    entry = destinations[0];
+                    entry.Name = destName;
+                    entry.Target = target;
                 }
-                destinations.Add(entry);
-                destMeters[id] = new MeterTracker();
+                else
+                {
+                    entry = new DestinationEntry(nextRowColId++, destName, target);
+                    destinations.Add(entry);
+                    destMeters[entry.Id] = new MeterTracker();
+                }
+                // Keep the original preset indices for cell lookup, regardless of display order.
+                newDestIds[i] = entry.Id;
+                entry.ColumnMuted = pd.ColumnMuted;
+                entry.TargetAppSourceId = targetAppId;
+                CheckPreviousOutputLocked(entry);
             }
 
             foreach (int sid in newSourceIds)
             {
-                foreach (int did in newDestIds)
-                    cells[(sid, did)] = CellSettings.Default;
+                foreach (DestinationEntry dest in destinations)
+                    cells[(sid, dest.Id)] = CellSettings.Default;
             }
 
             foreach (PresetCellData pc in data.Cells)
@@ -1525,6 +1561,13 @@ public sealed partial class AppController : IDisposable
         }
     }
 
+    private void AddMonitorLocked()
+    {
+        int id = nextRowColId++;
+        destinations.Add(new DestinationEntry(id, "モニター出力", DestinationTarget.Unassigned(DestinationKind.Ear, null)));
+        destMeters[id] = new MeterTracker();
+    }
+
     private void ClearTableLocked()
     {
         sources.Clear();
@@ -1532,6 +1575,7 @@ public sealed partial class AppController : IDisposable
         cells.Clear();
         sourceMeters.Clear();
         destMeters.Clear();
+        AddMonitorLocked();
         previewExcludedSources.Clear();
         listening = ListeningTarget.None;
         undoRecord = null;
@@ -1600,6 +1644,7 @@ public sealed partial class AppController : IDisposable
         }
         if (reconcilerThread.Join(TimeSpan.FromSeconds(5))) reconcileSignal.Dispose();
         monitorThread.Join();
+        diagnostics?.Dispose();
         if (pending.IsCompleted && GetStopResult(engine)?.Outcome != StopOutcome.Unconfirmed)
         {
             try { engine.Dispose(); } catch { }
@@ -1651,18 +1696,20 @@ public sealed partial class AppController : IDisposable
         public int InstanceVersion { get; set; } = 1;
     }
 
-    private sealed class RuntimeCapture(ICaptureHandle handle, SourceId engineSourceId, int instanceVersion)
+    private sealed class RuntimeCapture(ICaptureHandle handle, SourceId engineSourceId, Part owner)
     {
         public ICaptureHandle Handle { get; } = handle;
         public SourceId EngineSourceId { get; set; } = engineSourceId;
-        public int InstanceVersion { get; } = instanceVersion;
+        public Part Owner { get; } = owner;
+        public int InstanceVersion => Owner.Version;
     }
 
-    private sealed class RuntimeOutput(IOutputHandle handle, OutputId? engineOutputId, int instanceVersion)
+    private sealed class RuntimeOutput(IOutputHandle handle, OutputId? engineOutputId, Part owner)
     {
         public IOutputHandle Handle { get; } = handle;
         public OutputId? EngineOutputId { get; set; } = engineOutputId;
-        public int InstanceVersion { get; } = instanceVersion;
+        public Part Owner { get; } = owner;
+        public int InstanceVersion => Owner.Version;
     }
 
     private sealed class UndoRecord

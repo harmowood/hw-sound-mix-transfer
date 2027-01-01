@@ -23,7 +23,7 @@ internal sealed class RecoveryRig : ICaptureFactory, IOutputFactory, IClock, ISo
     public AppSnapshot S => Ui.GetSnapshot();
     public int A => S.Sources[0].Id;
     public int B => S.Sources[1].Id;
-    public int V => S.Destinations[0].Id;
+    public int V => S.Destinations.First(d => d.Kind == DestinationKind.VirtualMic).Id;
     public int E => S.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id;
     public Probe this[string id] => Parts.Last(p => p.Id == id);
     public int Creates(string id) => Parts.Count(p => p.Id == id);
