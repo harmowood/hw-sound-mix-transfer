@@ -3,6 +3,7 @@ global using HwSoundMix.Recording;
 global using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace HwSoundMix.Recording.Tests;
@@ -216,6 +217,13 @@ internal static class Signals
     /// <summary>各音源の同じ位置の1ブロックを、録音へ渡す並びにする。</summary>
     public static float[] Pack(float[][] sources, int block) =>
         [.. sources.SelectMany(s => s.AsSpan(block * Block, Block).ToArray())];
+}
+
+/// <summary>割り当てなしで確かめられる期限。退行したテストを無期限に待たせない。</summary>
+internal readonly struct Deadline()
+{
+    private readonly long started = Stopwatch.GetTimestamp();
+    public bool Expired => Stopwatch.GetElapsedTime(started) > Sessions.Watchdog;
 }
 
 internal static class Sessions

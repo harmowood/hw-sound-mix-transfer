@@ -10,8 +10,10 @@ public sealed class RecordingSessionOptions
 
     /// <summary>
     /// 録音を続けられなくなったときの停止要求。停止の開始前に失敗した場合に1回だけ、
-    /// 音声スレッドか書込スレッドから呼ぶ。待たずに戻ること。この中でStopやDisposeを呼ばないこと。
-    /// Startから戻る前に呼ばれることもある。
+    /// 音声スレッドか書込スレッドから呼ぶ。Startから戻る前に呼ばれることもある。
+    /// 音声スレッドを止めないため、通知先ではヒープ割り当て、ロック、I/O、待機、例外を禁止する。
+    /// StopやDisposeも呼ばず、事前に用意した合図を立てるだけにして、停止は別のスレッドで行うこと。
+    /// 例外は無視するが、発生させると割り当てと遅れが生じる。
     /// </summary>
     public Action<RecordingFailureKind>? OnStopRequested { get; init; }
 

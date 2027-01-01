@@ -16,9 +16,13 @@ public sealed class RecordingContentTests
     [TestMethod]
     public void Cond01_MasterAndStemsShareTimelineWithoutLeakage()
     {
+        // 利用者名に見立てた架空の名前を、保存先のパスに含める。
+        const string fictionalUser = "FictionalUser7d3f";
         using var temp = new TempFolder();
+        string parent = Directory.CreateDirectory(Path.Combine(temp.FullPath, fictionalUser)).FullName;
         float[][] tones = [.. Hz.Select(hz => Tone(hz, 0.25f, MixFormat.SampleRate))];
-        string directory = RecordOneSecond(temp, tones, firstBlock: 1_234);
+        string directory = RecordOneSecond(parent, tones, firstBlock: 1_234);
+        Assert.Contains(fictionalUser, directory);
 
         CollectionAssert.AreEqual(ThreeTrackFiles.Append("session.complete.json").ToArray(), FileNames(directory));
         short[][] files = [.. ThreeTrackFiles.Select(f => Wav.Read(Path.Combine(directory, f)))];
@@ -58,8 +62,7 @@ public sealed class RecordingContentTests
             new[] { "version", "sampleRate", "channels", "bitsPerSample", "blockFrames",
                 "startBlock", "endBlock", "totalBlocks", "skippedBlocks", "files" },
             root.EnumerateObject().Select(p => p.Name).ToArray());
-        Assert.DoesNotContain(JsonEncodedText.Encode(temp.FullPath).ToString(), marker);
-        Assert.DoesNotContain(Environment.UserName, marker);
+        Assert.DoesNotContain(fictionalUser, marker);
         Assert.IsTrue(RecordingSessionInspector.IsCompleteSession(directory));
     }
 
@@ -70,7 +73,7 @@ public sealed class RecordingContentTests
     public void Cond02_ExcludedTrackDoesNotRemainInOtherStems(int excluded)
     {
         using var temp = new TempFolder();
-        string directory = RecordOneSecond(temp, [.. Hz.Select(hz => Tone(hz, 0.25f, MixFormat.SampleRate))], 0);
+        string directory = RecordOneSecond(temp.FullPath, [.. Hz.Select(hz => Tone(hz, 0.25f, MixFormat.SampleRate))], 0);
 
         var remix = new float[MixFormat.SampleRate];
         for (int t = 0; t < Hz.Length; t++)
@@ -121,8 +124,13 @@ public sealed class RecordingContentTests
         {
             if (b == warmup)
                 before = GC.GetAllocatedBytesForCurrentThread();
+            var deadline = new Deadline();
             while (session.PendingBlocks > 256)
+            {
+                if (session.Failure != RecordingFailureKind.None || deadline.Expired)
+                    Assert.Fail($"ブロック{b}で書き込みが進みません（{session.Failure}）");
                 Thread.Yield();
+            }
             if (!session.TryEnqueueBlock(b, BlockAt(b)))
                 rejected++;
         }
@@ -211,15 +219,15 @@ public sealed class RecordingContentTests
         Assert.IsTrue(RecordingSessionInspector.IsCompleteSession(session.SessionDirectory!));
     }
 
-    private static string RecordOneSecond(TempFolder temp, float[][] tones, long firstBlock)
+    private static string RecordOneSecond(string parent, float[][] tones, long firstBlock)
     {
-        using RecordingSessionCore session = Start(temp.FullPath);
+        using RecordingSessionCore session = Start(parent);
         for (int b = 0; b < MixFormat.SampleRate / Block; b++)
             Assert.IsTrue(session.TryEnqueueBlock(firstBlock + b, Pack(tones, b)));
         RecordingStopReport report = session.Stop(timeout: Watchdog);
         Assert.AreEqual(RecordingStopOutcome.Succeeded, report.Outcome);
         Assert.AreEqual(new RecordingStats(firstBlock, firstBlock + 99, 100, 0, 0), report.Stats);
-        Assert.AreEqual(Path.Combine(temp.FullPath, "20270102_030405"), session.SessionDirectory);
+        Assert.AreEqual(Path.Combine(parent, "20270102_030405"), session.SessionDirectory);
         return session.SessionDirectory!;
     }
 }

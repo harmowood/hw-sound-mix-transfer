@@ -156,20 +156,73 @@ public sealed class RecordingFailureTests
     }
 
     [TestMethod]
-    public void CloseFailureIsStopFailure()
+    [DataRow("01_mic_Mic.wav.part", false)]
+    [DataRow("session.complete.json.tmp", false)]
+    [DataRow("session.complete.json.tmp", true)]
+    public void CloseFailureIsStopFailure(string failing, bool flushFailsToo)
     {
         using var temp = new TempFolder();
         var files = new FaultFileSystem((op, name) =>
         {
-            if (op == FileOp.Close && name.StartsWith("01_", StringComparison.Ordinal))
+            if (name != failing)
+                return;
+            if (op == FileOp.Close)
                 throw new IOException("close", DiskFull);
+            if (op == FileOp.Flush && flushFailsToo)
+                throw new IOException("flush");
         });
         using RecordingSessionCore session = Start(temp.FullPath, files);
         Assert.IsTrue(session.TryEnqueueBlock(0, Loud));
         RecordingStopReport report = session.Stop(timeout: Watchdog);
         Assert.AreEqual(RecordingStopOutcome.StopFailed, report.Outcome);
         Assert.AreEqual(DiskFull, report.ErrorCode);
-        AssertIncomplete(session, files, PartFiles); // 1本の失敗で、残りを開いたままにしない
+        // 1本の失敗で、残りを開いたままにしない。
+        AssertIncomplete(session, files, failing.EndsWith(".tmp", StringComparison.Ordinal)
+            ? [.. ThreeTrackFiles, failing] : PartFiles);
+    }
+
+    // 事前に用意した通知先。割り当ても待機もしない。
+    private sealed class PreallocatedSignal
+    {
+        public int Requests;
+        public RecordingFailureKind Kind;
+
+        public void Set(RecordingFailureKind kind)
+        {
+            Kind = kind;
+            Interlocked.Increment(ref Requests);
+        }
+    }
+
+    [TestMethod]
+    public void RejectedBlocksDoNotAllocateOnAudioThread()
+    {
+        using var temp = new TempFolder();
+        using var release = new ManualResetEventSlim();
+        var files = new FaultFileSystem((op, _) => { if (op == FileOp.Write) release.Wait(Watchdog); });
+        var signal = new PreallocatedSignal();
+        using RecordingSessionCore session = Start(temp.FullPath, files, signal.Set, capacity: 4);
+        for (int b = 0; b < 4; b++)
+            Assert.IsTrue(session.TryEnqueueBlock(b, Loud));
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        bool overflowAccepted = session.TryEnqueueBlock(4, Loud);
+        long overflow = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        int accepted = 0;
+        for (int b = 5; b < 1_005; b++)
+            if (session.TryEnqueueBlock(b, Loud))
+                accepted++;
+        long afterClose = GC.GetAllocatedBytesForCurrentThread() - before;
+        release.Set();
+
+        Assert.IsFalse(overflowAccepted);
+        Assert.AreEqual(RecordingFailureKind.Overflow, signal.Kind);
+        Assert.AreEqual(1, signal.Requests);
+        Assert.AreEqual(0, accepted);
+        Assert.AreEqual(0L, overflow, "あふれた呼び出しの割り当て");
+        Assert.AreEqual(0L, afterClose, "受付を閉じた後の割り当て");
     }
 
     [TestMethod]
@@ -307,7 +360,8 @@ public sealed class RecordingFailureTests
             using var running = new ManualResetEventSlim();
             var audio = new Thread(() =>
             {
-                while (true)
+                var deadline = new Deadline();
+                while (!deadline.Expired)
                 {
                     if (session.PendingBlocks > 400)
                         continue; // あふれではなく、停止との競合だけを起こす
@@ -316,9 +370,9 @@ public sealed class RecordingFailureTests
                     accepted++;
                     running.Set();
                 }
-            });
+            }) { IsBackground = true };
             audio.Start();
-            running.Wait(Watchdog);
+            Assert.IsTrue(running.Wait(Watchdog));
             RecordingStopReport report = session.Stop(timeout: Watchdog);
             Assert.IsTrue(audio.Join(Watchdog));
             Assert.AreEqual(RecordingStopOutcome.Succeeded, report.Outcome);

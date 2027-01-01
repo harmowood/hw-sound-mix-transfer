@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using HwSoundMix.Mixing;
 
 namespace HwSoundMix.Recording;
@@ -8,13 +9,22 @@ internal sealed record RecordingCompletionMarker(
     long? StartBlock, long? EndBlock, long TotalBlocks, long SkippedBlocks, string[] Files)
 {
     private const int CurrentVersion = 1;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    public int Version { get; init; } = CurrentVersion;
-    public int SampleRate { get; init; } = MixFormat.SampleRate;
-    public int Channels { get; init; } = WavFormat.Channels;
-    public int BitsPerSample { get; init; } = WavFormat.BitsPerSample;
-    public int BlockFrames { get; init; } = MixFormat.BlockFrames;
+    // 項目の欠落、重複、nullを許さない。欠けた項目を、下の初期値で補って合格にしないため。
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true
+    };
+
+    [JsonRequired] public int Version { get; init; } = CurrentVersion;
+    [JsonRequired] public int SampleRate { get; init; } = MixFormat.SampleRate;
+    [JsonRequired] public int Channels { get; init; } = WavFormat.Channels;
+    [JsonRequired] public int BitsPerSample { get; init; } = WavFormat.BitsPerSample;
+    [JsonRequired] public int BlockFrames { get; init; } = MixFormat.BlockFrames;
 
     public byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(this, Json);
 
@@ -29,7 +39,9 @@ internal sealed record RecordingCompletionMarker(
         && (TotalBlocks == 0
             ? StartBlock is null && EndBlock is null && SkippedBlocks == 0
             : StartBlock >= 0 && EndBlock - StartBlock == TotalBlocks - 1 && SkippedBlocks < TotalBlocks)
-        && Files is { Length: >= 2 and <= MixFormat.MaxSources + 1 } && Files[0] == RecordingNames.MasterFile;
+        && Files is { Length: >= 2 and <= MixFormat.MaxSources + 1 } && Files[0] == RecordingNames.MasterFile
+        && Files.Skip(1).Select((name, i) => name is not null && RecordingNames.IsTrackFile(name, i + 1)).All(ok => ok)
+        && Files.Distinct(StringComparer.OrdinalIgnoreCase).Count() == Files.Length;
 }
 
 public static class RecordingSessionInspector
@@ -59,11 +71,9 @@ public static class RecordingSessionInspector
         }
     }
 
-    private static bool IsCompleteTrack(string directory, string? name, long totalBlocks)
+    // 名前は検査済みで、区切り文字を含まない。マーカーの書き換えで、セッションの外のファイルを見に行かない。
+    private static bool IsCompleteTrack(string directory, string name, long totalBlocks)
     {
-        // マーカーの書き換えで、セッションの外のファイルを見に行かない。
-        if (string.IsNullOrEmpty(name) || name.AsSpan().ContainsAny('/', '\\', ':'))
-            return false;
         string path = Path.Combine(directory, name);
         if (!File.Exists(path))
             return false;

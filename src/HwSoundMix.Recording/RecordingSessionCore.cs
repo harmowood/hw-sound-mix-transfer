@@ -106,6 +106,7 @@ public sealed class RecordingSessionCore : IDisposable
     /// <summary>
     /// 音声スレッド用。全音源の1ブロックを並べて渡す。ロック、I/O、ヒープ割り当てはなく、例外も出さない。
     /// falseなら受け付けていない。受付はそのまま閉じ、以後も常にfalseを返す。
+    /// 受付を閉じる呼び出しでは<see cref="RecordingSessionOptions.OnStopRequested"/>も呼ぶため、通知先も同じ制約を守ること。
     /// </summary>
     public bool TryEnqueueBlock(long blockIndex, ReadOnlySpan<float> packedSourceSamples)
     {
@@ -395,10 +396,14 @@ public sealed class RecordingSessionCore : IDisposable
     private void CloseFiles()
     {
         foreach (WavTrackWriter writer in writers)
-        {
-            try { writer.Close(); }
-            catch (Exception ex) { closeError ??= ex; }
-        }
+            Close(writer);
+    }
+
+    // 閉じられなかったファイルは、保存失敗ではなく停止失敗として報告する。
+    private void Close(IDisposable file)
+    {
+        try { file.Dispose(); }
+        catch (Exception ex) { closeError ??= ex; }
     }
 
     private void Publish()
@@ -412,11 +417,17 @@ public sealed class RecordingSessionCore : IDisposable
             totalBlocks == 0 ? null : startBlock, totalBlocks == 0 ? null : endBlock,
             totalBlocks, skippedBlocks, fileNames).ToJson();
         string temporary = Path.Combine(directory, RecordingNames.MarkerTempFile);
-        using (IRecordingFile file = fileSystem.CreateFile(temporary))
+        IRecordingFile file = fileSystem.CreateFile(temporary);
+        try
         {
             file.WriteAt(0, marker);
             file.FlushToDisk();
         }
-        fileSystem.MoveFile(temporary, Path.Combine(directory, RecordingNames.MarkerFile));
+        finally
+        {
+            Close(file);
+        }
+        if (closeError is null)
+            fileSystem.MoveFile(temporary, Path.Combine(directory, RecordingNames.MarkerFile));
     }
 }

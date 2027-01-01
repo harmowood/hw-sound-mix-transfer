@@ -44,6 +44,19 @@ internal static class RecordingNames
         return names;
     }
 
+    /// <summary>音源別ファイルの名前として正しいか。番号はファイルの並び順（1から）と一致すること。</summary>
+    public static bool IsTrackFile(string name, int number)
+    {
+        const string extension = ".wav";
+        string prefix = string.Create(CultureInfo.InvariantCulture, $"{number:D2}_");
+        int body = prefix.Length + "mic_".Length;
+        return name.Length > body + extension.Length
+            && name.StartsWith(prefix, StringComparison.Ordinal)
+            && name[prefix.Length..body] is "mic_" or "app_"
+            && name.EndsWith(extension, StringComparison.Ordinal)
+            && !name.Any(c => Forbidden.Contains(c) || char.IsControl(c));
+    }
+
     public static string Sanitize(string displayName)
     {
         var text = new StringBuilder();

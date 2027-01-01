@@ -32,7 +32,7 @@ internal static class WavFormat
 }
 
 /// <summary>48 kHz・モノラル・16ビットPCMのWAV 1本。書込スレッドだけが使う。</summary>
-internal sealed class WavTrackWriter(IRecordingFile file)
+internal sealed class WavTrackWriter(IRecordingFile file) : IDisposable
 {
     private readonly short[] scratch = new short[MixFormat.BlockFrames];
     private long dataBytes;
@@ -58,5 +58,5 @@ internal sealed class WavTrackWriter(IRecordingFile file)
     }
 
     public void FlushToDisk() => file.FlushToDisk();
-    public void Close() => file.Dispose();
+    public void Dispose() => file.Dispose();
 }

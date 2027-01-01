@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using static HwSoundMix.Recording.Tests.Sessions;
 using static HwSoundMix.Recording.Tests.Signals;
 
@@ -94,6 +95,75 @@ public sealed class RecordingPartsTests
             new[] { "20270102_030405", "20270102_030405_02", "20270102_030405_03" }, names);
     }
 
+    // 確認してから作る方式では、同時に始めた複数が同じフォルダを自分のものと判断する。
+    [TestMethod]
+    public void OnlyOneCallerCreatesEachFolder()
+    {
+        using var temp = new TempFolder();
+        const int callers = 8, rounds = 300;
+        var created = new int[rounds];
+        RunTogether(callers, (_, barrier) =>
+        {
+            for (int round = 0; round < rounds; round++)
+            {
+                Assert.IsTrue(barrier.SignalAndWait(Watchdog));
+                if (RealRecordingFileSystem.Instance.TryCreateDirectory(Path.Combine(temp.FullPath, $"{round}")))
+                    Interlocked.Increment(ref created[round]);
+            }
+        });
+        Assert.IsTrue(created.All(n => n == 1), string.Join(",", created.Where(n => n != 1)));
+    }
+
+    [TestMethod]
+    public void SessionsStartedTogetherDoNotShareFolders()
+    {
+        using var temp = new TempFolder();
+        const int count = 16;
+        var directories = new string?[count];
+        RunTogether(count, (i, barrier) =>
+        {
+            Assert.IsTrue(barrier.SignalAndWait(Watchdog));
+            using RecordingSessionCore session = Start(temp.FullPath);
+            Assert.IsTrue(session.TryEnqueueBlock(i, new float[3 * Block]));
+            RecordingStopReport report = session.Stop(timeout: Watchdog);
+            Assert.AreEqual(RecordingStopOutcome.Succeeded, report.Outcome);
+            Assert.AreEqual(i, report.Stats!.Value.StartBlock);
+            directories[i] = session.SessionDirectory;
+        });
+
+        string[] expected = [.. Enumerable.Range(0, count)
+            .Select(n => Path.Combine(temp.FullPath, n == 0 ? "20270102_030405" : $"20270102_030405_{n:D2}"))];
+        CollectionAssert.AreEquivalent(expected, directories);
+        CollectionAssert.AreEquivalent(expected, Directory.GetFileSystemEntries(temp.FullPath));
+        Assert.IsTrue(expected.All(RecordingSessionInspector.IsCompleteSession));
+    }
+
+    [TestMethod]
+    public void FolderCreationHandlesLongPathsAndNeverCreatesParents()
+    {
+        using var temp = new TempFolder();
+        string parent = Directory.CreateDirectory(
+            Path.Combine(temp.FullPath, new string('a', 120), new string('音', 60), new string('c', 120))).FullName;
+        string path = Path.Combine(parent, "session");
+        Assert.IsGreaterThan(300, path.Length);
+        Assert.IsTrue(RealRecordingFileSystem.Instance.TryCreateDirectory(path));
+        Assert.IsTrue(Directory.Exists(path));
+        Assert.IsFalse(RealRecordingFileSystem.Instance.TryCreateDirectory(path));
+
+        string missing = Path.Combine(temp.FullPath, "missing");
+        Assert.ThrowsExactly<IOException>(
+            () => RealRecordingFileSystem.Instance.TryCreateDirectory(Path.Combine(missing, "session")));
+        Assert.IsFalse(Directory.Exists(missing));
+    }
+
+    private static void RunTogether(int count, Action<int, Barrier> body)
+    {
+        using var barrier = new Barrier(count);
+        Task[] tasks = [.. Enumerable.Range(0, count).Select(i => Task.Factory.StartNew(() => body(i, barrier),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
+        Assert.IsTrue(Task.WaitAll(tasks, 2 * Watchdog), "並行処理が終わりません");
+    }
+
     [TestMethod]
     public void RingBufferRejectsWhenFullAndKeepsOrderAcrossWrap()
     {
@@ -125,6 +195,7 @@ public sealed class RecordingPartsTests
     {
         const int blocks = 200_000;
         var ring = new RecordingRingBuffer(capacity: 3, trackCount: 1);
+        var deadline = new Deadline();
         var producer = new Thread(() =>
         {
             var block = new float[Block];
@@ -132,14 +203,20 @@ public sealed class RecordingPartsTests
             {
                 Array.Fill(block, i);
                 while (!ring.TryWriteBlock(i, block))
+                {
+                    if (deadline.Expired)
+                        return;
                     Thread.Yield();
+                }
             }
-        });
+        }) { IsBackground = true };
         producer.Start();
         for (int i = 0; i < blocks;)
         {
             if (!ring.TryPeek(out long index, out ReadOnlySpan<float> samples))
             {
+                if (deadline.Expired)
+                    Assert.Fail($"ブロック{i}が届きません");
                 Thread.Yield();
                 continue;
             }
@@ -148,7 +225,7 @@ public sealed class RecordingPartsTests
             ring.Advance();
             i++;
         }
-        producer.Join();
+        Assert.IsTrue(producer.Join(Watchdog));
     }
 
     // Mixerの出力は1ブロック遅れる。その分をずらすと、音量調整まで全サンプルが一致する。
@@ -255,6 +332,36 @@ public sealed class RecordingPartsTests
             Assert.AreNotEqual(json, broken);
             File.WriteAllText(marker, broken);
             AssertState(false, broken);
+        }
+
+        void AssertRejected(string why, Action<JsonObject> change)
+        {
+            JsonObject root = JsonNode.Parse(json)!.AsObject();
+            change(root);
+            File.WriteAllText(marker, root.ToJsonString());
+            AssertState(false, why);
+        }
+
+        File.WriteAllText(marker, JsonNode.Parse(json)!.ToJsonString());
+        AssertState(true, "変更せずに書き直しただけ");
+        foreach (string property in JsonNode.Parse(json)!.AsObject().Select(p => p.Key))
+            AssertRejected($"{property}がない", root => root.Remove(property));
+        AssertRejected("形式が違う", root => root["sampleRate"] = 44_100);
+        AssertRejected("filesがnull", root => root["files"] = null);
+        AssertRejected("名前がnull", root => root["files"]![1] = null);
+        File.WriteAllText(marker, json.Replace("\"version\": 1", "\"version\": 1, \"version\": 1"));
+        AssertState(false, "項目の重複");
+
+        // 参照先のWAVはすべて正しい形で置き、名前だけを理由に拒否することを確かめる。
+        AssertRejected("同じファイルの重複", root => root["files"]![2] = ThreeTrackFiles[1]);
+        AssertRejected("大文字小文字だけが違う重複", root => root["files"]![2] = ThreeTrackFiles[1].ToUpperInvariant());
+        AssertRejected("全体が2つ", root => root["files"]![1] = ThreeTrackFiles[0]);
+        AssertRejected("順序が違う", root =>
+            (root["files"]![1], root["files"]![2]) = (ThreeTrackFiles[2], ThreeTrackFiles[1]));
+        foreach (string name in new[] { "04_app_AppB.wav", "3_app_AppB.wav", "03_line_AppB.wav", "03_app_.wav", "AppB.wav", "03_app_AppB.txt" })
+        {
+            File.WriteAllBytes(Path.Combine(directory, name), wav);
+            AssertRejected(name, root => root["files"]![3] = name);
         }
         File.Delete(marker);
         AssertState(false, "完了マーカーがない");
