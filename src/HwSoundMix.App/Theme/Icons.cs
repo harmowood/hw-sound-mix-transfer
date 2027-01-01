@@ -36,6 +36,7 @@ internal static class Icons
     public static readonly Geometry SaveDisk = Freeze("M5,4 L16,4 L19,7 L19,20 L5,20 Z M8,4 L8,9 L15,9 L15,4 M8,20 L8,13 L16,13 L16,20");
     public static readonly Geometry SettingsSliders = Freeze("M4,8 L9,8 M13,8 L20,8 M11,6 A2,2 0 1 1 11,10 A2,2 0 1 1 11,6 M4,16 L13,16 M17,16 L20,16 M15,14 A2,2 0 1 1 15,18 A2,2 0 1 1 15,14");
     public static readonly Geometry StopSquare = Freeze("M6,6 L18,6 L18,18 L6,18 Z");
+    public static readonly Geometry RecordDot = Freeze("M5,12 A7,7 0 1 1 19,12 A7,7 0 1 1 5,12 Z");
     public static readonly Geometry PlayTriangle = Freeze("M7,5 L19,12 L7,19 Z");
     public static readonly Geometry UndoArrow = Freeze("M9,6 L4,10 L9,14 M5,10 L14,10 A5,5 0 0 1 19,15 L19,18");
     public static readonly Geometry WarningTriangle = Freeze("M12,4 L21,19 L3,19 Z M12,10 L12,14 M12,16.5 L12,17.2");

@@ -1,0 +1,572 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using HwSoundMix.App.Core;
+using HwSoundMix.App.Demo;
+using HwSoundMix.App.Theme;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace HwSoundMix.App.Tests;
+
+/// <summary>録音の画面。機器もWindowsのダイアログも使わず、一時フォルダへ合成音を録音する。</summary>
+[TestClass]
+public sealed class RecordingUiTests
+{
+    private const string ScreenshotEnvVar = "HW_UI_SCREENSHOT_DIR";
+    private const string Unset = "未設定（保存先を選ぶと録音できます）";
+
+    private sealed class FakeFolderPicker : IFolderPicker
+    {
+        public string? Result;
+        public int Calls;
+        public string? Initial;
+        public string? PickFolder(Window owner, string? initialDirectory)
+        {
+            Calls++;
+            Initial = initialDirectory;
+            return Result;
+        }
+    }
+
+    private sealed class MemoryStore(AppSettingsData initial) : IAppSettingsStore
+    {
+        private volatile AppSettingsData current = initial;
+        public volatile bool Fail;
+        public AppSettingsData Load() => current;
+        public void Save(AppSettingsData settings)
+        {
+            if (Fail) throw new IOException($"{settings.RecordingDirectory} is read-only");
+            current = settings;
+        }
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly string root = Directory.CreateTempSubdirectory("hwsm-recording-ui-").FullName;
+        public readonly string Folder;
+        public readonly DemoRuntime Runtime = new(populateMockLayout: true, autoFeedAudio: true);
+        public readonly FakeFolderPicker Picker = new();
+        public readonly MemoryStore Store;
+        public readonly MainWindow Window;
+
+        public Fixture(bool folderSet = false, ThemePreference theme = ThemePreference.Light)
+        {
+            Folder = Directory.CreateDirectory(Path.Combine(root, "録音 保存先")).FullName;
+            Store = new MemoryStore(new AppSettingsData(theme, folderSet ? Folder : null));
+            // 合成の入出力を使い、画面は通常モードで動かす。
+            Window = new MainWindow(Runtime.Controller, isDemoMode: false, ownsController: false,
+                onShutdownRequestedAsync: null, settingsStore: Store, folderPicker: Picker);
+            Window.StopPollingForTests();
+        }
+
+        public AppController Ui => Runtime.Controller;
+        public AppSnapshot S => Ui.GetSnapshot();
+        public Button Record => Window.RecordToggleButtonForTests;
+        public Border Badge => Window.RecordingStatusBadgeForTests;
+
+        public void Refresh() => Window.ForceApplySnapshotForTests();
+
+        public void Start(AppMode mode)
+        {
+            if (mode == AppMode.Preview) Ui.StartPreview();
+            else if (mode == AppMode.Checking) Ui.StartCheck();
+            else Ui.StartSend();
+            WaitFor(() => S.Mode == mode && !S.IsStarting, $"{mode}の開始");
+            Refresh();
+        }
+
+        public void StopAll()
+        {
+            Ui.StopAll();
+            WaitFor(() => S is { Mode: AppMode.Stopped, IsStopping: false }, "全体の停止");
+            Refresh();
+        }
+
+        public void WaitFor(Func<bool> condition, string what)
+        {
+            long started = Stopwatch.GetTimestamp();
+            while (!condition())
+            {
+                Assert.IsLessThan(15.0, Stopwatch.GetElapsedTime(started).TotalSeconds, $"{what}を確認できません");
+                StaTestRunner.PumpDispatcher();
+                Thread.Sleep(5);
+            }
+        }
+
+        public void WaitForSave()
+        {
+            Assert.IsTrue(Window.WaitForSettingsSave(TimeSpan.FromSeconds(10)));
+            StaTestRunner.PumpDispatcher();
+        }
+
+        public void OpenSettings()
+        {
+            Ui.OpenSettingsOverlay();
+            Refresh();
+            Assert.IsNotNull(Window.OverlayPickRecordingFolderButtonForTests);
+        }
+
+        public void Dispose()
+        {
+            Window.Close();
+            Runtime.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void Click(Button button)
+    {
+        var invoke = (IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(button)!.GetPattern(PatternInterface.Invoke)!;
+        invoke.Invoke(); // 無効なボタンでは例外になる
+        StaTestRunner.PumpDispatcher();
+    }
+
+    private static Action<AppSnapshot> ApplySnapshotOf(MainWindow window) => typeof(MainWindow)
+        .GetMethod("ApplySnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+        .CreateDelegate<Action<AppSnapshot>>(window);
+
+    private static string Label(Button button) =>
+        ((StackPanel)button.Content).Children.OfType<TextBlock>().Single().Text;
+
+    private static void AssertDisabledWithReason(Button button, string reason)
+    {
+        Assert.AreEqual(Visibility.Visible, button.Visibility);
+        Assert.IsFalse(button.IsEnabled);
+        Assert.Contains(reason, (string)button.ToolTip);
+        Assert.AreEqual(button.ToolTip, AutomationProperties.GetHelpText(button));
+        Assert.IsTrue(ToolTipService.GetShowOnDisabled(button));
+    }
+
+    [TestMethod]
+    public void SavedFolderIsLoadedAndThemeAndFolderKeepEachOther() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true, theme: ThemePreference.Dark);
+        Assert.AreEqual(f.Folder, f.S.RecordingDirectory);
+
+        f.Window.SelectThemePreference(ThemePreference.Light);
+        f.WaitForSave();
+        Assert.AreEqual(new AppSettingsData(ThemePreference.Light, f.Folder), f.Store.Load());
+
+        f.OpenSettings();
+        Assert.AreEqual(f.Folder, f.Window.OverlayRecordingFolderTextForTests!.Text);
+        Click(f.Window.OverlayPickRecordingFolderButtonForTests!); // 取り消し
+        Assert.AreEqual(1, f.Picker.Calls);
+        Assert.AreEqual(f.Folder, f.Picker.Initial);
+        Assert.AreEqual(f.Folder, f.S.RecordingDirectory);
+
+        Click(f.Window.OverlayClearRecordingFolderButtonForTests!);
+        f.WaitForSave();
+        Assert.AreEqual(new AppSettingsData(ThemePreference.Light), f.Store.Load());
+        Assert.IsNull(f.S.RecordingDirectory);
+        Assert.AreEqual(Unset, f.Window.OverlayRecordingFolderTextForTests!.Text);
+
+        f.Picker.Result = f.Folder;
+        Click(f.Window.OverlayPickRecordingFolderButtonForTests!);
+        f.WaitForSave();
+        Assert.AreEqual(new AppSettingsData(ThemePreference.Light, f.Folder), f.Store.Load());
+        Assert.AreEqual(f.Folder, f.S.RecordingDirectory);
+        Assert.AreEqual(f.Folder, f.Window.OverlayRecordingFolderTextForTests!.Text);
+    });
+
+    [TestMethod]
+    public void SaveFailureNoticeNeverShowsPathAndClearsAfterSuccess() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture();
+        f.OpenSettings();
+        f.Store.Fail = true;
+        f.Picker.Result = f.Folder;
+        Click(f.Window.OverlayPickRecordingFolderButtonForTests!);
+        f.WaitForSave();
+        const string notice = "設定を保存できませんでした。次回起動時は元の設定に戻ることがあります。";
+        Assert.AreEqual(notice, f.Window.ThemeSaveErrorNoticeForTests);
+        Assert.AreEqual(notice, f.Window.LastPoliteAnnouncementForTests);
+        Assert.AreEqual(f.Folder, f.S.RecordingDirectory); // 今回の起動中は使える
+
+        // 保存先も未保存のままなので、配色だけの失敗とは言わない。
+        f.Window.SelectThemePreference(ThemePreference.Dark);
+        f.WaitForSave();
+        Assert.AreEqual(notice, f.Window.ThemeSaveErrorNoticeForTests);
+
+        f.Store.Fail = false;
+        f.Window.SelectThemePreference(ThemePreference.Light);
+        f.WaitForSave();
+        Assert.IsNull(f.Window.ThemeSaveErrorNoticeForTests);
+        Assert.AreEqual(new AppSettingsData(ThemePreference.Light, f.Folder), f.Store.Load());
+
+        f.Store.Fail = true;
+        f.Window.SelectThemePreference(ThemePreference.Dark);
+        f.WaitForSave();
+        Assert.StartsWith("表示モードを保存できませんでした。", f.Window.ThemeSaveErrorNoticeForTests!);
+    });
+
+    [TestMethod]
+    public void FolderCanBeChangedOnlyWhileStopped() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.OpenSettings();
+        string[] texts = [.. f.Window.OverlayBodyPanelForTests.Children.OfType<StackPanel>()
+            .SelectMany(p => p.Children.OfType<TextBlock>()).Select(t => t.Text)];
+        CollectionAssert.Contains(texts, "録音");
+        CollectionAssert.Contains(texts, "OBS 等でデスクトップ音声や元アプリの音声を同時録音していると音が二重になります。" +
+            "ミキサーの録音ファイルを使う場合は、録画側のデスクトップ音声トラックを分けるかミュートしてください。");
+        AssertEditable(f, true);
+        f.Ui.CloseOverlay();
+
+        foreach (AppMode mode in new[] { AppMode.Checking, AppMode.Sending })
+        {
+            f.Start(mode);
+            f.OpenSettings();
+            AssertEditable(f, false);
+            Assert.AreEqual("保存先の変更は停止中に行えます。", f.Window.OverlayRecordingFolderHintForTests!.Text);
+            // 開いたまま停止しても、その場で押せるようになる。
+            f.StopAll();
+            AssertEditable(f, true);
+            f.Ui.CloseOverlay();
+            f.Refresh();
+        }
+        Assert.AreEqual(0, f.Picker.Calls);
+    });
+
+    private static void AssertEditable(Fixture f, bool expected)
+    {
+        Assert.AreEqual(expected, f.Window.OverlayPickRecordingFolderButtonForTests!.IsEnabled);
+        Assert.AreEqual(expected, f.Window.OverlayClearRecordingFolderButtonForTests!.IsEnabled);
+        Assert.AreEqual(expected ? Visibility.Collapsed : Visibility.Visible,
+            f.Window.OverlayRecordingFolderHintForTests!.Visibility);
+    }
+
+    [TestMethod]
+    public void RecordButtonStartsAndStopsWithoutStoppingSend() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture();
+        Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+        Assert.AreEqual(Visibility.Collapsed, f.Badge.Visibility);
+        f.Start(AppMode.Preview);
+        Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+        f.StopAll();
+
+        f.Start(AppMode.Checking);
+        Assert.AreEqual("録音を開始", Label(f.Record));
+        AssertDisabledWithReason(f.Record, "保存先が未設定");
+        f.StopAll();
+        f.Ui.SetRecordingDirectory(f.Folder);
+        f.Start(AppMode.Sending);
+        string status = f.Window.StatusTextBlockForTests.Text;
+        Assert.IsTrue(f.Record.IsEnabled);
+
+        Click(f.Record);
+        Assert.IsTrue(f.S.IsRecording, f.S.Notice);
+        Assert.AreEqual("録音を停止", Label(f.Record));
+        Assert.AreEqual("録音を停止", AutomationProperties.GetName(f.Record));
+        Assert.IsTrue(f.Record.IsEnabled);
+        Assert.AreEqual(Visibility.Visible, f.Badge.Visibility);
+        Assert.AreEqual("録音中", f.Window.RecordingStatusTextForTests.Text);
+        Assert.AreEqual("録音中", AutomationProperties.GetName(f.Badge));
+        Assert.AreEqual("録音中", f.Window.LastPoliteAnnouncementForTests);
+        Assert.AreEqual(status, f.Window.StatusTextBlockForTests.Text);
+
+        Thread.Sleep(200); // 実時間で動く合成から、いくらか録音する
+        Click(f.Record);
+        f.WaitFor(() => f.S is { IsRecording: false, IsStoppingRecording: false }, "録音の終了");
+        f.Refresh();
+        Assert.AreEqual(AppMode.Sending, f.S.Mode);
+        Assert.AreEqual(status, f.Window.StatusTextBlockForTests.Text);
+        Assert.AreEqual(Visibility.Collapsed, f.Badge.Visibility);
+        Assert.AreEqual("録音を開始", Label(f.Record));
+        Assert.IsTrue(f.Record.IsEnabled);
+        Assert.AreEqual("録音を終了しました", f.Window.LastPoliteAnnouncementForTests);
+        string session = Directory.GetDirectories(f.Folder).Single();
+        Assert.IsTrue(File.Exists(Path.Combine(session, "session.complete.json")));
+        Assert.HasCount(7, Directory.GetFiles(session, "*.wav"));
+    });
+
+    [TestMethod]
+    public void EmergencyStopWorksFromRecordButtonAndHeldKeysDoNotToggle() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.Start(AppMode.Sending);
+        Assert.IsTrue(f.Window.DispatchKeyDown(Key.Enter, false, false, f.Record, isRepeat: true));
+        Assert.IsTrue(f.Window.DispatchKeyDown(Key.Space, false, false, f.Record, isRepeat: true));
+        Assert.IsFalse(f.Window.DispatchKeyDown(Key.Enter, false, false, f.Record));
+        Assert.IsFalse(f.S.IsRecording);
+
+        // Tab順は見た目の順（設定、録音、送信を停止）。
+        Assert.IsTrue(f.Window.TryHandleRegionTab(f.Record, reverse: false, f.S));
+        Assert.AreSame(f.Window.StopSendButtonForTests, f.Window.LastRegionTabTargetForTests);
+        Assert.IsTrue(f.Window.TryHandleRegionTab(f.Window.StopSendButtonForTests, reverse: true, f.S));
+        Assert.AreSame(f.Record, f.Window.LastRegionTabTargetForTests);
+
+        Click(f.Record);
+        Assert.IsTrue(f.S.IsRecording);
+        Assert.IsTrue(f.Window.DispatchKeyDown(Key.S, ctrl: true, shift: true, f.Record));
+        f.WaitFor(() => f.S is { Mode: AppMode.Stopped, IsStopping: false, IsStoppingRecording: false }, "緊急停止");
+        f.Refresh();
+        Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+        Assert.AreEqual(Visibility.Collapsed, f.Badge.Visibility);
+        Assert.IsTrue(File.Exists(Path.Combine(Directory.GetDirectories(f.Folder).Single(), "session.complete.json")));
+    });
+
+    [TestMethod]
+    public void SettingsTabRingIncludesFolderButtonsOnlyWhileUsable() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture();
+        f.OpenSettings();
+        Button pick = f.Window.OverlayPickRecordingFolderButtonForTests!;
+        Button clear = f.Window.OverlayClearRecordingFolderButtonForTests!;
+        UIElement theme = f.Window.OverlayThemeButtonsForTests[ThemePreference.Light];
+        UIElement? Next(UIElement from, bool reverse = false)
+        {
+            Assert.IsTrue(f.Window.DispatchKeyDown(Key.Tab, false, reverse, from));
+            return f.Window.LastOverlayTabTargetForTests;
+        }
+
+        Assert.AreSame(theme, Next(f.Window.OverlayAutoReduceButtonForTests!));
+        Assert.AreSame(pick, Next(theme));
+        Assert.AreSame(clear, Next(pick));
+        UIElement? close = Next(clear);
+        Assert.AreEqual(FocusArea.OverlayCloseButton, f.S.Focus.Area);
+        Assert.AreSame(clear, Next(close!, reverse: true));
+        Assert.AreSame(theme, Next(pick, reverse: true));
+        Assert.IsTrue(f.Window.DispatchKeyDown(Key.Escape, false, false, pick));
+        Assert.IsFalse(f.S.Overlay.IsOpen);
+
+        f.Start(AppMode.Sending);
+        f.OpenSettings();
+        f.Ui.SetFocus(new FocusTarget(FocusArea.OverlayThemeGroup));
+        Assert.IsTrue(f.Window.DispatchKeyDown(Key.Tab, false, false, null));
+        Assert.AreEqual(FocusArea.OverlayCloseButton, f.S.Focus.Area);
+    });
+
+    [TestMethod]
+    public void EveryStateExplainsItselfAndFailureIsAnnouncedOnce() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        Action<AppSnapshot> apply = ApplySnapshotOf(f.Window);
+        f.Start(AppMode.Sending);
+        AppSnapshot sending = f.S;
+
+        apply(sending with { CanStartRecording = false });
+        AssertDisabledWithReason(f.Record, "前の録音の終了を確認できるまで");
+        apply(sending with { CanStartRecording = false, IsStarting = true });
+        AssertDisabledWithReason(f.Record, "処理が終わるまで");
+        apply(sending with { CanStartRecording = false, Sources = [] });
+        AssertDisabledWithReason(f.Record, "取得中の音源がない");
+
+        apply(sending with { IsRecording = true, CanStartRecording = false, CanStopRecording = true });
+        apply(sending with { IsStoppingRecording = true, CanStartRecording = false });
+        Assert.AreEqual("録音停止中", Label(f.Record));
+        AssertDisabledWithReason(f.Record, "ファイルを仕上げています");
+        Assert.AreEqual("録音停止中", f.Window.RecordingStatusTextForTests.Text);
+        Assert.AreEqual("録音停止中", f.Window.LastPoliteAnnouncementForTests);
+
+        const string failure = "録音を続けられませんでした（未完ファイルが残っている可能性があります）。送信とモニター出力は継続中です。";
+        int announced = f.Window.PoliteAnnouncementCountForTests;
+        apply(sending with { Notice = failure, NoticeVersion = sending.NoticeVersion + 1 });
+        Assert.AreEqual(failure, f.Window.LastPoliteAnnouncementForTests);
+        Assert.AreEqual(announced + 1, f.Window.PoliteAnnouncementCountForTests);
+        Assert.AreEqual(failure, f.Window.FooterNoticeTextForTests.Text);
+
+        apply(sending with { Mode = AppMode.Error, CanStartRecording = false });
+        Assert.AreEqual(Visibility.Collapsed, f.Record.Visibility);
+    });
+
+    // テストのウィンドウが前面になれない環境では、論理フォーカスだけを確かめる。
+    [TestMethod]
+    public void KeyboardFocusReturnsAfterStoppingUnlessUserMovedOn() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        Action<AppSnapshot> apply = ApplySnapshotOf(f.Window);
+        f.Window.WindowStartupLocation = WindowStartupLocation.Manual;
+        f.Window.Left = f.Window.Top = -10000;
+        f.Window.ShowInTaskbar = false;
+        f.Window.Show();
+        f.Start(AppMode.Sending);
+        AppSnapshot idle = f.S;
+        AppSnapshot stopping = idle with { IsStoppingRecording = true, CanStartRecording = false };
+        IInputElement? Focused() => Keyboard.FocusedElement ?? FocusManager.GetFocusedElement(f.Window);
+
+        f.Record.Focus();
+        bool active = f.Record.IsKeyboardFocused;
+        apply(stopping);
+        StaTestRunner.PumpDispatcher();
+        if (active) Assert.IsFalse(f.Record.IsKeyboardFocused);
+        apply(idle);
+        StaTestRunner.PumpDispatcher();
+        Assert.AreSame(f.Record, Focused());
+
+        apply(stopping);
+        StaTestRunner.PumpDispatcher();
+        f.Window.StopSendButtonForTests.Focus();
+        apply(idle);
+        StaTestRunner.PumpDispatcher();
+        Assert.AreSame(f.Window.StopSendButtonForTests, Focused());
+        Console.WriteLine($"実際のキーボードフォーカスで確認: {active}");
+    });
+
+    [TestMethod]
+    public void HeaderAndSettingsFitNarrowWindowAndLargeText() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        string longFolder = Path.Combine(f.Folder, string.Concat(Enumerable.Repeat("長い名前のフォルダ", 8)));
+        string? shots = Environment.GetEnvironmentVariable(ScreenshotEnvVar);
+        foreach (AppMode mode in new[] { AppMode.Checking, AppMode.Sending })
+        {
+            f.Ui.SetRecordingDirectory(f.Folder);
+            f.Start(mode);
+            foreach (bool recording in new[] { false, true })
+            {
+                if (recording) Click(f.Record);
+                foreach (AppThemeMode theme in new[] { AppThemeMode.Light, AppThemeMode.Dark, AppThemeMode.HighContrast })
+                foreach (double scale in new[] { 1.0, 2.0 })
+                foreach ((double width, double height) in new[] { (540.0, 600.0), (1280.0, 780.0) })
+                {
+                    string where = $"{mode}-{(recording ? "rec" : "idle")}-{theme}-{scale}-{width}";
+                    f.Window.ApplyTheme(theme, scale);
+                    StaTestRunner.RunInOffscreenHost(f.Window, width, height, (host, relayout) =>
+                    {
+                        f.Window.UpdateResponsiveHeaderPlacement(width);
+                        relayout(width, height);
+                        Rect stop = Bounds(f.Window.StopAllButtonForTests, host);
+                        AssertInside(stop, width, height, where);
+                        // 文字が大きいときの操作列は縦に送れる。送った先で全体が見えることを確かめる。
+                        f.Record.BringIntoView();
+                        relayout(width, height);
+                        Rect record = Bounds(f.Record, host);
+                        AssertInside(record, width, height, where);
+                        AssertVisibleInScroller(f.Record, f.Window.HeaderOverflowScrollViewerForTests, where);
+                        Assert.AreEqual(stop, Bounds(f.Window.StopAllButtonForTests, host), where);
+                        var others = new List<FrameworkElement>
+                        {
+                            f.Window.StopAllButtonForTests, f.Window.StopSendButtonForTests,
+                            f.Window.StartSendButtonForTests, f.Window.StatusTextBlockForTests
+                        };
+                        if (recording) others.Add(f.Badge);
+                        foreach (FrameworkElement other in others.Where(o => o.Visibility == Visibility.Visible))
+                        {
+                            Rect overlap = Rect.Intersect(record, Bounds(other, host));
+                            Assert.IsTrue(overlap.IsEmpty || overlap.Width < 0.5 || overlap.Height < 0.5, $"{where}: {other.Name}と重なる");
+                        }
+                        if (recording)
+                            Assert.IsLessThanOrEqualTo(width, Bounds(f.Badge, host).Right, where);
+                    });
+                    if (shots is not null)
+                        StaTestRunner.RenderWindowOffscreen(f.Window, width, height, shots, $"recording-{where}.png");
+                }
+            }
+            f.StopAll();
+        }
+
+        f.Ui.SetRecordingDirectory(longFolder);
+        foreach (AppThemeMode theme in new[] { AppThemeMode.Light, AppThemeMode.Dark, AppThemeMode.HighContrast })
+        foreach ((double width, double scale) in new[] { (540.0, 2.0), (1280.0, 1.0) })
+        {
+            f.Window.ApplyTheme(theme, scale);
+            f.OpenSettings();
+            StaTestRunner.RunInOffscreenHost(f.Window, width, 780, (host, _) =>
+            {
+                TextBlock path = f.Window.OverlayRecordingFolderTextForTests!;
+                Assert.AreEqual(TextWrapping.Wrap, path.TextWrapping);
+                Assert.IsGreaterThan(path.FontSize * 2, path.ActualHeight, "長いパスが折り返されていません");
+                foreach (FrameworkElement element in new FrameworkElement[]
+                    { path, f.Window.OverlayPickRecordingFolderButtonForTests!, f.Window.OverlayClearRecordingFolderButtonForTests! })
+                {
+                    Rect bounds = Bounds(element, host);
+                    Assert.IsTrue(bounds is { Left: >= 0, Width: > 0 } && bounds.Right <= width, $"{theme}-{scale}: {bounds}");
+                }
+                f.Window.OverlayClearRecordingFolderButtonForTests!.BringIntoView();
+            });
+            if (shots is not null)
+                StaTestRunner.RenderWindowOffscreen(f.Window, width, 780, shots, $"recording-settings-{theme}-{scale}.png");
+            f.Ui.CloseOverlay();
+            f.Refresh();
+        }
+    });
+
+    [TestMethod]
+    public void HeaderControlsNeverOverlapWhileResizing() => StaTestRunner.Run(() =>
+    {
+        using var f = new Fixture(folderSet: true);
+        f.Start(AppMode.Checking); // 状態の文字が最も長い
+        Click(f.Record);
+        f.Window.ApplyTheme(AppThemeMode.Light);
+        StaTestRunner.RunInOffscreenHost(f.Window, 1280, 780, (host, relayout) =>
+        {
+            FrameworkElement[] controls =
+            [
+                f.Window.StatusTextBlockForTests, f.Badge, (FrameworkElement)f.Window.FindName("PresetPickerButton"),
+                (FrameworkElement)f.Window.FindName("PresetSaveMenuButton"), (FrameworkElement)f.Window.FindName("SettingsButton"),
+                f.Record, f.Window.StartSendButtonForTests, f.Window.StopAllButtonForTests
+            ];
+            for (double width = 1400; width >= 540; width -= 20)
+            {
+                f.Window.UpdateResponsiveHeaderPlacement(width);
+                relayout(width, 780);
+                Rect[] bounds = [.. controls.Select(c => Bounds(c, host))];
+                for (int i = 0; i < bounds.Length; i++)
+                {
+                    AssertInside(bounds[i], width, 780, $"{width}: {controls[i].Name}");
+                    for (int j = 0; j < i; j++)
+                    {
+                        Rect overlap = Rect.Intersect(bounds[i], bounds[j]);
+                        Assert.IsTrue(overlap.IsEmpty || overlap.Width < 0.5 || overlap.Height < 0.5,
+                            $"{width}: {controls[i].Name}と{controls[j].Name}が重なる");
+                    }
+                }
+            }
+        });
+    });
+
+    private static Rect Bounds(FrameworkElement element, Visual host) =>
+        element.TransformToAncestor(host).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+    private static void AssertInside(Rect bounds, double width, double height, string where) =>
+        Assert.IsTrue(bounds is { Left: >= 0, Top: >= 0, Width: > 0, Height: > 0 } &&
+            bounds.Right <= width && bounds.Bottom <= height, $"{where}: {bounds}");
+
+    private static void AssertVisibleInScroller(FrameworkElement element, ScrollViewer scroller, string where)
+    {
+        if (!element.IsDescendantOf(scroller)) return;
+        Rect bounds = Bounds(element, scroller);
+        Assert.IsTrue(bounds.Top >= -0.5 && bounds.Bottom <= scroller.ActualHeight + 0.5,
+            $"{where}: 操作列の中で切れています {bounds} / {scroller.ActualHeight}");
+    }
+
+    [TestMethod]
+    public void DemoRecordsOnlyIntoTemporaryFolder() => StaTestRunner.Run(() =>
+    {
+        string temp;
+        using (var demo = new DemoRuntime(populateMockLayout: true, autoFeedAudio: true))
+        {
+            temp = demo.TempRootDirForTests;
+            var window = new MainWindow(demo.Controller, isDemoMode: true, ownsController: false,
+                onShutdownRequestedAsync: null, settingsStore: demo.SettingsStore, folderPicker: demo.FolderPicker);
+            window.StopPollingForTests();
+            Assert.IsNull(demo.Controller.GetSnapshot().RecordingDirectory);
+            demo.Controller.OpenSettingsOverlay();
+            window.ForceApplySnapshotForTests();
+            Assert.AreEqual(Unset, window.OverlayRecordingFolderTextForTests!.Text);
+            Click(window.OverlayPickRecordingFolderButtonForTests!);
+            Assert.StartsWith(temp, demo.Controller.GetSnapshot().RecordingDirectory!);
+            Assert.DoesNotContain(temp, window.OverlayRecordingFolderTextForTests!.Text);
+            Assert.Contains("一時フォルダ", window.OverlayRecordingFolderTextForTests!.Text);
+            window.Close();
+        }
+        Assert.IsFalse(Directory.Exists(temp));
+
+        // 選択役を渡さない見本モードでは、Windowsのダイアログを開かない。
+        using var plain = new DemoRuntime(populateMockLayout: false, autoFeedAudio: false);
+        var bare = new MainWindow(plain.Controller, isDemoMode: true, ownsController: false);
+        bare.StopPollingForTests();
+        plain.Controller.OpenSettingsOverlay();
+        bare.ForceApplySnapshotForTests();
+        Click(bare.OverlayPickRecordingFolderButtonForTests!);
+        Assert.IsNull(plain.Controller.GetSnapshot().RecordingDirectory);
+        bare.Close();
+    });
+}

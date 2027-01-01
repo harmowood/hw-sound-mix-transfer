@@ -51,7 +51,8 @@ public partial class App : Application
             ownsController: false,
             onShutdownRequestedAsync: PerformCleanShutdownAsync,
             settingsStore: settingsStore,
-            initialThemePreference: currentThemePreference);
+            initialThemePreference: currentThemePreference,
+            folderPicker: demoRuntime?.FolderPicker);
         MainWindow = mainWindow;
         mainWindow.Show();
     }
