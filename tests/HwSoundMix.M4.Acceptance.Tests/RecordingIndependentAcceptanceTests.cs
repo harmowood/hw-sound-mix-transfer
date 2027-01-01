@@ -16,8 +16,8 @@ public sealed class RecordingIndependentAcceptanceTests
     private static float Tone(int hz, int i) => (float)(0.1 * Math.Sin(2 * Math.PI * hz * (i % Frames) / 48000));
     private static float Signal(int hz, int i) => (i / Frames) switch
     {
-        >= 5 and < 15 or >= 85 and < 95 => Tone(1000, i),
-        >= 20 and < 80 => Tone(hz, i),
+        >= 5 and < 15 or >= 485 and < 495 => Tone(1000, i),
+        >= 100 and < 400 => Tone(hz, i),
         _ => 0
     };
 
@@ -52,7 +52,7 @@ public sealed class RecordingIndependentAcceptanceTests
             foreach (var d in Rig.S.Destinations)
                 foreach (var s in Rig.S.Sources) Ui.SetCellMute(s.Id, d.Id, false);
             for (int k = 0; k < 3; k++)
-                Rig.Waves[SourceIds[k]] = Enumerable.Range(0, sync ? 100 * Frames : Frames)
+                Rig.Waves[SourceIds[k]] = Enumerable.Range(0, sync ? 500 * Frames : Frames)
                     .Select(i => sync ? Signal(Frequencies[k], i) : Tone(Frequencies[k], i)).ToArray();
             Rig.Start();
             Assert.IsFalse(Rig.S.IsRecording);
@@ -120,19 +120,20 @@ public sealed class RecordingIndependentAcceptanceTests
     {
         using var s = new Session(sync: true);
         s.Record();
-        s.Rig.Pump(100);
+        s.Rig.Pump(500);
         s.Finish();
-        s.CheckAudio(100, (k, i) => Signal(Frequencies[k], i));
+        s.CheckAudio(500, (k, i) => Signal(Frequencies[k], i));
         for (int k = 0; k < 3; k++)
         {
             var report = RecordingCheck.Analyze(s.Folder, new(ExcludeTrack: Names[k + 1], ExcludeFreq: Frequencies[k]));
             Assert.AreEqual("pass", report.Result);
+            Assert.AreEqual(-20, report.ExcludedSourceDbfs!.Value, 0.01);
             Assert.AreEqual(0L, report.MaxDriftSamples);
             Assert.IsTrue(report.SumLeakDbfs is null or <= -96);
             foreach (var track in report.Tracks)
             {
                 Assert.AreEqual(2400L, track.StartSample);
-                Assert.AreEqual(40800L, track.EndSample);
+                Assert.AreEqual(232800L, track.EndSample);
                 Assert.IsTrue(track.LeakDbfs is null or <= -96);
             }
         }

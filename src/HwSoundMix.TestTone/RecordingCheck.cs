@@ -58,8 +58,7 @@ public static class RecordingCheck
 
         var tracks = new TrackMeasurement[marker.Files.Length];
         var codes = new HashSet<string>();
-        Complex[]? sum = null;
-        double? excludedSourceDbfs = null;
+        var trackComponents = new Complex[tracks.Length][];
         for (int i = 0; i < tracks.Length; i++)
         {
             string name = marker.Files[i];
@@ -68,24 +67,10 @@ public static class RecordingCheck
             bool measure = exclude > 0 && i != 0;
             var (start, end, components) = RecordingSignal.Scan(stream, samples, o, measure);
             if (start is null || end is null) codes.Add("MISSING_SYNC");
-            double? leak = null;
-            if (i == exclude)
-            {
-                excludedSourceDbfs = PeakDb(components);
-                // 振幅 0.1（約 −20 dBFS）の試験音を想定。微小な漏れだけでは除外元と認めない。
-                if (excludedSourceDbfs is null or < -60) codes.Add("WEAK_EXCLUDED_SOURCE");
-            }
-            else if (measure)
-            {
-                leak = PeakDb(components);
-                if (leak > o.MaxLeakDb) codes.Add("LEAK");
-                // 同じ窓の複素成分を加算してから最大値を取る。時間の違うピークは合成しない。
-                sum ??= new Complex[components.Length];
-                for (int w = 0; w < components.Length; w++) sum[w] += components[w];
-            }
+            trackComponents[i] = components;
             // 表示名には個人名が含まれ得る。番号と種類だけ残し、実名も親フォルダも渡さない。
             string label = i == 0 ? name : name[..7] + "redacted.wav";
-            tracks[i] = new(label, samples, start, end, null, null, leak);
+            tracks[i] = new(label, samples, start, end, null, null, null);
         }
 
         // 全体で位相が打ち消し合った場合も、両端がそろう同じ音源を基準に比較する。
@@ -102,14 +87,50 @@ public static class RecordingCheck
             tracks[i] = track;
         }
 
-        double? sumDb = sum is null ? null : PeakDb(sum);
-        if (sumDb > o.MaxLeakDb) codes.Add("SUM_LEAK");
+        double? excludedSourceDbfs = null, sumDb = null;
+        if (exclude > 0)
+        {
+            var (first, count) = SteadyWindows(tracks, o.SyncMs, trackComponents[exclude].Length);
+            if (count == 0) codes.Add("NO_LEAK_WINDOW");
+            else
+            {
+                excludedSourceDbfs = PeakDb(trackComponents[exclude].AsSpan(first, count));
+                if (excludedSourceDbfs is null or < -60) codes.Add("WEAK_EXCLUDED_SOURCE");
+                var sum = new Complex[count];
+                for (int i = 1; i < tracks.Length; i++)
+                {
+                    if (i == exclude) continue;
+                    var windows = trackComponents[i].AsSpan(first, count);
+                    double? leak = PeakDb(windows);
+                    tracks[i] = tracks[i] with { LeakDbfs = leak };
+                    if (leak > o.MaxLeakDb) codes.Add("LEAK");
+                    // 各窓の位相を保って加算し、時間の違うピークは合成しない。
+                    for (int w = 0; w < count; w++) sum[w] += windows[w];
+                }
+                sumDb = PeakDb(sum);
+                if (sumDb > o.MaxLeakDb) codes.Add("SUM_LEAK");
+            }
+        }
         return new(codes.Count == 0 ? "pass" : "fail", samples, marker.SkippedBlocks,
             tracks.Max(t => t.MaxDriftSamples), sumDb, tracks, [.. codes], reference?.File, excludedSourceDbfs);
     }
 
+    // 全体の同期音が打ち消されても比較できるよう、音源別の共通区間だけを使う。
+    private static (int First, int Count) SteadyWindows(TrackMeasurement[] tracks, int syncMs, int windowCount)
+    {
+        const int size = RecordingSignal.LeakWindow;
+        var sources = tracks.Skip(1);
+        if (!sources.All(t => t.StartSample.HasValue && t.EndSample.HasValue)) return default;
+        long start = sources.Max(t => t.StartSample!.Value) + Math.Max(size, (long)syncMs * 48);
+        long end = sources.Min(t => t.EndSample!.Value) - size;
+        if (end < start + size) return default;
+        int first = (int)((start + size - 1) / size);
+        int last = (int)Math.Min(windowCount - 1, end / size - 1);
+        return first > last ? default : (first, last - first + 1);
+    }
+
     // 完全な無音 (-∞) は JSON 数値で表せないため null とする。
-    private static double? PeakDb(Complex[] components)
+    private static double? PeakDb(ReadOnlySpan<Complex> components)
     {
         double peak = 0;
         foreach (var value in components) peak = Math.Max(peak, value.Magnitude);

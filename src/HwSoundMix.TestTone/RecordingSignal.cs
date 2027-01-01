@@ -6,7 +6,10 @@ namespace HwSoundMix.TestTone;
 internal static class RecordingSignal
 {
     private const double Radians = 2 * Math.PI / 48000;
-    private const int LeakWindow = 48000;
+    internal const int LeakWindow = 48000;
+    // 周期ハン窓。全音源・全秒で同じ係数を使い回す。
+    private static readonly double[] Hann = Enumerable.Range(0, LeakWindow)
+        .Select(n => 0.5 * (1.0 - Math.Cos(2 * Math.PI * n / LeakWindow))).ToArray();
 
     public static (long? Start, long? End, Complex[] Components) Scan(
         Stream stream, long samples, RecordingCheckOptions options, bool measureLeak)
@@ -17,7 +20,8 @@ internal static class RecordingSignal
         var last = new Burst();
         double omega = Radians * options.ExcludeFreq.GetValueOrDefault();
         Complex step = Complex.FromPolarCoordinates(1, omega);
-        Complex[] components = measureLeak ? new Complex[(samples + LeakWindow - 1) / LeakWindow] : [];
+        int windowCount = (int)(samples / LeakWindow);
+        Complex[] components = measureLeak ? new Complex[windowCount] : [];
         byte[] buffer = new byte[16384];
         for (long offset = 0; offset < samples;)
         {
@@ -28,14 +32,17 @@ internal static class RecordingSignal
             stream.ReadExactly(chunk);
             if (!window.Empty || chunk.ContainsAnyExcept((byte)0))
             {
+                int w = (int)(offset / LeakWindow);
+                // 末尾の端数は同期音だけを検査する。
+                bool fullWindow = w < components.Length;
                 Complex phase = Complex.FromPolarCoordinates(1, within * omega);
                 Complex component = Complex.Zero;
                 for (int i = 0; i < count; i++)
                 {
                     short x = BinaryPrimitives.ReadInt16LittleEndian(chunk[(2 * i)..]);
-                    if (measureLeak)
+                    if (fullWindow)
                     {
-                        component += x * phase;
+                        component += (x * Hann[within + i]) * phase;
                         phase *= step;
                     }
                     double purity = window.Push(x);
@@ -46,15 +53,13 @@ internal static class RecordingSignal
                         if (position >= samples / 2) last.Observe(position, purity);
                     }
                 }
-                if (measureLeak) components[offset / LeakWindow] += component;
+                if (fullWindow) components[w] += component;
             }
             offset += count;
         }
+        // 周期ハン窓の係数和は N/2。片側の成分を正弦波のピーク振幅に戻す。
         for (int i = 0; i < components.Length; i++)
-        {
-            long count = Math.Min(LeakWindow, samples - (long)i * LeakWindow);
-            components[i] *= 2.0 / (32768 * count);
-        }
+            components[i] *= 4.0 / (32768.0 * LeakWindow);
         return (first.Position(length), last.Position(length), components);
     }
 

@@ -34,8 +34,8 @@ public sealed class RecordingCheckTests
             startBlock = 1, endBlock = blocks, totalBlocks = blocks, skippedBlocks = 0, files = files ?? Files
         }));
 
-    private void Wave(string name, int start = 6000, int end = 39000, int leak = 0, int blocks = 100,
-        int frequency = 1000, int duration = 4800, double leakHz = 500, int leakStart = 14400, int leakLength = 14400)
+    private void Wave(string name, int start = 6000, int end = 39000, int blocks = 100,
+        int frequency = 1000, int duration = 4800)
     {
         using var w = new BinaryWriter(File.Create(At(name)));
         w.Write("RIFF"u8);
@@ -51,15 +51,28 @@ public sealed class RecordingCheckTests
         w.Write("data"u8);
         w.Write(blocks * 960);
         w.BaseStream.SetLength(44L + blocks * 960);
-        void Tone(int offset, int count, double hz, int level)
-        {
-            w.BaseStream.Position = 44L + offset * 2;
-            for (int i = 0; i < count; i++)
-                w.Write((short)Math.Round(level * Math.Sin(i * 2 * Math.PI * hz / 48000)));
-        }
-        Tone(start, duration, frequency, 6000);
-        Tone(end, duration, frequency, 6000);
-        if (leak != 0) Tone(leakStart, leakLength, leakHz, leak);
+        Tone(w, start, duration, frequency, 6000);
+        Tone(w, end, duration, frequency, 6000);
+    }
+
+    private static void Tone(BinaryWriter w, int offset, int count, double hz, int level)
+    {
+        w.BaseStream.Position = 44L + offset * 2;
+        for (int i = 0; i < count; i++)
+            w.Write((short)Math.Round(level * Math.Sin(i * 2 * Math.PI * hz / 48000)));
+    }
+
+    // 既定の5秒では [96000, 144000) だけが共通の安定区間に完全に収まる。
+    private void LeakSession(int blocks = 500, int start = 6000, int? end = null)
+    {
+        Manifest(blocks);
+        foreach (var name in Files) Wave(name, start, end ?? blocks * 480 - 9000, blocks);
+    }
+
+    private void PutTone(int track, int level, double hz = 500, int start = 96000, int count = 48000)
+    {
+        using var w = new BinaryWriter(File.OpenWrite(At(Files[track])));
+        Tone(w, start, count, hz, level);
     }
 
     private string Run(int exit, params string[] options)
@@ -146,22 +159,25 @@ public sealed class RecordingCheckTests
     [TestMethod]
     public void LeakInOneTrackFailsEvenWhenTheSumCancels()
     {
-        Wave(Files[1], leak: 6000);
-        Wave(Files[2], leak: 2000);
-        Wave(Files[3], leak: -2000);
+        LeakSession();
+        PutTone(1, 6000);
+        PutTone(2, 2000);
+        PutTone(3, -2000);
         var report = Json(1, Exclusion);
         Assert.AreEqual("LEAK", report.GetProperty("codes")[0].GetString());
         Assert.AreEqual(1, report.GetProperty("codes").GetArrayLength());
-        Assert.AreEqual(20 * Math.Log10(0.3 * 2000 / 32768),
+        Assert.AreEqual(20 * Math.Log10(2000.0 / 32768),
             report.GetProperty("tracks")[2].GetProperty("leakDbfs").GetDouble(), 0.01);
     }
 
     [TestMethod]
     public void CoherentSumAloneCanExceedLimit()
     {
-        Wave(Files[1], leak: 6000);
-        Wave(Files[2], leak: 1);
-        Wave(Files[3], leak: 1);
+        LeakSession();
+        PutTone(1, 6000);
+        // 窓の中央で 1 LSB の音を 150 ms 重ね、個別では基準内、和だけ超過させる。
+        PutTone(2, 1, start: 116400, count: 7200);
+        PutTone(3, 1, start: 116400, count: 7200);
         var codes = Json(1, Exclusion).GetProperty("codes");
         Assert.AreEqual(1, codes.GetArrayLength());
         Assert.AreEqual("SUM_LEAK", codes[0].GetString());
@@ -170,17 +186,13 @@ public sealed class RecordingCheckTests
 
     [TestMethod]
     [DataRow(70, 700.0, 48000)]
-    [DataRow(31, 700.035, 1371429)]
+    [DataRow(33, 700.035, 1371429)]
     public void WindowPeakCatchesBriefLeakAndFiftyPpmClockOffset(int seconds, double hz, int length)
     {
         // 全長平均では 1/70 に薄まるか、0.035 Hz の位相差がほぼ一周して打ち消し合う。
-        int blocks = seconds * 100;
-        int end = seconds * 48000 - 9000;
-        Manifest(blocks);
-        Wave(Files[0], end: end, blocks: blocks);
-        Wave(Files[1], end: end, blocks: blocks, leak: 3000, leakHz: 700, leakStart: 48000, leakLength: 48000);
-        Wave(Files[2], end: end, blocks: blocks, leak: 33, leakHz: hz, leakStart: 48000, leakLength: length);
-        Wave(Files[3], end: end, blocks: blocks);
+        LeakSession(seconds * 100);
+        PutTone(1, 3000, 700);
+        PutTone(2, 33, hz, count: length);
         var report = Json(1, "--exclude-track", Files[1], "--exclude-freq", "700");
         Assert.AreEqual(-60, report.GetProperty("tracks")[2].GetProperty("leakDbfs").GetDouble(), 0.2);
         Assert.AreEqual(-60, report.GetProperty("sumLeakDbfs").GetDouble(), 0.2);
@@ -189,28 +201,130 @@ public sealed class RecordingCheckTests
     }
 
     [TestMethod]
-    public void PeaksAtDifferentTimesDoNotAddAndLastPartialWindowIsMeasured()
+    public void PeaksInDifferentSteadyWindowsDoNotAdd()
     {
-        Manifest(250);
-        Wave(Files[0], blocks: 250, end: 85000);
-        Wave(Files[1], blocks: 250, end: 85000, leak: 6000);
-        Wave(Files[2], blocks: 250, end: 85000, leak: 1);
-        Wave(Files[3], blocks: 250, end: 85000, leak: 1, leakStart: 62400);
-        Json(0, Exclusion);
-        Wave(Files[3], blocks: 250, end: 85000, leak: 33, leakStart: 96000, leakLength: 24000);
-        Assert.AreEqual(-60, Json(1, Exclusion).GetProperty("sumLeakDbfs").GetDouble(), 0.2);
+        LeakSession(600);
+        PutTone(1, 6000, count: 96000);
+        PutTone(2, 1, start: 116400, count: 7200);
+        PutTone(3, 1, start: 164400, count: 7200);
+        var report = Json(0, Exclusion);
+        foreach (int i in new[] { 2, 3 })
+            Assert.AreEqual(report.GetProperty("sumLeakDbfs").GetDouble(),
+                report.GetProperty("tracks")[i].GetProperty("leakDbfs").GetDouble(), 0.01);
     }
 
     [TestMethod]
     public void WrongExcludedSourceCannotPassEvenWhenRemainingTracksAreClean()
     {
-        Wave(Files[1], leak: 6000, leakHz: 700);
+        LeakSession();
+        PutTone(1, 6000, 700);
         var report = Json(1, Exclusion);
         Assert.AreEqual("WEAK_EXCLUDED_SOURCE", report.GetProperty("codes")[0].GetString());
-        Wave(Files[1], leak: 6000);
-        Assert.AreEqual(20 * Math.Log10(0.3 * 6000 / 32768),
+        PutTone(1, 6000);
+        Assert.AreEqual(20 * Math.Log10(6000.0 / 32768),
             Json(0, Exclusion).GetProperty("excludedSourceDbfs").GetDouble(), 0.01);
         Assert.Contains("excludedSourceDbfs=", Run(0, Exclusion));
+    }
+
+    [TestMethod]
+    public void OffGridStartsAndStopsDoNotLeakIntoAnyOtherSource()
+    {
+        LeakSession();
+        int[] frequencies = [500, 700, 1100];
+        for (int i = 0; i < frequencies.Length; i++)
+            PutTone(i + 1, 3277, frequencies[i], start: 48000 + 137, count: 3 * 48000 - 274);
+        for (int i = 0; i < frequencies.Length; i++)
+        {
+            var report = Json(0, "--exclude-track", Files[i + 1], "--exclude-freq", frequencies[i].ToString());
+            Assert.AreEqual(0, report.GetProperty("codes").GetArrayLength());
+            Assert.AreEqual(-20, report.GetProperty("excludedSourceDbfs").GetDouble(), 0.01);
+        }
+    }
+
+    [TestMethod]
+    public void SyncAcrossWindowEdgesAndPartialTailStillAlign()
+    {
+        LeakSession(520, start: 45600, end: 237600);
+        PutTone(1, 3277, 500);
+        PutTone(2, 3277, 700);
+        PutTone(3, 3277, 1100);
+        var report = Json(0, "--exclude-track", Files[3], "--exclude-freq", "1100");
+        Assert.AreEqual(0, report.GetProperty("codes").GetArrayLength());
+        foreach (var t in report.GetProperty("tracks").EnumerateArray())
+            Assert.AreEqual(237600L, t.GetProperty("endSample").GetInt64());
+    }
+
+    [TestMethod]
+    public void DetunedOwnToneDoesNotLookLikeLeakFromAnotherSource()
+    {
+        LeakSession(600);
+        PutTone(1, 3277, 500, count: 96000);
+        PutTone(2, 3277, 700.035, count: 96000);
+        var report = Json(0, Exclusion);
+        Assert.IsTrue(report.GetProperty("tracks")[2].GetProperty("leakDbfs").GetDouble() <= -96);
+    }
+
+    [TestMethod]
+    [DataRow(500, true)]
+    [DataRow(100, false)]
+    [DataRow(380, false)]
+    public void NoCommonFullWindowCannotPassOrReportLeak(int blocks, bool missing)
+    {
+        // 3.8 秒では余白を引いた長さが 1 秒を超えても窓の境界が合わない。
+        LeakSession(blocks);
+        if (missing)
+        {
+            Wave(Files[3], end: 231000, blocks: blocks, duration: 0);
+            PutTone(2, 3277);
+        }
+        var report = Json(1, Exclusion);
+        Assert.AreEqual("fail", report.GetProperty("result").GetString());
+        string[] expected = missing ? ["MISSING_SYNC", "NO_LEAK_WINDOW"] : ["NO_LEAK_WINDOW"];
+        CollectionAssert.AreEquivalent(expected, report.GetProperty("codes").Deserialize<string[]>()!);
+        Assert.AreEqual(JsonValueKind.Null, report.GetProperty("excludedSourceDbfs").ValueKind);
+        Assert.AreEqual(JsonValueKind.Null, report.GetProperty("sumLeakDbfs").ValueKind);
+        foreach (var t in report.GetProperty("tracks").EnumerateArray())
+            Assert.AreEqual(JsonValueKind.Null, t.GetProperty("leakDbfs").ValueKind);
+    }
+
+    [TestMethod]
+    public void OnlyWindowsInsideEverySourcesMarginsAreCompared()
+    {
+        LeakSession(700);
+        // 3 番だけ開始が遅く終了が早い。共通の完全窓は [3秒, 4秒) だけ。
+        Wave(Files[3], start: 48137, end: 287863, blocks: 700);
+        PutTone(1, 3277, start: 144000);
+        PutTone(2, 3277, start: 96000);
+        PutTone(2, 3277, start: 192000);
+        var report = Json(0, [.. Exclusion, "--max-drift-samples", "48000"]);
+        Assert.AreEqual(JsonValueKind.Null, report.GetProperty("sumLeakDbfs").ValueKind);
+    }
+
+    [TestMethod]
+    public void LongOpeningSyncExtendsTheLeadingMargin()
+    {
+        Manifest(900);
+        foreach (var name in Files) Wave(name, start: 45600, end: 360000, blocks: 900, duration: 57600);
+        PutTone(1, 3277, start: 144000);
+        // 2 秒目の境界から始まる窓には 1.2 秒の開始同期音の末尾が残っている。
+        PutTone(2, 3277, start: 120000, count: 12000);
+        var report = Json(0, [.. Exclusion, "--sync-ms", "1200"]);
+        Assert.AreEqual(JsonValueKind.Null, report.GetProperty("sumLeakDbfs").ValueKind);
+    }
+
+    [TestMethod]
+    public void MissingMasterSyncStillAllowsLeakCheckAcrossOffsetSources()
+    {
+        LeakSession();
+        Wave(Files[0], end: 231000, blocks: 500, duration: 0);
+        Wave(Files[2], start: 7944, end: 232944, blocks: 500);
+        PutTone(1, 3277);
+        PutTone(2, 33);
+        var report = Json(1, Exclusion);
+        CollectionAssert.AreEquivalent(new[] { "MISSING_SYNC", "DRIFT", "LEAK", "SUM_LEAK" },
+            report.GetProperty("codes").Deserialize<string[]>()!);
+        Assert.AreEqual(1944L, report.GetProperty("maxDriftSamples").GetInt64());
+        Assert.AreEqual(-60, report.GetProperty("sumLeakDbfs").GetDouble(), 0.2);
     }
 
     [TestMethod]
