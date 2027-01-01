@@ -1398,7 +1398,7 @@ public sealed partial class AppController
     private string? BuildNoticeLocked(List<DestinationSnapshot> columns)
     {
         if (powerNotificationBlocked)
-            return powerNotificationError ?? notice;
+            return powerNotificationError ?? NoticeTextLocked();
         for (int i = 0; i < columns.Count; i++)
         {
             var d = columns[i];
@@ -1409,7 +1409,7 @@ public sealed partial class AppController
         if (notice is null && mode == AppMode.Sending && rewaitingDestinationId is int id &&
             columns.FirstOrDefault(d => d.Id == id) is { RuntimeState: CaptureState.Stopped or CaptureState.Starting } waiting)
             return $"{waiting.Name}：再接続待ちを受け付けました";
-        return notice;
+        return NoticeTextLocked();
     }
 
     private string? BuildSourceStatusText(SourceEntry s)

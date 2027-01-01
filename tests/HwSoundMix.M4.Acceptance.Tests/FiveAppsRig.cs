@@ -266,6 +266,12 @@ internal sealed class FiveAppsRig : ICaptureFactory, IOutputFactory, ISourceCata
     private void Tick()
     {
         Timer.Step();
+        ReadOutputs();
+    }
+
+    // 合成を終えた1ブロックを、全出力から読む。
+    public void ReadOutputs()
+    {
         Blocks++;
         foreach (Port output in Ports)
         {

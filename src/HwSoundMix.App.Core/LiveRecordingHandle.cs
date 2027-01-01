@@ -46,6 +46,9 @@ internal sealed class LiveRecordingHandle : IRecordingHandle, IMixRecordingSink
     /// <summary>許可を得てから録音コアへ渡すまでの間に割り込む、テスト用の処理。</summary>
     internal Action? OnBeforeEnqueueForTests { get; set; }
 
+    /// <summary>許可済みのコピーを待ち始める直前に、待つスレッドから呼ぶ、テスト用の処理。</summary>
+    internal Action? OnBeforeWaitForTransfersForTests { get; set; }
+
     public void Start(ITransferPermit transferPermit)
     {
         permit = (TransferPermit)transferPermit;
@@ -60,9 +63,17 @@ internal sealed class LiveRecordingHandle : IRecordingHandle, IMixRecordingSink
             // 録音を始められなくても、送信とモニター出力は止めない。
             SaveFailure = new(RecordingFailureKind.CreateFailed, ex.HResult);
             options.OnStopRequested?.Invoke(RecordingFailureKind.CreateFailed);
-            return;
         }
-        engine.SetRecordingSink(this);
+    }
+
+    /// <summary>
+    /// 次に始まるブロックから受け取る。許可を有効にした後、停止を求める前に呼ぶ。
+    /// 先に受け取り始めると、許可より前に読んだ音が最初のブロックに入る。
+    /// </summary>
+    public void BeginReceiving()
+    {
+        if (core is not null)
+            engine.SetRecordingSink(this);
     }
 
     public void OnBlock(long blockIndex, ReadOnlySpan<float> inputBuffer, ReadOnlySpan<int> sourceGenerations)
@@ -106,6 +117,7 @@ internal sealed class LiveRecordingHandle : IRecordingHandle, IMixRecordingSink
         // 期限を過ぎても待ち続け、コピーが終わりしだい書込スレッドに確定させる。
         quiesce ??= Task.Factory.StartNew(() =>
         {
+            OnBeforeWaitForTransfersForTests?.Invoke();
             permit!.WaitForTransfers();
             session.Stop(timeout: TimeSpan.Zero);
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -133,16 +145,21 @@ internal sealed class LiveRecordingHandle : IRecordingHandle, IMixRecordingSink
         }
     }
 
-    /// <summary>待たずに、書込スレッドの終了を確かめて資源を放す。終わるまで次の録音を始めない。</summary>
+    /// <summary>
+    /// 待たずに、書込スレッドが終わり、全ファイルを閉じたことを確かめる。確かめられるまで次の録音を始めない。
+    /// 閉じる処理に失敗した録音は、ファイルが開いたままかもしれないため、ずっとfalseを返す。
+    /// </summary>
     public bool TryConfirmFinished()
     {
         if (core is not { } session)
             return true;
-        if (quiesce is not { IsCompleted: true }
-            || session.Stop(timeout: TimeSpan.Zero).Outcome == RecordingStopOutcome.TimedOut)
+        if (quiesce is not { IsCompleted: true })
+            return false;
+        RecordingStopOutcome outcome = session.Stop(timeout: TimeSpan.Zero).Outcome;
+        if (outcome == RecordingStopOutcome.TimedOut)
             return false;
         session.Dispose();
-        return true;
+        return outcome is RecordingStopOutcome.Succeeded or RecordingStopOutcome.SaveFailed;
     }
 
     // 終了を確認できない間は、書込スレッドが使うものを残す。

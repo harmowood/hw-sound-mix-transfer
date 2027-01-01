@@ -54,6 +54,9 @@ public sealed class MixEngine : IDisposable
     private IEngineTimer? runTimer;
     private IMixRecordingSink? recordingSink;
 
+    /// <summary>入力を読んだ後、ブロックを終える前に割り込む、テスト用の処理。</summary>
+    internal Action? OnAfterReadInputsForTests { get; set; }
+
     public MixEngine()
         : this(CreateDefaultTimer, DefaultStopTimeout, useMmcss: true)
     {
@@ -113,7 +116,7 @@ public sealed class MixEngine : IDisposable
         }
     }
 
-    /// <summary>次のブロックから取得音を渡す。ロックせず、合成を待たない。</summary>
+    /// <summary>次に始まるブロックから取得音を渡す。処理中のブロックは渡さない。ロックせず、合成を待たない。</summary>
     public void SetRecordingSink(IMixRecordingSink? sink) => Volatile.Write(ref recordingSink, sink);
 
     /// <summary>渡し先がまだ<paramref name="expected"/>なら外す。後から始めた録音は外さない。進行中の呼び出しは待たない。</summary>
@@ -571,6 +574,8 @@ public sealed class MixEngine : IDisposable
                     nextBlockIndex += skipped;
                 }
 
+                // 入力を読む前に決める。途中で始まった録音に、開始前の音を渡さない。
+                IMixRecordingSink? blockSink = Volatile.Read(ref recordingSink);
                 EnginePlan plan = Volatile.Read(ref currentPlan);
                 onAfterReadPlan?.Invoke();
                 if (!ReferenceEquals(plan, lastPlan))
@@ -606,6 +611,7 @@ public sealed class MixEngine : IDisposable
                     }
                 }
 
+                OnAfterReadInputsForTests?.Invoke();
                 PrepareOutputMasks(plan);
                 mixer.Process(inputBuffer, outputBuffer, activeOutputs, sourceSkipFrames);
 
@@ -620,7 +626,7 @@ public sealed class MixEngine : IDisposable
                     }
                 }
 
-                NotifyRecording(nextBlockIndex);
+                NotifyRecording(blockSink, nextBlockIndex);
                 nextBlockIndex++;
 
                 lock (statusLock)
@@ -644,9 +650,8 @@ public sealed class MixEngine : IDisposable
         }
     }
 
-    private void NotifyRecording(long blockIndex)
+    private void NotifyRecording(IMixRecordingSink? sink, long blockIndex)
     {
-        IMixRecordingSink? sink = Volatile.Read(ref recordingSink);
         if (sink is null)
             return;
         try

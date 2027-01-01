@@ -7,6 +7,11 @@ namespace HwSoundMix.App.Core;
 public sealed partial class AppController
 {
     private const string RecordingFailedNotice = "録音を続けられませんでした（未完ファイルが残っている可能性があります）";
+    private const string RecordingUnconfirmedNotice =
+        "前の録音の終了を確認できないため、録音を始められません。解消しない場合は、アプリを開き直してください。";
+    private const string RecordingFolderUnsetNotice = "録音の保存先を設定してから、録音を始めてください。";
+    private const string RecordingFolderInvalidNotice = "録音の保存先は、ドライブから始まるフォルダで指定してください。";
+    private const string RecordingNoSourceNotice = "取得中の音源がないため、録音を始められません。";
 
     private string? recordingDirectory;
     private long nextRecordingGen;
@@ -21,7 +26,7 @@ public sealed partial class AppController
     private bool IsRecordingUnconfirmedLocked => unavailable.Any(p => p.Kind == PartKind.Recording);
 
     private bool CanBeginRecordingLocked =>
-        !disposed && !isStarting && !isStopping && mode is AppMode.Checking or AppMode.Sending &&
+        !disposed && CanStartByPowerLocked && !isStarting && !isStopping && mode is AppMode.Checking or AppMode.Sending &&
         ActiveRecordingLocked is null && !IsRecordingUnconfirmedLocked;
 
     private bool CanStartRecordingLocked =>
@@ -35,11 +40,20 @@ public sealed partial class AppController
             if (disposed)
                 return;
             if (string.IsNullOrWhiteSpace(directoryPath))
+            {
                 recordingDirectory = null;
+            }
             else if (Path.IsPathFullyQualified(directoryPath))
+            {
                 recordingDirectory = directoryPath;
+                ClearNoticeLocked(RecordingFolderUnsetNotice);
+            }
             else
-                notice = "録音の保存先は、ドライブから始まるフォルダで指定してください。";
+            {
+                notice = RecordingFolderInvalidNotice;
+                return;
+            }
+            ClearNoticeLocked(RecordingFolderInvalidNotice);
         }
     }
 
@@ -55,18 +69,18 @@ public sealed partial class AppController
             if (!CanBeginRecordingLocked)
             {
                 if (!disposed && IsRecordingUnconfirmedLocked)
-                    notice = "前の録音の終了を確認できないため、録音を始められません。";
+                    notice = RecordingUnconfirmedNotice;
                 return;
             }
             if (recordingDirectory is null)
             {
-                notice = "録音の保存先を設定してから、録音を始めてください。";
+                notice = RecordingFolderUnsetNotice;
                 return;
             }
             tracks = [.. RecordableSourcesLocked()];
             if (tracks.Length == 0)
             {
-                notice = "取得中の音源がないため、録音を始められません。";
+                notice = RecordingNoSourceNotice;
                 return;
             }
 
@@ -83,6 +97,8 @@ public sealed partial class AppController
             current = engine;
             p = ReserveLocked(PartKind.Recording);
             p.RecordingGen = gen;
+            ClearNoticeLocked(RecordingFailedNotice, RecordingUnconfirmedNotice, RecordingFolderUnsetNotice,
+                RecordingFolderInvalidNotice, RecordingNoSourceNotice);
         }
         OpenRecording(p, () =>
         {
@@ -108,7 +124,10 @@ public sealed partial class AppController
     {
         if (Prepare(p, create, h => ((IRecordingHandle)h).Start(p.Permit)))
         {
-            lock (stateLock) if (!p.Cancelled) p.Permit.TryActivate();
+            // 停止の要求も同じロックで受けるため、渡し先を外した後に付け直すことはない。
+            lock (stateLock)
+                if (!p.Cancelled && p.Permit.TryActivate())
+                    (p.Handle as LiveRecordingHandle)?.BeginReceiving();
         }
     }
 
@@ -158,6 +177,10 @@ public sealed partial class AppController
         // 期限に遅れた録音も、書込スレッドの終了を確かめられたら次の録音を許す。
         unavailable.RemoveWhere(x => x.Kind == PartKind.Recording && x.Finished is not null &&
             x.Handle is LiveRecordingHandle live && live.TryConfirmFinished());
+
+        if ((notice == RecordingUnconfirmedNotice && !IsRecordingUnconfirmedLocked) ||
+            (notice == RecordingNoSourceNotice && RecordableSourcesLocked().Any()))
+            notice = null;
     }
 
     // 期限内に後始末まで終えた保存失敗だけが対象。録音だけを終え、ほかは続ける。
@@ -175,12 +198,34 @@ public sealed partial class AppController
         if (!saveFailed)
             return false;
 
-        notice = RecordingFailedNotice + mode switch
+        notice = RecordingFailedNotice;
+        return true;
+    }
+
+    // 後から出た別の通知は消さない。
+    private void ClearNoticeLocked(params ReadOnlySpan<string> resolved)
+    {
+        if (notice is not null && resolved.Contains(notice))
+            notice = null;
+    }
+
+    // 失敗の後に送信や機器の状態が変わっても、続いているものだけを伝える。
+    private string? NoticeTextLocked()
+    {
+        if (notice != RecordingFailedNotice)
+            return notice;
+        bool active = !isStopping && mode is AppMode.Checking or AppMode.Sending;
+        bool sending = active && mode == AppMode.Sending && !isStoppingSend && IsRunning(DestinationKind.VirtualMic);
+        bool monitoring = active && IsRunning(DestinationKind.Ear);
+        return notice + (sending, monitoring) switch
         {
-            AppMode.Sending => "。送信とモニター出力は継続中です。",
-            AppMode.Checking => "。モニター出力は継続中です。",
+            (true, true) => "。送信とモニター出力は継続中です。",
+            (true, false) => "。送信は継続中です。",
+            (false, true) => "。モニター出力は継続中です。",
             _ => "。"
         };
-        return true;
+
+        bool IsRunning(DestinationKind kind) =>
+            destinations.Any(d => d.Kind == kind && d.RuntimeState == CaptureState.Running);
     }
 }

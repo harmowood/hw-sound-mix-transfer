@@ -6,14 +6,26 @@ using HwSoundMix.Recording;
 
 namespace HwSoundMix.M4.Acceptance.Tests;
 
-internal enum FileStep { Write, Flush, Close }
+// Closeは実際に閉じた後、BeforeCloseは閉じる前。
+internal enum FileStep { Write, Flush, BeforeClose, Close }
 
 /// <summary>実際のファイル操作の直前に処理を挟み、遅延や例外を起こす。</summary>
 internal sealed class FaultFiles : IRecordingFileSystem
 {
     private int open;
+    private readonly ConcurrentQueue<IDisposable> leaked = new();
     public volatile Action<FileStep, string>? Before;
     public int StillOpen => Volatile.Read(ref open);
+
+    /// <summary>閉じる前の例外で開いたまま残ったファイルを、後始末で閉じる。</summary>
+    public void CloseLeaked()
+    {
+        while (leaked.TryDequeue(out IDisposable? file))
+        {
+            file.Dispose();
+            Interlocked.Decrement(ref open);
+        }
+    }
 
     public bool TryCreateDirectory(string path) => RealRecordingFileSystem.Instance.TryCreateDirectory(path);
     public void MoveFile(string sourcePath, string destinationPath) =>
@@ -42,6 +54,15 @@ internal sealed class FaultFiles : IRecordingFileSystem
 
         public void Dispose()
         {
+            try
+            {
+                owner.Before?.Invoke(FileStep.BeforeClose, name);
+            }
+            catch
+            {
+                owner.leaked.Enqueue(inner);
+                throw;
+            }
             inner.Dispose();
             Interlocked.Decrement(ref owner.open);
             owner.Before?.Invoke(FileStep.Close, name);
@@ -181,6 +202,7 @@ internal sealed class RecordingRig : IDisposable
     public void Dispose()
     {
         Close();
+        Files.CloseLeaked();
         WaitFor(() => Files.StillOpen == 0, "ファイルのクローズ");
         Directory.Delete(root, recursive: true);
     }

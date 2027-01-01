@@ -179,7 +179,12 @@ public sealed class RecordingTests
         using var r = new RecordingRig();
         var hold = new StopHold();
         int copies = 0;
-        r.OnCreated = handle => handle.OnBeforeEnqueueForTests = () => { if (++copies == 5) hold.Visit(); };
+        Thread? waiting = null;
+        r.OnCreated = handle =>
+        {
+            handle.OnBeforeEnqueueForTests = () => { if (++copies == 5) hold.Visit(); };
+            handle.OnBeforeWaitForTransfersForTests = () => Volatile.Write(ref waiting, Thread.CurrentThread);
+        };
         r.StartSendingAndRecording();
         r.Rig.Pump(4);
         r.Rig.FeedInputs();
@@ -189,8 +194,10 @@ public sealed class RecordingTests
         {
             if (stopAll) r.Ui.StopAll();
             else r.Ui.StopRecording();
-            WaitFor(() => r.S.IsStoppingRecording, "録音の停止開始");
-            Thread.Sleep(100); // コピー中に確定してしまう誤りを見つけるための猶予
+            // 停止側がコピーの完了を待つところまで進めてから、まだ確定していないことを確かめる。
+            WaitFor(() => r.Files.StillOpen == WavNames.Length, "未完ファイルの作成");
+            WaitFor(() => Volatile.Read(ref waiting) is { } t && t.ThreadState.HasFlag(ThreadState.WaitSleepJoin),
+                "コピー完了の待機開始");
             Assert.IsTrue(r.S.IsStoppingRecording);
             CollectionAssert.AreEqual(WavNames.Select(n => n + ".part").ToArray(), r.FileNames(r.Last));
         }
@@ -203,6 +210,67 @@ public sealed class RecordingTests
 
         AssertRecorded(r.ReadComplete(r.Last, 5), s => Sound(s, Blocks(10, 5)));
         Assert.AreEqual(stopAll ? AppMode.Stopped : AppMode.Sending, r.S.Mode);
+    }
+
+    // 入力を読んだ後に録音を始めても、そのブロックは入れず、次のブロックから入れる。
+    [TestMethod]
+    public void Cond03_RecordingStartsFromTheNextBlock()
+    {
+        using var r = new RecordingRig();
+        var hold = new StopHold();
+        r.Rig.Start();
+        r.Rig.Pump(10);
+        r.Rig.Engine.OnAfterReadInputsForTests = hold.Visit;
+        r.Rig.FeedInputs();
+        r.Rig.Timer.StepWithoutWaiting();
+        hold.AwaitEntered();
+        try
+        {
+            r.Record();
+            Assert.IsTrue(r.S.IsRecording);
+        }
+        finally
+        {
+            r.Rig.Engine.OnAfterReadInputsForTests = null;
+            hold.Release();
+        }
+        r.Rig.Timer.AwaitIdle();
+        r.Rig.ReadOutputs();
+        r.Rig.Pump(5);
+        r.Ui.StopRecording();
+        r.AwaitRecordingEnded();
+
+        AssertRecorded(r.ReadComplete(r.Last, 5), s => Sound(s, Blocks(11, 5)));
+        r.AssertSendingUninterrupted();
+    }
+
+    // アプリの終了開始後と、電源通知を登録できないときは、新しい録音だけを断る。
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Cond04_PowerBlockRefusesNewRecordingButCompletesCurrentOne(bool shutdown)
+    {
+        using var r = new RecordingRig();
+        r.StartSendingAndRecording();
+        r.Rig.Pump(4);
+        if (shutdown) r.Ui.BeginShutdown();
+        else r.Ui.SetPowerNotificationRegistrationFailed("電源通知を登録できません");
+        Assert.IsTrue(r.S is { IsRecording: true, CanStopRecording: true, CanStartRecording: false });
+        r.Rig.Pump(4);
+        r.Ui.StopRecording();
+        r.AwaitRecordingEnded();
+        AssertRecorded(r.ReadComplete(r.Last, 8), s => Sound(s, Blocks(10, 8)));
+
+        Assert.AreEqual(AppMode.Sending, r.S.Mode);
+        Assert.IsFalse(r.S.CanStartRecording);
+        r.Ui.StartRecording();
+        Assert.HasCount(1, r.Handles);
+        Assert.IsFalse(r.S.IsRecording);
+        if (shutdown) return;
+        Assert.AreEqual("電源通知を登録できません", r.S.Notice);
+        r.Ui.SetPowerNotificationRegistered();
+        Assert.IsTrue(r.S.CanStartRecording);
+        r.Record();
     }
 
     [TestMethod]
@@ -258,6 +326,7 @@ public sealed class RecordingTests
         r.Files.Before = null;
         int from = r.Rig.Blocks;
         r.Record();
+        Assert.IsNull(r.S.Notice);
         r.Rig.Pump(4);
         r.Ui.StopRecording();
         r.AwaitRecordingEnded();
@@ -285,6 +354,7 @@ public sealed class RecordingTests
         r.Ui.StartRecording();
         r.AwaitRecordingEnded();
         Assert.AreEqual(AppMode.Checking, r.S.Mode);
+        Assert.AreEqual(FailedNotice + "。モニター出力は継続中です。", r.S.Notice);
         Assert.HasCount(2, r.Handles);
         string[] log = r.CloseAndReadRecordingLog();
         Assert.HasCount(2, log);
@@ -382,6 +452,8 @@ public sealed class RecordingTests
 
         release.Set();
         WaitFor(() => r.S.CanStartRecording, "書込スレッドの終了");
+        r.Ui.CheckMonitorNow();
+        Assert.IsNull(r.S.Notice);
         r.Record();
         r.Rig.Timers.Last().Step();
         r.Ui.StopRecording();
@@ -390,13 +462,17 @@ public sealed class RecordingTests
         Assert.AreEqual(AppMode.Sending, r.S.Mode);
     }
 
+    // 閉じる前に失敗すると、ファイルは開いたまま残る。どちらの失敗でも、以後の録音を断る。
     [TestMethod]
-    public void Cond06_CloseFailureIsWholeError()
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Cond06_CloseFailureIsWholeErrorAndBlocksNextRecording(bool beforeClose)
     {
+        FileStep failing = beforeClose ? FileStep.BeforeClose : FileStep.Close;
         using var r = new RecordingRig();
         r.Files.Before = (step, name) =>
         {
-            if (step == FileStep.Close && name.StartsWith("02_", StringComparison.Ordinal)) throw new IOException("close", DiskFull);
+            if (step == failing && name.StartsWith("02_", StringComparison.Ordinal)) throw new IOException("close", DiskFull);
         };
         r.StartSendingAndRecording();
         r.Rig.Pump(4);
@@ -404,7 +480,23 @@ public sealed class RecordingTests
         WaitFor(() => r.S.Mode == AppMode.Error, "全体エラー");
         Assert.AreEqual(DiskFull, r.S.ErrorCode);
         Assert.Contains("録音の終了と保存結果を確認できません", r.S.ErrorMessage!);
-        r.AssertIncomplete(r.Last);
+        if (beforeClose) Assert.AreEqual(1, r.Files.StillOpen);
+        else r.AssertIncomplete(r.Last);
+
+        r.Files.Before = null;
+        WaitFor(() => !r.S.IsStopping, "全体の停止");
+        r.Ui.ReturnToStoppedFromError();
+        r.Ui.StartSend();
+        r.Rig.Idle();
+        r.Rig.Timers.Last().AwaitIdle();
+        for (int i = 0; i < 3; i++) r.Ui.CheckMonitorNow();
+        Assert.AreEqual(AppMode.Sending, r.S.Mode);
+        Assert.IsFalse(r.S.CanStartRecording);
+        r.Ui.StartRecording();
+        Assert.HasCount(1, r.Handles);
+        Assert.Contains("前の録音の終了を確認できない", r.S.Notice!);
+        r.Ui.CheckMonitorNow();
+        Assert.Contains("アプリを開き直してください", r.S.Notice!);
         CollectionAssert.AreEqual(new[] { "Recording|StopFailed|None|0x80070070|Sending" }, r.CloseAndReadRecordingLog());
     }
 
@@ -512,11 +604,69 @@ public sealed class RecordingTests
         Assert.Contains("保存先は", r.S.Notice!);
 
         r.Ui.SetRecordingDirectory(r.Parent);
+        Assert.IsNull(r.S.Notice);
         Assert.IsTrue(r.S.CanStartRecording);
         foreach (string id in SourceIds.Take(Sources)) r.Ui.RemoveSource(r.Rig.Source(id).Id);
         r.Rig.Idle();
         Assert.AreEqual(AppMode.Checking, r.S.Mode);
         AssertNotStarted("取得中の音源がない");
         Assert.IsEmpty(Directory.GetFileSystemEntries(r.Parent));
+        Ok(r.Ui.AddMicrophoneSource(Mic(1)));
+        r.Rig.Idle();
+        r.Ui.CheckMonitorNow();
+        Assert.IsNull(r.S.Notice);
+        Assert.IsTrue(r.S.CanStartRecording);
+    }
+
+    // 録音の通知は、直した時点で消す。別の通知は消さない。
+    [TestMethod]
+    public void RecordingNoticeIsClearedOnlyWhenResolved()
+    {
+        using var r = new RecordingRig();
+        r.Rig.Start();
+        r.Ui.SetRecordingDirectory(null);
+        r.Ui.StartRecording();
+        Assert.Contains("保存先を設定", r.S.Notice!);
+        r.Ui.SetRecordingDirectory("relative");
+        Assert.Contains("保存先は", r.S.Notice!);
+        r.Ui.SetRecordingDirectory(null);
+        Assert.IsNull(r.S.Notice);
+        r.Ui.StartRecording();
+        r.Ui.SetRecordingDirectory(r.Parent);
+        Assert.IsNull(r.S.Notice);
+
+        r.Ui.AddMicrophoneSource(Mic(1));
+        string other = r.S.Notice!;
+        Assert.Contains("すでに追加", other);
+        r.Ui.SetRecordingDirectory(r.Parent);
+        r.Record();
+        r.Ui.CheckMonitorNow();
+        Assert.AreEqual(other, r.S.Notice);
+    }
+
+    // 保存に失敗した後の案内は、いま続いている出力だけを挙げる。
+    [TestMethod]
+    public void SaveFailureNoticeFollowsActualOutputs()
+    {
+        using var r = new RecordingRig();
+        r.Rig.Start();
+        r.Ui.ClearMonitorDevice(r.Rig.Destination(EarId).Id);
+        r.Rig.Idle();
+        r.Ui.SetRecordingDirectory(Path.Combine(r.Parent, "missing"));
+        r.Ui.StartRecording();
+        r.AwaitRecordingEnded();
+        Assert.AreEqual(FailedNotice + "。送信は継続中です。", r.S.Notice);
+
+        Ok(r.Ui.ReselectDestination(r.S.Destinations.Single(d => d.Kind == DestinationKind.Ear).Id, Ear(1)));
+        r.Rig.Idle();
+        r.Ui.StartRecording();
+        r.AwaitRecordingEnded();
+        Assert.AreEqual(FailedNotice + "。送信とモニター出力は継続中です。", r.S.Notice);
+
+        // 後から出力が失われれば、案内も変わる。
+        foreach (Port output in r.Rig.Outputs) output.State = CaptureState.Lost;
+        r.Rig.Poll();
+        r.Rig.Idle();
+        Assert.AreEqual(FailedNotice + "。", r.S.Notice);
     }
 }
