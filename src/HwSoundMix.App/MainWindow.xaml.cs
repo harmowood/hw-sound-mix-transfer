@@ -419,6 +419,7 @@ public partial class MainWindow : Window
         StartCheckButton.GotKeyboardFocus += (_, _) => StartCheckButton.BringIntoView();
         StartSendButton.GotKeyboardFocus += (_, _) => StartSendButton.BringIntoView();
         RecordToggleButton.GotKeyboardFocus += (_, _) => RecordToggleButton.BringIntoView();
+        TrackRecordTogglePress();
     }
 
     private void InitializeStaticButtonVisuals()
@@ -2249,7 +2250,7 @@ public partial class MainWindow : Window
 
         OverlayTitleText.Text = "プリセットを別名で保存";
         OverlayRefreshButton.Visibility = Visibility.Collapsed;
-        OverlayFooterHintText.Text = "保存中も上の欄の［送信を停止］と［すべて停止］は使えます。";
+        OverlayFooterHintText.Text = "［すべて停止］はいつでも、［送信を停止］は送信中に使えます。";
         OverlayCloseButton.SetResourceReference(StyleProperty, "HeaderButtonStyle");
 
         var body = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };

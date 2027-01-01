@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HwSoundMix.App.Core;
 using HwSoundMix.App.Theme;
 using HwSoundMix.Capture;
@@ -23,6 +24,8 @@ public partial class MainWindow
 
     private const string RecordingFailedNoticePrefix = "録音を続けられませんでした";
 
+    private enum RecordToggleAction { None, Start, Stop }
+
     private readonly IFolderPicker? folderPicker;
     private TextBlock? overlayRecordingFolderText;
     private TextBlock? overlayRecordingFolderHint;
@@ -30,6 +33,7 @@ public partial class MainWindow
     private Button? overlayClearRecordingFolderButton;
     private string? lastRecordToggleLabel;
     private bool restoreRecordToggleFocus;
+    private RecordToggleAction? pressedRecordAction; // 押した時点で表示していた操作。押していなければnull
     private bool recordingFolderSavePending;
     private bool recordingFolderPickFailed;
     private long? announcedRecordingFailureVersion;
@@ -130,21 +134,72 @@ public partial class MainWindow
     private void OnRecordToggleClick(object sender, RoutedEventArgs e)
     {
         // 押した人が見ていた操作だけを行う。裏で録音が終わっていても、逆の操作に読み替えない。
-        if (lastSnapshot is { } shown)
+        // 読み上げソフトなどからの操作には押下がないため、いまの表示だけで決める。
+        RecordToggleAction shown = ShownRecordAction(lastSnapshot);
+        bool unchanged = pressedRecordAction is null || pressedRecordAction == shown;
+        pressedRecordAction = null;
+
+        AppSnapshot now = controller.GetSnapshot();
+        if (unchanged && !now.Overlay.IsOpen && !isSaveAsOverlayOpen)
         {
-            AppSnapshot now = controller.GetSnapshot();
-            bool overlayBlocking = now.Overlay.IsOpen || isSaveAsOverlayOpen;
-            if (shown.IsRecording)
-            {
-                if (!overlayBlocking && now.CanStopRecording)
-                    controller.StopRecording();
-            }
-            else if (!overlayBlocking && !shown.IsStoppingRecording && now.CanStartRecording)
-            {
+            if (shown == RecordToggleAction.Stop && now.CanStopRecording)
+                controller.StopRecording();
+            else if (shown == RecordToggleAction.Start && now.CanStartRecording)
                 controller.StartRecording();
-            }
         }
         ApplySnapshot(controller.GetSnapshot());
+    }
+
+    private static RecordToggleAction ShownRecordAction(AppSnapshot? shown) => shown switch
+    {
+        null or { IsStoppingRecording: true } => RecordToggleAction.None,
+        { IsRecording: true } => RecordToggleAction.Stop,
+        _ => RecordToggleAction.Start
+    };
+
+    // マウスとSpaceは離したときにClickになる。その間に表示が変わり得るため、押した時点の操作を覚える。
+    private void TrackRecordTogglePress()
+    {
+        Button button = RecordToggleButton;
+        button.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            // タッチやペンでは、離したときにマウスの押下が届くことがある。触れた時点の操作を残す。
+            if (e.StylusDevice is null || pressedRecordAction is null)
+                RememberIfNewPress();
+        };
+        button.PreviewStylusDown += (_, _) => RememberIfNewPress();
+        button.PreviewKeyDown += (_, e) =>
+        {
+            if (e.IsRepeat)
+                return;
+            if (e.Key == Key.Enter)
+                pressedRecordAction = ShownRecordAction(lastSnapshot); // Enterは、その場でClickになる
+            else if (e.Key == Key.Space)
+                RememberIfNewPress();
+            else
+                ForgetWhenReleased();
+        };
+        button.PreviewMouseLeftButtonUp += (_, _) => ForgetWhenReleased();
+        button.PreviewStylusUp += (_, _) => ForgetWhenReleased();
+        button.PreviewKeyUp += (_, _) => ForgetWhenReleased();
+        button.LostMouseCapture += (_, _) => ForgetWhenReleased();
+        button.LostKeyboardFocus += (_, _) => ForgetWhenReleased();
+
+        // マウスとSpaceを重ねて押したときは、先に押したほうの操作を残す。
+        bool IsHeld() => button.IsPressed || button.IsMouseCaptured;
+        void RememberIfNewPress()
+        {
+            // 捕捉を失ったままSpaceを離すと、IsPressedだけが残ることがある。未記録なら必ず覚える。
+            if (pressedRecordAction is null || !IsHeld())
+                pressedRecordAction = ShownRecordAction(lastSnapshot);
+        }
+
+        // ボタンは、マウスの捕捉を放してからClickを起こす。ここですぐ消すと、Clickで照合できない。
+        void ForgetWhenReleased() => Dispatcher.BeginInvoke(() =>
+        {
+            if (!IsHeld())
+                pressedRecordAction = null;
+        }, DispatcherPriority.Normal);
     }
 
     private static bool IsRecordingFailureNotice(AppSnapshot snap) =>
