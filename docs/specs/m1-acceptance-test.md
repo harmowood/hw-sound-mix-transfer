@@ -60,8 +60,8 @@
 
 | 項目 | 現在の状態 | 決める場所 |
 | --- | --- | --- |
-| 仮想マイクの表示名 | `HW Sound Mix Virtual Microphone` | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
-| ドライバーのファイル名（`.sys` / `.inf` / `.cat`）、サービス名、ハードウェアID、提供元 | `HwSoundMixVirtualMic.sys` / `.inf` / `.cat`、`HwSoundMixVirtualMic`、`ROOT\HwSoundMixVirtualMic`、`Harmowood`。[導入と削除の手順](../../driver/virtual-mic/INSTALL.md) | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
+| 仮想マイクの表示名 | `HW Mix Mic 1` / `HW Mix Mic 2` | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
+| ドライバーのファイル名（`.sys` / `.inf` / `.cat`）、サービス名、ハードウェアID、提供元 | `HwSoundMixVirtualMic.sys` / `.inf` / `.cat`、`HwSoundMixVirtualMic`、`ROOT\HwSoundMixVirtualMic` / `ROOT\HwSoundMixVirtualMic2`、`Harmowood`。[導入と削除の手順](../../driver/virtual-mic/INSTALL.md) | [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | テスト証明書の名称と拇印 | 未定 | [#6](https://github.com/harmowood/hw-sound-mix-transfer/issues/6) / [#9](https://github.com/harmowood/hw-sound-mix-transfer/issues/9) |
 | 使用する録音アプリ名と版 | 未定（下の条件を満たすものを選ぶ） | [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |
 | 条件23（仕様外の要求・乱数入力）を送る検査コマンド | `hwprobe`（[条件23](#条件23制御デバイスへ仕様外の種類の要求と乱数の入力を送る)） | [#12](https://github.com/harmowood/hw-sound-mix-transfer/issues/12) |

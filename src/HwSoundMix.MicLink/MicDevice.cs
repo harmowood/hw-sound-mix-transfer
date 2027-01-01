@@ -26,20 +26,27 @@ internal sealed partial class MicDevice : IMicDevice
         _ => throw new ArgumentOutOfRangeException(nameof(port), port, null)
     };
 
-    public MicDevice(MicPort port)
+    public MicDevice(MicPort port) : this(port, null) { }
+
+    internal MicDevice(MicPort port, Func<string, SafeFileHandle>? openFile)
     {
-        string path = DevicePath(port);
+        handle = (openFile ?? OpenFile)(DevicePath(port));
+    }
+
+    private static SafeFileHandle OpenFile(string path)
+    {
         if (!OperatingSystem.IsWindows())
             throw new Win32Exception(2, "NO_DEVICE");
 
         const uint readWrite = 0xC0000000, openExisting = 3;
-        handle = CreateFileW(path, readWrite, 0, 0, openExisting, 0, 0);
+        var handle = CreateFileW(path, readWrite, 0, 0, openExisting, 0, 0);
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastPInvokeError();
             handle.Dispose();
             throw new Win32Exception(error, "CreateFileW");
         }
+        return handle;
     }
 
     public int Control(uint command, ReadOnlySpan<byte> input, Span<byte> output)
