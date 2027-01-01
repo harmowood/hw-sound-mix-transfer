@@ -19,6 +19,7 @@
   <Project Path="tests/HwSoundMix.M2.Acceptance.Tests/HwSoundMix.M2.Acceptance.Tests.csproj" />
   <Project Path="tests/HwSoundMix.M3.Acceptance.Tests/HwSoundMix.M3.Acceptance.Tests.csproj" />
   <Project Path="tests/HwSoundMix.M3.Wpf.Acceptance.Tests/HwSoundMix.M3.Wpf.Acceptance.Tests.csproj" />
+  <Project Path="tests/HwSoundMix.M4.Acceptance.Tests/HwSoundMix.M4.Acceptance.Tests.csproj" />
   <Project Path="tests/HwSoundMix.MicLink.Tests/HwSoundMix.MicLink.Tests.csproj" />
   <Project Path="tests/HwSoundMix.Mixing.Tests/HwSoundMix.Mixing.Tests.csproj" />
   <Project Path="tests/HwSoundMix.TestTone.Tests/HwSoundMix.TestTone.Tests.csproj" />
