@@ -13,16 +13,102 @@ internal static class Program
     {
         if (args is ["check-recording", ..])
             return CheckRecording(args, output, error);
+        if (args is ["generate-recording", ..])
+            return GenerateRecording(args, error);
         if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
             return Generate(destination, overwrite, error);
         if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json, out int repeat))
             return Analyze(input, minTail, repeat, json, output, error);
 
         error.WriteLine("hwtone generate --out <file> [--force]");
+        error.WriteLine("hwtone generate-recording --out <file> --freq <Hz> [--duration <seconds>] [--sync-freq <Hz>] [--sync-ms <ms>] [--force]");
         error.WriteLine("hwtone analyze <file> [--min-tail <seconds>] [--repeat <1-30>] [--json] (WAV <= 120 s)");
         error.WriteLine("hwtone check-recording <session-dir> [--sync-freq <Hz>] [--sync-ms <ms>] " +
             "[--max-drift-samples <N>] [--exclude-track <filename> --exclude-freq <Hz>] [--max-leak-db <dB>] [--json]");
         return 2;
+    }
+
+    private static int GenerateRecording(string[] args, TextWriter error)
+    {
+        string? destination = null;
+        double? frequencyHz = null;
+        int durationSeconds = 900;
+        double syncFrequencyHz = 1000;
+        int syncMs = 100;
+        bool overwrite = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            for (int i = 1; i < args.Length; i++)
+            {
+                string key = args[i];
+                if (!seen.Add(key)) throw new ArgumentException();
+                if (key == "--force")
+                {
+                    overwrite = true;
+                    continue;
+                }
+                if (++i == args.Length) throw new ArgumentException();
+                string value = args[i];
+                double Number() => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
+                switch (key)
+                {
+                    case "--out" when IsFile(value):
+                        destination = value;
+                        break;
+                    case "--freq":
+                        frequencyHz = Number();
+                        break;
+                    case "--duration":
+                        durationSeconds = int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture);
+                        break;
+                    case "--sync-freq":
+                        syncFrequencyHz = Number();
+                        break;
+                    case "--sync-ms":
+                        syncMs = int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture);
+                        break;
+                    default:
+                        throw new ArgumentException();
+                }
+            }
+            if (destination is null || frequencyHz is null)
+                throw new ArgumentException();
+
+            var options = new RecordingFixtureOptions(frequencyHz.Value, durationSeconds, syncFrequencyHz, syncMs);
+            RecordingFixtureGenerator.Validate(options);
+
+            FileStream? stream = null;
+            bool created = false;
+            try
+            {
+                stream = new FileStream(destination, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
+                created = true;
+                RecordingFixtureGenerator.Write(stream, options);
+                return 0;
+            }
+            catch
+            {
+                stream?.Dispose();
+                stream = null;
+                if (created)
+                {
+                    try { File.Delete(destination); }
+                    catch (Exception deleteEx) when (IsFileError(deleteEx)) { }
+                }
+                throw;
+            }
+            finally
+            {
+                stream?.Dispose();
+            }
+        }
+        catch (Exception ex) when (IsFileError(ex) || ex is FormatException or OverflowException)
+        {
+            error.WriteLine("Could not generate recording fixture WAV. Check options; an existing file requires --force.");
+            return 2;
+        }
     }
 
     private static int CheckRecording(string[] args, TextWriter output, TextWriter error)
