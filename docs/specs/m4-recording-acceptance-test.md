@@ -31,7 +31,15 @@ dotnet test tests/HwSoundMix.TestTone.Tests --no-build
 ## 実機の準備
 
 1. 日付・Windows ビルド・SDK・対象コミット・音源数・出力数・バッファー設定を控える。既に使用を許可された仮想マイク、独立した受け手、ヘッドホンを使う。ドライバーの導入や設定保護の解除は行わない。通話、配信、通知、実音声の入力を止める。
-2. 48 kHz の音声編集ソフトで、900 秒（43,200,000 サンプル）のモノラル素材を 3 本用意する。まず無音を作り、各素材の 0.100〜0.200 秒と 899.800〜899.900 秒を 1,000 Hz の正弦波で置換する。中央の 1〜899 秒を順に 500、700、1,100 Hz で置換する。各区間とも振幅 0.1、開始位相 0、フェード・正規化・エフェクトなし、終端は含めない。16 ビット PCM WAV でローカルに保存する。既存の `generate` は別の短い試験向け。
+2. まず `dotnet build HwSoundMix.slnx` でビルドしたうえで、`hwtone generate-recording` により 900 秒（43,200,000 サンプル）・48 kHz モノラル 16 ビット PCM の素材 3 本（リポジトリ外）を生成する。各素材の 0.100〜0.200 秒と 899.800〜899.900 秒は 1,000 Hz 同期音、中央の 1〜899 秒は順に 500、700、1,100 Hz、振幅 0.1、開始位相 0、フェードなし（音声編集ソフトで同条件に手動作成してもよい）。中央音の周波数は同期音と同一にできないほか、近すぎる周波数も同期音検出を妨げるため避ける。既存の `generate` は別の短い試験向け。
+
+```powershell
+dotnet build HwSoundMix.slnx
+$fixtures = Read-Host '素材 WAV の保存先フォルダ（リポジトリ外）'
+dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- generate-recording --out "$fixtures\src1_500hz.wav" --freq 500
+dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- generate-recording --out "$fixtures\src2_700hz.wav" --freq 700
+dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- generate-recording --out "$fixtures\src3_1100hz.wav" --freq 1100
+```
 3. 独立した再生プロセスを各素材に割り当て、共通の開始合図で先頭から 1 回再生できるよう準備する。物理入力を使う場合は合成音だけを接続できる検証用入力に限定する。各再生元の直接音とモニター出力を分離し、入力へ戻さない。再生開始がずれると、全体では同期音が重なったり打ち消し合ったりする。各音源の `endSample − startSample` を比較すれば、開始時刻の差を除いた経過サンプル数の違いを測れる。
 4. アプリを起動し、停止中に設定でリポジトリ外の空の保存先を選ぶ。15 分で 1 本約 86.4 MB、17 本約 1.47 GB に加え比較録音の空きを確保する。音源と送り先を明示して小音量で動作確認する。実際の接続、出力先、受け手を確認してから［送信を開始］する。
 
