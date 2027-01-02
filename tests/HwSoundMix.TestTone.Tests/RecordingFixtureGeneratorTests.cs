@@ -170,6 +170,8 @@ public sealed class RecordingFixtureGeneratorTests
     [DataRow("generate-recording --out x.wav --freq 500 --sync-ms 801")]
     [DataRow("generate-recording --out x.wav --freq 500 --sync-freq 10")]
     [DataRow("generate-recording --out x.wav --freq 500 --sync-freq 23990")]
+    [DataRow("generate-recording --out x.wav --freq 1000")]
+    [DataRow("generate-recording --out x.wav --freq 700 --sync-freq 700")]
     [DataRow("generate-recording --out x.wav --freq 500 --freq 700")]
     [DataRow("generate-recording --out x.wav --freq 500 --unknown")]
     public void RejectsInvalidOptionsWithoutCreatingFile(string commandLine)
@@ -183,6 +185,31 @@ public sealed class RecordingFixtureGeneratorTests
         Assert.AreEqual(2, result.Exit);
         Assert.IsFalse(result.Error.Contains(User) || result.Error.Contains(root));
         Assert.IsFalse(File.Exists(outPath));
+    }
+
+    [TestMethod]
+    public void WriteFailureWithForcePreservesExistingFileAndCleansTempFile()
+    {
+        string target = PathOf("existing.wav");
+        byte[] original = [1, 2, 3, 4, 5, 6, 7, 8];
+        File.WriteAllBytes(target, original);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exit = Program.Run(
+            ["generate-recording", "--out", target, "--freq", "500", "--duration", "5", "--force"],
+            output,
+            error,
+            (stream, _) =>
+            {
+                stream.Write([99, 100, 101]);
+                throw new IOException("Simulated disk full");
+            });
+
+        Assert.AreEqual(2, exit);
+        Assert.IsFalse(error.ToString().Contains(User) || error.ToString().Contains(root));
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(target));
+        CollectionAssert.AreEqual(new[] { "existing.wav" }, Directory.GetFiles(root).Select(Path.GetFileName).Order().ToArray());
     }
 
     [TestMethod]

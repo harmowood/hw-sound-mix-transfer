@@ -74,6 +74,8 @@ public static class RecordingFixtureGenerator
         double edgeHz = 1000.0 / options.SyncMs;
         if (!double.IsFinite(options.SyncFrequencyHz) || !(options.SyncFrequencyHz > edgeHz && options.SyncFrequencyHz < SampleRate / 2.0 - edgeHz))
             throw new ArgumentException("Invalid sync frequency.");
+        if (Math.Abs(options.FrequencyHz - options.SyncFrequencyHz) < 1e-9)
+            throw new ArgumentException("Tone frequency must differ from sync frequency.");
     }
 
     private static short ToneSample(long localIndex, double frequencyHz)

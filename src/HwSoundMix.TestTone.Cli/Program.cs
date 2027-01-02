@@ -9,12 +9,15 @@ internal static class Program
 
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
 
-    internal static int Run(string[] args, TextWriter output, TextWriter error)
+    internal static int Run(string[] args, TextWriter output, TextWriter error) =>
+        Run(args, output, error, RecordingFixtureGenerator.Write);
+
+    internal static int Run(string[] args, TextWriter output, TextWriter error, Action<Stream, RecordingFixtureOptions> fixtureWriter)
     {
         if (args is ["check-recording", ..])
             return CheckRecording(args, output, error);
         if (args is ["generate-recording", ..])
-            return GenerateRecording(args, error);
+            return GenerateRecording(args, error, fixtureWriter);
         if (args is ["generate", ..] && ParseGenerateOptions(args.AsSpan(1), out string destination, out bool overwrite))
             return Generate(destination, overwrite, error);
         if (args is ["analyze", ..] && ParseAnalyzeOptions(args.AsSpan(1), out string input, out double minTail, out bool json, out int repeat))
@@ -28,7 +31,7 @@ internal static class Program
         return 2;
     }
 
-    private static int GenerateRecording(string[] args, TextWriter error)
+    private static int GenerateRecording(string[] args, TextWriter error, Action<Stream, RecordingFixtureOptions> writer)
     {
         string? destination = null;
         double? frequencyHz = null;
@@ -79,29 +82,31 @@ internal static class Program
             var options = new RecordingFixtureOptions(frequencyHz.Value, durationSeconds, syncFrequencyHz, syncMs);
             RecordingFixtureGenerator.Validate(options);
 
-            FileStream? stream = null;
+            string fullDestination = Path.GetFullPath(destination);
+            if (!overwrite && File.Exists(fullDestination))
+                throw new IOException("Destination already exists.");
+
+            string directory = Path.GetDirectoryName(fullDestination) ?? throw new ArgumentException();
+            string tempPath = Path.Combine(directory, $".hwtone-{Guid.NewGuid():N}.tmp");
             bool created = false;
             try
             {
-                stream = new FileStream(destination, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
-                created = true;
-                RecordingFixtureGenerator.Write(stream, options);
+                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    writer(stream, options);
+                }
+                File.Move(tempPath, fullDestination, overwrite);
                 return 0;
             }
             catch
             {
-                stream?.Dispose();
-                stream = null;
                 if (created)
                 {
-                    try { File.Delete(destination); }
+                    try { File.Delete(tempPath); }
                     catch (Exception deleteEx) when (IsFileError(deleteEx)) { }
                 }
                 throw;
-            }
-            finally
-            {
-                stream?.Dispose();
             }
         }
         catch (Exception ex) when (IsFileError(ex) || ex is FormatException or OverflowException)

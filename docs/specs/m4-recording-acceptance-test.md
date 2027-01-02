@@ -31,9 +31,10 @@ dotnet test tests/HwSoundMix.TestTone.Tests --no-build
 ## 実機の準備
 
 1. 日付・Windows ビルド・SDK・対象コミット・音源数・出力数・バッファー設定を控える。既に使用を許可された仮想マイク、独立した受け手、ヘッドホンを使う。ドライバーの導入や設定保護の解除は行わない。通話、配信、通知、実音声の入力を止める。
-2. `hwtone generate-recording` で、900 秒（43,200,000 サンプル）・48 kHz モノラル 16 ビット PCM の素材 3 本（リポジトリ外）を生成する。各素材の 0.100〜0.200 秒と 899.800〜899.900 秒は 1,000 Hz 同期音、中央の 1〜899 秒は順に 500、700、1,100 Hz、振幅 0.1、開始位相 0、フェードなし（音声編集ソフトで同条件に手動作成してもよい）。既存の `generate` は別の短い試験向け。
+2. まず `dotnet build HwSoundMix.slnx` でビルドしたうえで、`hwtone generate-recording` により 900 秒（43,200,000 サンプル）・48 kHz モノラル 16 ビット PCM の素材 3 本（リポジトリ外）を生成する。各素材の 0.100〜0.200 秒と 899.800〜899.900 秒は 1,000 Hz 同期音、中央の 1〜899 秒は順に 500、700、1,100 Hz、振幅 0.1、開始位相 0、フェードなし（音声編集ソフトで同条件に手動作成してもよい）。中央音の周波数は同期音と同一にできないほか、近すぎる周波数も同期音検出を妨げるため避ける。既存の `generate` は別の短い試験向け。
 
 ```powershell
+dotnet build HwSoundMix.slnx
 $fixtures = Read-Host '素材 WAV の保存先フォルダ（リポジトリ外）'
 dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- generate-recording --out "$fixtures\src1_500hz.wav" --freq 500
 dotnet run --no-build --project src/HwSoundMix.TestTone.Cli -- generate-recording --out "$fixtures\src2_700hz.wav" --freq 700
