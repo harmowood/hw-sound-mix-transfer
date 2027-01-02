@@ -291,4 +291,46 @@ public sealed class RecoveryOutputRegistrationTests
             expectedActive: [e1Id, v3Id, e1OnEng2],
             expectedFailed: [v2Id]);
     }
+
+    [TestMethod]
+    [DataRow("added")]
+    [DataRow("status:v3:2")]
+    public async Task Cond11_WaitForReconcileIdleWaitsForCancelledRegistrationCleanup(string stage)
+    {
+        using var r = new RecoveryRig();
+        r.Table();
+        r.Start();
+
+        var v1Id = r.Outputs.AddedFor(r["v1"].Queue).Single();
+        var v2Id = r.Outputs.AddedFor(r["v2"].Queue).Single();
+        var e1Id = r.Outputs.AddedFor(r["e1"].Queue).Single();
+
+        Probe v3;
+        Pause hold = r.Hold(stage);
+        Task idle;
+        try
+        {
+            Ok(r.Ui.AddDestination(Virtual(3)));
+            hold.Wait();
+            v3 = r["v3"];
+
+            await Run(r.Ui.StopAll).WaitAsync(Watchdog);
+            Until(() => r.S.Mode == AppMode.Stopped && !r.S.IsStopping);
+
+            // Registration worker is still blocked, so WaitForReconcileIdle must keep waiting.
+            idle = Run(r.Idle);
+            Assert.IsFalse(idle.Wait(50), "WaitForReconcileIdle must wait for cancelled registration cleanup.");
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        await idle.WaitAsync(Watchdog);
+
+        var v3Id = r.Outputs.AddedFor(v3.Queue).Single();
+        r.Outputs.AssertExactCounts(
+            expectedRemoved: [v3Id],
+            expectedActive: [v1Id, v2Id, e1Id]);
+    }
 }

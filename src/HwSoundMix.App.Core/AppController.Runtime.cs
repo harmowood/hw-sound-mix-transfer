@@ -21,7 +21,11 @@ public sealed partial class AppController
             lock (stateLock)
             {
                 stopTask = activeStopTask;
-                done = stopTask.IsCompleted && reconcileCompletedVersion >= reconcileRequestedVersion && !isStopping && !parts.Any(p => p.Cancelled);
+                done = stopTask.IsCompleted
+                    && reconcileCompletedVersion >= reconcileRequestedVersion
+                    && !isStopping
+                    && !parts.Any(p => p.Cancelled)
+                    && registration.Pending == 0;
             }
 
             if (done)
@@ -672,7 +676,7 @@ public sealed partial class AppController
             results.Remove(plan.Engine);
             // Earlier removals run before this command. Stop leaves registrations
             // behind, so clear every remaining output before restarting.
-            registration.Add(() =>
+            registration.Enqueue(() =>
             {
                 try
                 {

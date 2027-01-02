@@ -68,7 +68,33 @@ public sealed partial class AppController
     private bool powerNotificationBlocked;
     private string? powerNotificationError;
     private bool isShuttingDown;
-    private BlockingCollection<Action> registration = new();
+    private sealed class RegistrationQueue
+    {
+        public readonly BlockingCollection<Action> Commands = new();
+        private int pending;
+
+        public int Pending => Volatile.Read(ref pending);
+
+        public void Enqueue(Action action)
+        {
+            Interlocked.Increment(ref pending);
+            try
+            {
+                Commands.Add(action);
+            }
+            catch
+            {
+                Interlocked.Decrement(ref pending);
+                throw;
+            }
+        }
+
+        public void CompleteOne() => Interlocked.Decrement(ref pending);
+
+        public void CompleteAdding() => Commands.CompleteAdding();
+    }
+
+    private RegistrationQueue registration = new();
     internal Action? OnAfterOutputRegistered { get; set; }
     internal Action<RegistrationSignal>? OnRegistrationSignalCreated { get; set; }
 
@@ -88,7 +114,7 @@ public sealed partial class AppController
         var commands = registration;
         Launch("Registration", () =>
         {
-            foreach (Action action in commands.GetConsumingEnumerable())
+            foreach (Action action in commands.Commands.GetConsumingEnumerable())
             {
                 try { action(); }
                 catch (Exception e)
@@ -96,6 +122,10 @@ public sealed partial class AppController
                     lock (stateLock)
                         if (current == engine && !disposed)
                             TriggerEngineFailure(e.HResult, "出力の登録を変更できませんでした。");
+                }
+                finally
+                {
+                    commands.CompleteOne();
                 }
             }
         });
@@ -922,7 +952,7 @@ public sealed partial class AppController
         if (removed.Count != 0)
         {
             var owner = engine;
-            registration.Add(() => RemoveOutputs(owner, removed));
+            registration.Enqueue(() => RemoveOutputs(owner, removed));
         }
         if (isStoppingSend) UpdateStopIndicatorsLocked();
     }
@@ -979,7 +1009,7 @@ public sealed partial class AppController
                 p.RegistrationSignal?.CloseReservations();
                 return false;
             }
-            registration.Add(() =>
+            registration.Enqueue(() =>
             {
                 bool published = false;
                 bool reservedSignal = false;
