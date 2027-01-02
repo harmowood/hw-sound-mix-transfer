@@ -307,6 +307,8 @@ public sealed class RecoveryOutputRegistrationTests
 
         Probe v3;
         Pause hold = r.Hold(stage);
+        var waitingForRegistration = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        r.Ui.OnWaitingForRegistrationIdle = () => waitingForRegistration.TrySetResult();
         Task idle;
         try
         {
@@ -317,12 +319,16 @@ public sealed class RecoveryOutputRegistrationTests
             await Run(r.Ui.StopAll).WaitAsync(Watchdog);
             Until(() => r.S.Mode == AppMode.Stopped && !r.S.IsStopping);
 
-            // Registration worker is still blocked, so WaitForReconcileIdle must keep waiting.
+            // Prove WaitForReconcileIdle keeps waiting specifically because registration.Pending > 0
+            // after every legacy idle condition has already been satisfied.
             idle = Run(r.Idle);
-            Assert.IsFalse(idle.Wait(50), "WaitForReconcileIdle must wait for cancelled registration cleanup.");
+            Task first = await Task.WhenAny(waitingForRegistration.Task, idle).WaitAsync(Watchdog);
+            Assert.AreSame(waitingForRegistration.Task, first,
+                "WaitForReconcileIdle must remain waiting until cancelled registration cleanup completes.");
         }
         finally
         {
+            r.Ui.OnWaitingForRegistrationIdle = null;
             hold.Release();
         }
 

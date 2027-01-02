@@ -10,6 +10,7 @@ public sealed partial class AppController
     private int reconcileCompletedVersion;
     private int reconcileRequestedVersion;
     internal Action? OnBeforePollApply { get; set; }
+    internal Action? OnWaitingForRegistrationIdle { get; set; }
 
     internal void WaitForReconcileIdle(int timeoutMs = 5_000)
     {
@@ -17,19 +18,23 @@ public sealed partial class AppController
         while (true)
         {
             Task stopTask;
-            bool done;
+            bool legacyDone;
+            bool waitingForRegistration;
             lock (stateLock)
             {
                 stopTask = activeStopTask;
-                done = stopTask.IsCompleted
+                legacyDone = stopTask.IsCompleted
                     && reconcileCompletedVersion >= reconcileRequestedVersion
                     && !isStopping
-                    && !parts.Any(p => p.Cancelled)
-                    && registration.Pending == 0;
+                    && !parts.Any(p => p.Cancelled);
+                waitingForRegistration = legacyDone && registration.Pending > 0;
             }
 
-            if (done)
+            if (legacyDone && !waitingForRegistration)
                 return;
+
+            if (waitingForRegistration)
+                OnWaitingForRegistrationIdle?.Invoke();
 
             if (!stopTask.IsCompleted)
             {
